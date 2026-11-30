@@ -314,6 +314,7 @@ impl ProcessRuntime {
         }
 
         registry.clear()?;
+
         self.supervised
             .lock()
             .expect("supervised mutex poisoned")
@@ -391,5 +392,86 @@ impl ProcessRuntime {
             .ok_or_else(|| RuntimeError::ProcessNotSupervised {
                 name: id.as_str().to_owned(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    const PROJECT: &str = "unrecorded";
+    const DEADLINE: Duration = Duration::from_secs(15);
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+    #[cfg(unix)]
+    fn long_running_command() -> Vec<String> {
+        vec!["sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()]
+    }
+
+    #[cfg(windows)]
+    fn long_running_command() -> Vec<String> {
+        vec![
+            "cmd".to_owned(),
+            "/C".to_owned(),
+            "ping -n 31 127.0.0.1 >nul".to_owned(),
+        ]
+    }
+
+    /// A process started while the system would not report its start
+    /// instant has an entry in the table and no record in the registry.
+    /// Reclaiming its project must stop it all the same: dropping the entry
+    /// alone would leave the group running with nothing left to reach it.
+    ///
+    /// The missing instant cannot be provoked from outside, so the entry is
+    /// placed in the table directly, exactly as `start` leaves it in that case.
+    #[tokio::test]
+    async fn reclaiming_a_project_stops_a_supervised_process_that_has_no_record() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_worker"),
+            PROJECT.to_owned(),
+            "worker".to_owned(),
+            long_running_command(),
+        );
+        let running =
+            launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the process starts");
+        let pid = running.pid();
+        runtime
+            .supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .insert(
+                spec.name.clone(),
+                Supervised {
+                    project: spec.project.clone(),
+                    resource: spec.resource.clone(),
+                    process: Arc::new(running),
+                },
+            );
+
+        runtime
+            .reclaim_project(PROJECT, Duration::from_secs(2))
+            .await
+            .expect("the project is reclaimed");
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        while launcher::started_at_epoch_seconds(pid).is_some()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let is_alive = launcher::started_at_epoch_seconds(pid).is_some();
+        if is_alive {
+            // Cleanup before the assertion, so a failure leaves nothing behind.
+            let _ = launcher::stop_group(pid, Duration::ZERO).await;
+        }
+        assert!(
+            !is_alive,
+            "process {pid} has no record, yet it is ours; reclaiming its project \
+             must stop it rather than drop its entry and leave it running"
+        );
     }
 }
