@@ -80,6 +80,25 @@ fn still_the_recorded_process(record: &ProcessRecord) -> bool {
         .is_some_and(|live| live == record.started_at_epoch_seconds)
 }
 
+/// Grace given to a group that a new start of the same name replaces.
+///
+/// The same allowance a restart gives the process it stops, since replacing a
+/// group is a restart seen from the runtime.
+const REPLACED_GROUP_GRACE: Duration = Duration::from_secs(10);
+
+/// Stops the group behind `process`, allowing `grace`.
+///
+/// With sole ownership the child is stopped and waited for, which is the only
+/// operation that takes it out of the process table. Another holder of the
+/// handle can only be a live `logs` stream, so the wait is not ours to make:
+/// signalling the group by number reaches the same processes without it.
+async fn stop_process(process: Arc<RunningProcess>, grace: Duration) -> Result<()> {
+    match Arc::try_unwrap(process) {
+        Ok(owned) => owned.stop(grace).await,
+        Err(shared) => launcher::stop_group(shared.pid(), grace).await,
+    }
+}
+
 impl ProcessRuntime {
     /// Builds a runtime keeping its registry under `state_root`.
     #[must_use]
@@ -99,15 +118,25 @@ impl ProcessRuntime {
     /// Starts `spec`, binding it to `bind_address`, and records it in the
     /// project registry.
     ///
+    /// A group already supervised under the same name is stopped first, and
+    /// so is one that a concurrent start of that name slipped into the table
+    /// meanwhile. No group may outlive its entry in the table: a group dropped
+    /// from it keeps running, since nothing stops a process group when its
+    /// handle goes away, and its registry record is overwritten by the new
+    /// one, so neither `stop` nor `down` could ever reach it again. A restart
+    /// admitted while the initial start of the same resource is still waiting
+    /// on its dependencies is how a second start of a supervised name happens.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the process cannot be started or the registry
-    /// cannot be written.
-    #[allow(
-        clippy::unused_async,
-        reason = "mirrors the async shape of `ResourceRuntime`, which `HostRuntime` routes here; \n                  making it synchronous now would have to be undone by lot 2's readiness probe, \n                  and sync to async is a breaking change on a published crate"
-    )]
+    /// Returns an error when the previous group cannot be stopped, the process
+    /// cannot be started or the registry cannot be written.
     pub async fn start(&self, spec: &ProcessSpec, bind_address: IpAddr) -> Result<ResourceId> {
+        // Stopped before spawning, not after, so the new process does not
+        // race the old one for the port it binds.
+        self.stop(&ResourceId::new(spec.name.clone()), REPLACED_GROUP_GRACE)
+            .await?;
+
         let running = launcher::spawn(spec, bind_address)?;
 
         // Recorded only when the system reported a start instant. Without one
@@ -122,7 +151,8 @@ impl ProcessRuntime {
             })?;
         }
 
-        self.supervised
+        let displaced = self
+            .supervised
             .lock()
             .expect("supervised mutex poisoned")
             .insert(
@@ -133,6 +163,14 @@ impl ProcessRuntime {
                     process: Arc::new(running),
                 },
             );
+
+        // A concurrent start of the same name inserted its group between the
+        // stop above and this insert. It is stopped, never dropped. Its record
+        // is left alone: the registry entry for this resource now describes
+        // the process just started.
+        if let Some(displaced) = displaced {
+            stop_process(displaced.process, REPLACED_GROUP_GRACE).await?;
+        }
 
         // The identity is the resource name, never the process number: it
         // survives a restart, exactly as a container name does.
@@ -160,13 +198,7 @@ impl ProcessRuntime {
             return Ok(());
         };
 
-        let outcome = match Arc::try_unwrap(supervised.process) {
-            Ok(owned) => owned.stop(grace).await,
-            // Another caller still holds a handle, which only a live `logs`
-            // stream does. Signalling the group by number reaches the same
-            // processes without needing sole ownership.
-            Err(shared) => launcher::stop_group(shared.pid(), grace).await,
-        };
+        let outcome = stop_process(supervised.process, grace).await;
 
         // The record is dropped whether or not the group went quietly: leaving
         // it would make the next `down` try again on a number that either no
@@ -267,14 +299,7 @@ impl ProcessRuntime {
             // in full and the forced kill then reports whatever the platform
             // makes of a group holding nothing but zombies.
             if let Some(supervised) = self.take_supervised(project, &record.resource) {
-                match Arc::try_unwrap(supervised.process) {
-                    Ok(owned) => owned.stop(grace).await?,
-                    // Another caller still holds a handle, which only a live
-                    // `logs` stream does, so the wait is not ours to make.
-                    // Signalling the group by number reaches the same
-                    // processes without sole ownership.
-                    Err(shared) => launcher::stop_group(shared.pid(), grace).await?,
-                }
+                stop_process(supervised.process, grace).await?;
             } else if still_the_recorded_process(&record) {
                 // Nothing of ours holds this one: the inter-terminal case the
                 // registry exists for, where the number is all there is.
