@@ -144,22 +144,30 @@ async fn the_bind_address_variable_is_actually_present_in_the_spawned_environmen
         .await
         .expect("process starts");
 
-    // The probe is a one-shot echo, not a long-running service: give it a
-    // moment to run to completion before reading its output back.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let mut stream = runtime
-        .logs(&id, false)
-        .await
-        .expect("logs are available for a process this runtime started");
-    let mut output = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        output.extend_from_slice(&chunk.expect("a log chunk reads without error").bytes);
-    }
-    let output = String::from_utf8_lossy(&output);
+    // The probe is a one-shot echo whose start-up time depends on the host: a
+    // loaded CI runner can take well over half a second to run `sh`. Replay
+    // the captured logs until the value shows up or a generous deadline
+    // passes, rather than betting on a fixed delay.
+    let expected = bind_address.to_string();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let output = loop {
+        let mut stream = runtime
+            .logs(&id, false)
+            .await
+            .expect("logs are available for a process this runtime started");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            bytes.extend_from_slice(&chunk.expect("a log chunk reads without error").bytes);
+        }
+        let output = String::from_utf8_lossy(&bytes).into_owned();
+        if output.contains(&expected) || tokio::time::Instant::now() >= deadline {
+            break output;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
 
     assert!(
-        output.contains(&bind_address.to_string()),
+        output.contains(&expected),
         "the spawned process must actually see {BIND_ADDRESS_VARIABLE} in its \
          own environment, not just have it computed and discarded; \
          captured output was: {output:?}"
