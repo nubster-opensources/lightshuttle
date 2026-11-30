@@ -111,10 +111,11 @@ impl ResourceKind {
     /// Returns every string field of this resource that may carry a `${...}`
     /// interpolation.
     ///
-    /// The list covers image and build inputs, environment values, volume
-    /// mounts, working directory, command arguments and healthcheck test
-    /// commands. It is the shared input to reference validation and to
-    /// implicit dependency derivation.
+    /// The list covers image and build inputs, environment values, working
+    /// directory, command arguments and healthcheck test commands. Volume
+    /// mappings are deliberately absent: they are taken literally and refused
+    /// at validation when they contain `${`. It is the shared input to
+    /// reference validation and to implicit dependency derivation.
     #[must_use]
     pub fn interpolatable_strings(&self) -> Vec<String> {
         // Derive the read-only scan from the one canonical field walk, so the
@@ -138,8 +139,8 @@ impl ResourceKind {
     /// being substituted, or substituted without being scanned.
     ///
     /// The walk covers image and build inputs, environment and secret values,
-    /// volume mounts, entrypoint, command, working directory and healthcheck
-    /// test commands.
+    /// entrypoint, command, working directory and healthcheck test commands.
+    /// Volume mappings are not part of it: they are never interpolated.
     fn interpolatable_fields_mut(&mut self) -> Vec<&mut String> {
         let mut out: Vec<&mut String> = Vec::new();
         match self {
@@ -147,7 +148,6 @@ impl ResourceKind {
                 out.push(&mut c.image);
                 out.extend(c.env.values_mut());
                 out.extend(c.secrets.values_mut());
-                out.extend(c.volumes.iter_mut());
                 if let Some(entrypoint) = c.entrypoint.as_mut() {
                     out.extend(command_fields_mut(entrypoint));
                 }
@@ -166,7 +166,6 @@ impl ResourceKind {
                 out.push(&mut c.dockerfile);
                 out.extend(c.env.values_mut());
                 out.extend(c.secrets.values_mut());
-                out.extend(c.volumes.iter_mut());
                 out.extend(c.build_args.values_mut());
                 if let Some(target) = c.target.as_mut() {
                     out.push(target);
@@ -270,8 +269,9 @@ impl ResourceKind {
     /// This walks the exact same fields as [`Self::interpolatable_strings`],
     /// so substitution can never fall behind scanning. Interpolation runs
     /// before the resource is lowered to a `lightshuttle_spec::ContainerSpec`,
-    /// so canonical parsers (image reference, volume mapping, healthcheck)
-    /// only ever see fully resolved values (#276).
+    /// so canonical parsers (image reference, healthcheck) only ever see fully
+    /// resolved values (#276). Volume mappings are left untouched: they are
+    /// literal, and any `${` in one is refused at validation.
     ///
     /// # Errors
     ///

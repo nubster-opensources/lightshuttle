@@ -51,6 +51,9 @@ pub struct ContainerConfig {
     /// Relative host paths (starting with `.`) are resolved against the
     /// manifest directory by [`crate::Manifest::resolve_host_paths`] before
     /// they reach the runtime.
+    ///
+    /// Mappings are taken literally and never interpolated: a mapping
+    /// containing `${` is refused at load time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<String>,
 
