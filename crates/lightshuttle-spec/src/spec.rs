@@ -935,7 +935,7 @@ fn parse_duration(input: &str) -> Result<Duration> {
 /// through `lightshuttle ps`; production export still requires an
 /// explicit password.
 fn generate_random_password() -> String {
-    use rand::Rng;
+    use rand::RngExt;
 
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     const LEN: usize = 24;
