@@ -1,8 +1,10 @@
 //! CLI argument parser definitions.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use lightshuttle_manifest::canonical::parse_duration;
 
 use crate::commands::alias::shell::Shell;
 
@@ -38,8 +40,8 @@ pub(crate) enum Command {
   lightshuttle up --no-otel")]
     Up {
         /// SIGTERM-to-SIGKILL grace window per resource at shutdown.
-        #[arg(long, default_value = "10s")]
-        grace: humantime::Duration,
+        #[arg(long, default_value = "10s", value_parser = parse_duration)]
+        grace: Duration,
 
         /// Override the local control plane port. Defaults to
         /// `dashboard.port` from the manifest, or a random free port
@@ -68,8 +70,8 @@ pub(crate) enum Command {
   lightshuttle down --grace 30s")]
     Down {
         /// SIGTERM-to-SIGKILL grace window per container.
-        #[arg(long, default_value = "10s")]
-        grace: humantime::Duration,
+        #[arg(long, default_value = "10s", value_parser = parse_duration)]
+        grace: Duration,
     },
 
     /// List managed resources and their status.

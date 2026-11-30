@@ -31,7 +31,7 @@ schemars = { version = "1", features = ["indexmap2"] }
 thiserror = "2"
 anyhow = "1"
 indexmap = { version = "2", features = ["serde"] }
-jsonschema = { version = "0.49", default-features = false }
+jsonschema = { version = "0.61", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "process", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -41,17 +41,15 @@ futures = "0.3"
 tar = "0.4"
 ignore = "0.4"
 bytes = "1"
-humantime = "2"
-rand = "0.9"
+rand = "0.10"
 url = "2"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 axum = "0.8"
 tower = "0.5"
 owo-colors = "4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 askama = { version = "0.16", default-features = false, features = ["derive", "std", "urlencode"] }
-humantime-serde = "1"
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
