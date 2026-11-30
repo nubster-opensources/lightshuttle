@@ -130,6 +130,22 @@ pub enum ManifestError {
         mapping: String,
     },
 
+    /// A `container` or `dockerfile` volume mapping carries a `${...}`
+    /// expression, the escaped `${{ }}` form included.
+    ///
+    /// Volumes are never interpolated: host paths are anchored on the manifest
+    /// directory and checked for `..` at load time, before interpolation runs,
+    /// so a value resolved afterwards would bypass that check.
+    #[error(
+        "volume `{mapping}` on resource `{resource}` contains `${{`: volume mappings are not interpolated, write the path literally"
+    )]
+    InterpolatedVolume {
+        /// Resource whose volume mapping is in error.
+        resource: String,
+        /// The offending `src:target` mapping, verbatim.
+        mapping: String,
+    },
+
     /// A relative `working_dir` on a `process` resource escapes the manifest
     /// base directory through a `..` component.
     ///

@@ -60,6 +60,7 @@ impl Manifest {
             validate_resource_kind(name, kind)?;
         }
 
+        check_volumes_are_literal(self)?;
         validate_dependency_graph(&self.resources)?;
         validate_process_dependencies(&self.resources)?;
         validate_references(self)?;
@@ -67,6 +68,14 @@ impl Manifest {
         validate_export_targets(self)?;
         Ok(())
     }
+}
+
+/// Refuse any `container` or `dockerfile` volume mapping containing `${`.
+///
+/// Skeleton: inert until the Building phase.
+#[allow(clippy::unnecessary_wraps)]
+fn check_volumes_are_literal(_manifest: &Manifest) -> Result<()> {
+    Ok(())
 }
 
 fn validate_export_targets(manifest: &Manifest) -> Result<()> {
