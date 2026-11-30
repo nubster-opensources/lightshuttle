@@ -315,10 +315,32 @@ impl ProcessRuntime {
 
         registry.clear()?;
 
-        self.supervised
-            .lock()
-            .expect("supervised mutex poisoned")
-            .retain(|_, supervised| supervised.project != project);
+        // A process this supervisor started without a record, because the
+        // system would not report its start instant, is in the table and
+        // nowhere else. Dropping its entry would leave the group running with
+        // nothing left to reach it, so it is stopped like the others.
+        let unrecorded: Vec<Supervised> = {
+            let mut supervised = self.supervised.lock().expect("supervised mutex poisoned");
+            let keys: Vec<String> = supervised
+                .iter()
+                .filter(|(_, entry)| entry.project == project)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|key| supervised.remove(key))
+                .collect()
+        };
+        // Every entry is out of the table already, so each one is stopped
+        // even after a failure: returning early would drop the rest unstopped.
+        let mut first_failure = None;
+        for supervised in unrecorded {
+            if let Err(failure) = stop_process(supervised.process, grace).await {
+                first_failure.get_or_insert(failure);
+            }
+        }
+        if let Some(failure) = first_failure {
+            return Err(failure);
+        }
 
         Ok(skipped)
     }
