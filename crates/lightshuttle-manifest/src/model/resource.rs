@@ -424,7 +424,7 @@ resources:
       env:
         A: "${env.A_VALUE}"
       volumes:
-        - "${env.DATA_DIR}:/data"
+        - "./data:/data"
       entrypoint: "${env.ENTRY}"
       command: ["serve", "${env.PORT}"]
       working_dir: "${env.WORKDIR}"
@@ -440,7 +440,6 @@ resources:
         for needle in [
             "${env.TAG}",
             "${env.A_VALUE}",
-            "${env.DATA_DIR}",
             "${env.ENTRY}",
             "${env.PORT}",
             "${env.WORKDIR}",
@@ -467,7 +466,7 @@ resources:
       env:
         MODE: "${env.MODE}"
       volumes:
-        - "${env.CACHE}:/cache"
+        - "./cache:/cache"
       entrypoint: "${env.ENTRY}"
       command: ["build", "${env.FLAG}"]
       working_dir: "${env.WORKDIR}"
@@ -491,7 +490,6 @@ resources:
             "${env.VERSION}",
             "${env.TARGET}",
             "${env.MODE}",
-            "${env.CACHE}",
             "${env.ENTRY}",
             "${env.FLAG}",
             "${env.WORKDIR}",
@@ -512,7 +510,6 @@ resources:
             ("VERSION".to_owned(), "1".to_owned()),
             ("TARGET".to_owned(), "release".to_owned()),
             ("MODE".to_owned(), "prod".to_owned()),
-            ("CACHE".to_owned(), "/tmp/cache".to_owned()),
             ("ENTRY".to_owned(), "/bin/build".to_owned()),
             ("FLAG".to_owned(), "--fast".to_owned()),
             ("WORKDIR".to_owned(), "/work".to_owned()),
@@ -544,7 +541,6 @@ resources:
         let ctx = InterpolationContext::new().with_env([
             ("TAG".to_owned(), "v1".to_owned()),
             ("A_VALUE".to_owned(), "x".to_owned()),
-            ("DATA_DIR".to_owned(), "/srv".to_owned()),
             ("ENTRY".to_owned(), "run".to_owned()),
             ("PORT".to_owned(), "8080".to_owned()),
             ("WORKDIR".to_owned(), "/app".to_owned()),
@@ -570,8 +566,56 @@ resources:
             "entrypoint must be resolved, got {resolved:?}"
         );
         assert!(
-            resolved.iter().any(|s| s == "/srv:/data"),
-            "volume must be resolved, got {resolved:?}"
+            resolved.iter().all(|s| s != "./data:/data"),
+            "volume is never scanned, got {resolved:?}"
         );
+    }
+
+    #[test]
+    fn interpolatable_strings_never_lists_a_volume() {
+        use crate::model::{ContainerConfig, DockerfileConfig, ResourceKind};
+
+        let mut container = ContainerConfig::new("alpine".to_owned());
+        container.volumes = vec![
+            "${env.X}:/x".to_owned(),
+            "./data:/app".to_owned(),
+            "pgdata:/var/lib/data".to_owned(),
+        ];
+        let mut dockerfile = DockerfileConfig::new(".".to_owned());
+        dockerfile.volumes = vec!["${env.X}:/x".to_owned(), "./data:/app".to_owned()];
+
+        for kind in [
+            ResourceKind::Container(container),
+            ResourceKind::Dockerfile(dockerfile),
+        ] {
+            let strings = kind.interpolatable_strings();
+            assert!(
+                strings.iter().all(|s| !s.ends_with(":/x")
+                    && s != "./data:/app"
+                    && s != "pgdata:/var/lib/data"),
+                "a volume must never be scanned, got {strings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_dependencies_ignore_volumes() {
+        use crate::model::{ContainerConfig, DockerfileConfig, ResourceKind};
+
+        let mut container = ContainerConfig::new("alpine".to_owned());
+        container.volumes = vec!["${resources.db.host}:/x".to_owned()];
+        let mut dockerfile = DockerfileConfig::new(".".to_owned());
+        dockerfile.volumes = vec!["./data:${resources.cache.host}".to_owned()];
+
+        for kind in [
+            ResourceKind::Container(container),
+            ResourceKind::Dockerfile(dockerfile),
+        ] {
+            assert!(
+                kind.implicit_dependencies().is_empty(),
+                "a volume must not create an implicit dependency, got {:?}",
+                kind.implicit_dependencies()
+            );
+        }
     }
 }
