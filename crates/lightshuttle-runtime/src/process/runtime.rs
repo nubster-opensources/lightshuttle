@@ -86,6 +86,12 @@ fn still_the_recorded_process(record: &ProcessRecord) -> bool {
 /// group is a restart seen from the runtime.
 const REPLACED_GROUP_GRACE: Duration = Duration::from_secs(10);
 
+/// Grace given to a process whose start failed after it was spawned.
+///
+/// None: it was never reported as started, so nothing relies on it shutting
+/// down cleanly, and the caller is waiting on the failure.
+const ABANDONED_START_GRACE: Duration = Duration::ZERO;
+
 /// Stops the group behind `process`, allowing `grace`.
 ///
 /// With sole ownership the child is stopped and waited for, which is the only
@@ -144,11 +150,19 @@ impl ProcessRuntime {
         // record it cannot verify is a record it must not act on, so writing it
         // would only create something to be ignored.
         if let Some(started_at_epoch_seconds) = running.started_at_epoch_seconds() {
-            self.registry(&spec.project).record(ProcessRecord {
+            let recorded = self.registry(&spec.project).record(ProcessRecord {
                 resource: spec.resource.clone(),
                 pid: running.pid(),
                 started_at_epoch_seconds,
-            })?;
+            });
+            if let Err(failure) = recorded {
+                // The start is reported as failed, so the process must not
+                // outlive it: dropped here, it would keep running outside both
+                // the table and the registry. The recording failure is the one
+                // returned, since it is why the start failed.
+                let _ = running.stop(ABANDONED_START_GRACE).await;
+                return Err(failure);
+            }
         }
 
         let displaced = self
