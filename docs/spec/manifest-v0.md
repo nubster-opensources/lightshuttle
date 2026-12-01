@@ -428,6 +428,10 @@ values. Three sources are recognised:
 
 To emit a literal `${...}` sequence, use the escape form `${{...}}`.
 
+Volume mappings of `container` and `dockerfile` resources are the exception:
+they are never interpolated, and a mapping containing `${`, escaped form
+included, is rejected at load time (see [Volume mappings](#volume-mappings)).
+
 ```yaml
 api:
   container:
