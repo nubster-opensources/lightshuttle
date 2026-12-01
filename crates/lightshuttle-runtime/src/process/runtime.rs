@@ -510,4 +510,92 @@ mod tests {
              must stop it rather than drop its entry and leave it running"
         );
     }
+
+    /// A member of the job that outlives its leader, while another holder of
+    /// the process handle exists at `stop`.
+    ///
+    /// A second holder makes the handle shared, so `stop` ends the group by
+    /// number. The leader is gone by then, which leaves nothing for a tree
+    /// kill to find, and the job does not end its members on its own: the
+    /// member must still be ended.
+    ///
+    /// The second holder is taken directly. Through the public surface it only
+    /// exists for the instant a concurrent call holds it, which a test cannot
+    /// hit reliably.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stopping_through_a_shared_handle_ends_a_member_that_outlived_its_leader() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let member_file = root.path().join("member.pid");
+        let runtime = ProcessRuntime::new(root.path());
+        let script = format!(
+            "$member = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path '{file}' -Value $member.Id",
+            file = member_file.display()
+        );
+        let spec = ProcessSpec::new(
+            "shared-handle_probe".to_owned(),
+            "shared-handle".to_owned(),
+            "probe".to_owned(),
+            vec![
+                "powershell".to_owned(),
+                "-NoProfile".to_owned(),
+                "-Command".to_owned(),
+                script,
+            ],
+        );
+        let id = runtime
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        let member_pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&member_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the member must write its number within {DEADLINE:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        let member_started_at = launcher::started_at_epoch_seconds(member_pid)
+            .expect("the member runs before the leader ends");
+
+        for _ in 0..40 {
+            runtime
+                .inspect(&id)
+                .await
+                .expect("the process is inspected");
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        let second_holder = runtime.process_of(&id).expect("the process is supervised");
+        tokio::time::timeout(DEADLINE, runtime.stop(&id, Duration::from_millis(500)))
+            .await
+            .expect("stop returns before the deadline")
+            .expect("stopping the process succeeds");
+        drop(second_holder);
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        while launcher::started_at_epoch_seconds(member_pid) == Some(member_started_at)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let is_alive = launcher::started_at_epoch_seconds(member_pid) == Some(member_started_at);
+        if is_alive {
+            // Cleanup before the assertion, only for the very process recorded.
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &member_pid.to_string(), "/T", "/F"])
+                .output();
+        }
+        assert!(
+            !is_alive,
+            "member {member_pid} of a job whose leader exited on its own must be ended by stop through a shared handle; it is still alive after {DEADLINE:?}, so the tree kill found nothing and the job kept it"
+        );
+    }
 }
