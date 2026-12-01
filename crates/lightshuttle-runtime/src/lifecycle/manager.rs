@@ -901,9 +901,10 @@ async fn start_one<R: ResourceRuntime + 'static>(
 /// automatic environment variables.
 ///
 /// Interpolation happens before lowering, so the canonical parsers for the
-/// image reference, volume mappings and healthcheck only ever see fully
-/// resolved values (#276). The same field walk drives scanning and this
-/// substitution, so the two cannot drift.
+/// image reference and healthcheck only ever see fully resolved values
+/// (#276). Volume mappings are never interpolated: validation refuses any
+/// `${` in them, so they reach their parser exactly as written. The same
+/// field walk drives scanning and this substitution, so the two cannot drift.
 ///
 /// Returns the resolved resource or a human-readable diagnostic when an
 /// interpolation references an unknown resource, property or environment

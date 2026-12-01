@@ -7,12 +7,14 @@
 //! 1. Name pattern check for the project name and every resource name.
 //! 2. Kind-specific checks (required fields, database name pattern,
 //!    healthcheck duration syntax).
-//! 3. Dependency graph check (unknown references, cycle detection via
+//! 3. Volume literal check (a `container` or `dockerfile` volume mapping
+//!    containing `${` is refused: volumes are never interpolated).
+//! 4. Dependency graph check (unknown references, cycle detection via
 //!    depth-first search with three-colour marking).
-//! 4. Interpolation reference check (unknown `${resources.name.property}`
+//! 5. Interpolation reference check (unknown `${resources.name.property}`
 //!    targets).
-//! 5. Dashboard port check (rejects port `0`).
-//! 6. Export target check (resource keys in export sub-tables must exist
+//! 6. Dashboard port check (rejects port `0`).
+//! 7. Export target check (resource keys in export sub-tables must exist
 //!    in the manifest).
 
 use std::collections::{HashMap, HashSet};
@@ -44,6 +46,8 @@ impl Manifest {
     ///   non-empty `context` for `dockerfile`, valid `database` pattern for
     ///   `postgres`, non-empty `command` for `process`, syntactically valid
     ///   healthcheck durations for all kinds.
+    /// - No `container` or `dockerfile` volume mapping contains `${`: volumes
+    ///   are taken literally and never interpolated.
     /// - No cycles in the `depends_on` graph.
     /// - No `process` depends on a container that publishes no port.
     /// - All `${resources.name.*}` interpolations reference existing resources,
@@ -60,6 +64,7 @@ impl Manifest {
             validate_resource_kind(name, kind)?;
         }
 
+        check_volumes_are_literal(self)?;
         validate_dependency_graph(&self.resources)?;
         validate_process_dependencies(&self.resources)?;
         validate_references(self)?;
@@ -67,6 +72,35 @@ impl Manifest {
         validate_export_targets(self)?;
         Ok(())
     }
+}
+
+/// Refuse any `container` or `dockerfile` volume mapping containing `${`.
+///
+/// Volumes are taken literally and never interpolated. The `..` traversal
+/// guard of `resolve_host_paths` (#118) runs before interpolation, so a value
+/// resolved afterwards from `${env.*}` would bypass it. The escaped `${{`
+/// form is refused too: a volume never reaches the interpolator, so the
+/// escape has no meaning there. The first offending mapping, in manifest
+/// order, is reported.
+fn check_volumes_are_literal(manifest: &Manifest) -> Result<()> {
+    for (name, kind) in &manifest.resources {
+        let volumes = match kind {
+            ResourceKind::Container(container) => &container.volumes,
+            ResourceKind::Dockerfile(dockerfile) => &dockerfile.volumes,
+            // Listed rather than matched with `_`, so a future kind that
+            // carries volume mappings cannot be skipped by omission.
+            ResourceKind::Postgres(_) | ResourceKind::Redis(_) | ResourceKind::Process(_) => {
+                continue;
+            }
+        };
+        if let Some(mapping) = volumes.iter().find(|mapping| mapping.contains("${")) {
+            return Err(ManifestError::InterpolatedVolume {
+                resource: name.clone(),
+                mapping: mapping.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_export_targets(manifest: &Manifest) -> Result<()> {

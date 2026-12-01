@@ -180,7 +180,7 @@
           }
         },
         "volumes": {
-          "description": "Volume mappings in `\"host:container\"` or `\"named:container\"` form.\n\nRelative host paths (starting with `.`) are resolved against the\nmanifest directory by [`crate::Manifest::resolve_host_paths`] before\nthey reach the runtime.",
+          "description": "Volume mappings in `\"host:container\"` or `\"named:container\"` form.\n\nRelative host paths (starting with `.`) are resolved against the\nmanifest directory by [`crate::Manifest::resolve_host_paths`] before\nthey reach the runtime.\n\nMappings are taken literally and never interpolated: a mapping\ncontaining `${` is refused at load time.",
           "type": "array",
           "items": {
             "type": "string"
@@ -305,7 +305,7 @@
           ]
         },
         "volumes": {
-          "description": "Volume mappings in `\"host:container\"` or `\"named:container\"` form.\n\nRelative host paths are resolved by\n[`crate::Manifest::resolve_host_paths`].",
+          "description": "Volume mappings in `\"host:container\"` or `\"named:container\"` form.\n\nRelative host paths are resolved by\n[`crate::Manifest::resolve_host_paths`].\n\nMappings are taken literally and never interpolated: a mapping\ncontaining `${` is refused at load time.",
           "type": "array",
           "items": {
             "type": "string"

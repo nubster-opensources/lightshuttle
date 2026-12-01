@@ -5,6 +5,10 @@
 //! field. The values are provided through the manager's env, so the spec the
 //! runtime actually starts must contain the concrete values, never a literal
 //! `${...}`.
+//!
+//! Volume mappings are not interpolatable: the manifest refuses any mapping
+//! containing `${`, so the one below is literal and must reach the runtime
+//! exactly as written.
 
 use std::collections::HashMap;
 
@@ -23,7 +27,7 @@ resources:
       env:
         GREETING: "hello ${env.WHO}"
       volumes:
-        - "${env.DATA}:/data"
+        - "/srv/data:/data"
       entrypoint: "${env.ENTRY}"
       command: ["serve", "--port", "${env.PORT}"]
       working_dir: "${env.WORKDIR}"
@@ -35,7 +39,6 @@ fn env() -> HashMap<String, String> {
     HashMap::from([
         ("TAG".to_owned(), "v9".to_owned()),
         ("WHO".to_owned(), "world".to_owned()),
-        ("DATA".to_owned(), "/srv/data".to_owned()),
         ("ENTRY".to_owned(), "/bin/run".to_owned()),
         ("PORT".to_owned(), "8080".to_owned()),
         ("WORKDIR".to_owned(), "/app".to_owned()),
@@ -97,7 +100,7 @@ async fn every_interpolatable_field_is_resolved_before_the_container_starts() {
     );
 
     // Catch-all: no field of the started spec may retain a literal `${...}`,
-    // which also covers the volume mapping and the healthcheck test command.
+    // which also covers the healthcheck test command.
     let rendered = format!("{spec:?}");
     assert!(
         !rendered.contains("${"),
@@ -105,7 +108,7 @@ async fn every_interpolatable_field_is_resolved_before_the_container_starts() {
     );
     assert!(
         rendered.contains("/srv/data"),
-        "the volume host path must be resolved: {rendered}"
+        "the literal volume host path must reach the runtime unchanged: {rendered}"
     );
     assert!(
         rendered.contains("http://localhost"),

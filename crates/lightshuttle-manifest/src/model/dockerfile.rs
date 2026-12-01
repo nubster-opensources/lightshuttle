@@ -65,6 +65,9 @@ pub struct DockerfileConfig {
     ///
     /// Relative host paths are resolved by
     /// [`crate::Manifest::resolve_host_paths`].
+    ///
+    /// Mappings are taken literally and never interpolated: a mapping
+    /// containing `${` is refused at load time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<String>,
 

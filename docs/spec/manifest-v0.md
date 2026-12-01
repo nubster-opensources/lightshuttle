@@ -340,6 +340,10 @@ A volume entry **MAY** be:
 
 Relative host paths are resolved against the manifest directory.
 
+A mapping is taken literally and is never interpolated. A mapping that
+contains `${`, escaped `${{` included, is rejected at load time, naming the
+resource and the mapping.
+
 A mapping carries **exactly two fields**, a source and a target. Mount
 options such as `:ro` are not supported, and a mapping that carries a third
 field is rejected with a diagnostic naming it. Folding the extra field into
@@ -423,6 +427,10 @@ values. Three sources are recognised:
 | `${env.<NAME>:-<default>}` | Host environment variable with default. The default is used when the variable is unset **or** empty. |
 
 To emit a literal `${...}` sequence, use the escape form `${{...}}`.
+
+Volume mappings of `container` and `dockerfile` resources are the exception:
+they are never interpolated, and a mapping containing `${`, escaped form
+included, is rejected at load time (see [Volume mappings](#volume-mappings)).
 
 ```yaml
 api:

@@ -20,6 +20,6 @@ resulting image as it would for a [`crate::ContainerConfig`].
 | `ports` | array of [PortMapping](common-types.md#portmapping) | no |  | Port mappings between the host and the container. See [`PortMapping`]. |
 | `secrets` | map of string | no |  | Sensitive environment variables injected at runtime. Exporters preserve each key but replace its value with a placeholder, preventing credentials from being baked into generated artifacts. |
 | `target` | string | no |  | Multi-stage build target passed to `docker build --target`. |
-| `volumes` | array of string | no |  | Volume mappings in `"host:container"` or `"named:container"` form. Relative host paths are resolved by [`crate::Manifest::resolve_host_paths`]. |
+| `volumes` | array of string | no |  | Volume mappings in `"host:container"` or `"named:container"` form. Relative host paths are resolved by [`crate::Manifest::resolve_host_paths`]. Mappings are taken literally and never interpolated: a mapping containing `${` is refused at load time. |
 | `working_dir` | string | no |  | Optional working directory override inside the container. |
 
