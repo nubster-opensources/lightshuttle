@@ -150,6 +150,9 @@ pub struct ProcessConfig {
     /// reference this one through `${resources.<name>.host}`, `.url` or
     /// `.port`, and such a reference is refused by
     /// [`crate::Manifest::validate`] rather than guessed at runtime.
+    ///
+    /// The port is also shown as an address on the dashboard and by
+    /// `lightshuttle up`, on the address the process listens on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<ProcessPort>,
 

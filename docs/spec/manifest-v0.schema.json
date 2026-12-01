@@ -166,7 +166,7 @@
           "type": "string"
         },
         "ports": {
-          "description": "Port mappings between the host and the container.\n\nEach element is a [`PortMapping`]: either a bare container port\n(mirrored on the host) or a full `\"host:container\"` string.",
+          "description": "Port mappings between the host and the container.\n\nEach element is a [`PortMapping`]: either a bare container port\n(mirrored on the host), a full `\"host:container\"` string, or an\nobject `{ mapping, scheme }` stating how the published address is\npresented. The address is shown on the dashboard and by\n`lightshuttle up`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/PortMapping"
@@ -709,7 +709,7 @@
           ]
         },
         "port": {
-          "description": "Host port the container port `5432` is mapped to.\n\nThe runtime chooses a random free port when unset.",
+          "description": "Host port the container port `5432` is mapped to.\n\nWhen unset, the default port `5432` is published on the host: the\nfield does not ask for a random port. The address is shown on the\ndashboard and by `lightshuttle up`.",
           "type": [
             "integer",
             "null"
@@ -772,7 +772,7 @@
           }
         },
         "port": {
-          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}`, `.url` or\n`.port`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.",
+          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}`, `.url` or\n`.port`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.\n\nThe port is also shown as an address on the dashboard and by\n`lightshuttle up`, on the address the process listens on.",
           "anyOf": [
             {
               "$ref": "#/$defs/ProcessPort"
@@ -893,7 +893,7 @@
           ]
         },
         "port": {
-          "description": "Host port the container port `6379` is mapped to.\n\nThe runtime chooses a random free port when unset.",
+          "description": "Host port the container port `6379` is mapped to.\n\nWhen unset, the default port `6379` is published on the host: the\nfield does not ask for a random port. The address is shown on the\ndashboard and by `lightshuttle up`.",
           "type": [
             "integer",
             "null"

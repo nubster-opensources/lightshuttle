@@ -52,7 +52,9 @@ pub struct PostgresConfig {
 
     /// Host port the container port `5432` is mapped to.
     ///
-    /// The runtime chooses a random free port when unset.
+    /// When unset, the default port `5432` is published on the host: the
+    /// field does not ask for a random port. The address is shown on the
+    /// dashboard and by `lightshuttle up`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 
