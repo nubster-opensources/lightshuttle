@@ -6,13 +6,14 @@
 //!
 //! # Which half of that needs a daemon, and which does not
 //!
-//! That nothing in the process path reaches for the daemon is proved
-//! **without** one, by `connect_does_not_contact_the_daemon`: it points
-//! `DOCKER_HOST` at a socket that cannot exist, so any code path that did
-//! reach for the daemon fails there instead of quietly succeeding against
-//! whatever daemon the machine happens to be running. That test also settles
-//! the network question by implication, since creating a network is something
-//! only the daemon can do.
+//! That nothing in `HostRuntime::start` and `stop` for a process reaches for
+//! the daemon is proved **without** one, by
+//! `a_process_resource_starts_and_stops_with_an_unreachable_daemon`: the
+//! runtime is built around a client whose requests are all refused, the same
+//! way on every operating system, so a code path that did reach for the
+//! daemon fails there instead of quietly succeeding against whatever daemon
+//! the machine happens to be running. That settles the network question by
+//! implication, since creating a network is something only the daemon can do.
 //!
 //! The two network-shape tests confirm the same thing from the other side, by
 //! looking at what the daemon actually holds. They need one, so they are
@@ -112,8 +113,8 @@ fn a_container(project: &str) -> ContainerSpec {
     spec
 }
 
-/// Confirms from the daemon's side what `connect_does_not_contact_the_daemon`
-/// establishes by implication: no bridge network exists for a project made
+/// Confirms from the daemon's side what
+/// `a_process_resource_starts_and_stops_with_an_unreachable_daemon` establishes by implication: no bridge network exists for a project made
 /// only of `process` resources.
 #[tokio::test]
 #[ignore = "requires a running Docker daemon"]
@@ -138,69 +139,26 @@ async fn a_process_only_project_creates_no_project_network() {
     );
 }
 
-/// `HostRuntime::connect` must never contact the container daemon: it is
-/// how a project made only of `process` resources gets to start without a
-/// Docker daemon running at all.
+/// A process-only resource starts and stops on a runtime whose container
+/// daemon is unreachable.
 ///
-/// `DOCKER_HOST` is the lever that proves it, pointed at a socket path that
-/// cannot exist so any code path that does reach for the daemon fails
-/// loudly instead of silently succeeding against whatever real daemon
-/// happens to be running on the machine executing this test. Setting an
-/// environment variable is unsafe as of this workspace's edition, and this
-/// workspace denies unsafe code outright, so the poisoned value is set on a
-/// freshly spawned child process's environment (a safe builder method)
-/// instead of mutated on this one: this test re-executes the very binary it
-/// runs in, filtered to just the assertion below.
-#[test]
-fn connect_does_not_contact_the_daemon() {
-    let exe = std::env::current_exe().expect("this test binary's own path is known");
-    let output = Command::new(exe)
-        .args([
-            "connect_does_not_contact_the_daemon_when_poisoned",
-            "--exact",
-        ])
-        .env(
-            "DOCKER_HOST",
-            "unix:///nonexistent/lightshuttle-test-unreachable.sock",
-        )
-        .output()
-        .expect("the child test process runs");
-
-    assert!(
-        output.status.success(),
-        "starting a process-only resource must succeed even though the \
-         configured Docker daemon is unreachable: nothing in that path may \
-         lazily reach for it.\nchild stdout: {}\nchild stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// The actual assertion behind `connect_does_not_contact_the_daemon`, run
-/// only in the child process it spawns with `DOCKER_HOST` poisoned. Running
-/// here too as part of the ordinary suite (with whatever daemon state the
-/// host machine happens to have) is harmless: it exercises the same code
-/// path, just without proving laziness on its own.
+/// What this proves: with a daemon client that refuses every request, on any
+/// operating system, `HostRuntime::start` and `stop` on a `process` resource
+/// succeed, so nothing in that path needs the daemon. It does not prove that
+/// `HostRuntime::connect` stays lazy; that is read off its body, and the path
+/// `up` takes is covered by `daemon_unreachable.rs`.
 #[tokio::test]
-async fn connect_does_not_contact_the_daemon_when_poisoned() {
+async fn a_process_resource_starts_and_stops_with_an_unreachable_daemon() {
     let project = unique_project("lazy");
     let tmp = tempfile::tempdir().expect("temp state root is created");
 
-    let runtime =
-        HostRuntime::connect(tmp.path()).expect("connect must not itself contact the daemon");
+    let runtime = lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon(tmp.path())
+        .expect("a runtime with an unreachable daemon is built");
     let id = runtime
         .start(&ResourceSpec::Process(a_process(&project)))
         .await
-        .expect(
-            "starting a process-only resource must succeed even though the \
-             configured Docker daemon is unreachable: nothing in that path \
-             may lazily reach for it",
-        );
+        .expect("starting a process-only resource must not need the daemon");
 
-    // Stopped rather than left to run itself out. A supervised process that
-    // outlives the test that started it keeps this binary waiting on its
-    // pipes, which made this file a thirty-second suite, and it leaves a stray
-    // process on the machine that ran it.
     runtime
         .stop(&id, Duration::from_millis(200))
         .await

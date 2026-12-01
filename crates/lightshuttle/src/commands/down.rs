@@ -24,7 +24,16 @@ pub(crate) async fn run(file: &Path, grace: Duration) -> Result<ExitOutcome> {
     let project = &manifest.project.name;
 
     let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
-    let report = sweep_project(&runtime, project, SweepPolicy::with_grace(grace)).await;
+    run_with(&runtime, project, grace).await
+}
+
+/// The body of [`run`], over a runtime the caller built.
+pub(crate) async fn run_with(
+    runtime: &HostRuntime,
+    project: &str,
+    grace: Duration,
+) -> Result<ExitOutcome> {
+    let report = sweep_project(runtime, project, SweepPolicy::with_grace(grace)).await;
 
     render_report(project, &report);
 
@@ -119,5 +128,57 @@ fn render_failure(project: &str, passes: u32, failure: &SweepFailure) {
             warn!(project, "sweep reported an unrecognised failure");
             eprintln!("sweep failed for `{project}`");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
+    use lightshuttle_runtime::{ProcessSpec, ResourceRuntime};
+
+    use super::{ExitOutcome, run_with};
+
+    #[cfg(unix)]
+    fn long_running_command() -> Vec<String> {
+        vec!["sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()]
+    }
+
+    #[cfg(windows)]
+    fn long_running_command() -> Vec<String> {
+        vec![
+            "cmd".to_owned(),
+            "/C".to_owned(),
+            "ping -n 31 127.0.0.1 >nul".to_owned(),
+        ]
+    }
+
+    /// With no container daemon, `down` on a process-only project reclaims
+    /// the processes and succeeds: there is no container to fail on.
+    #[tokio::test]
+    async fn down_succeeds_on_a_process_only_project_without_a_daemon() {
+        let tmp = tempfile::tempdir().expect("temp state root is created");
+        let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
+        let spec = ProcessSpec::new(
+            "downonly_worker".to_owned(),
+            "downonly".to_owned(),
+            "worker".to_owned(),
+            long_running_command(),
+        );
+        runtime
+            .processes()
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let outcome = run_with(&runtime, "downonly", Duration::from_millis(200)).await;
+
+        let outcome = outcome.expect("down does not fail on an unreachable daemon");
+        assert!(
+            matches!(outcome, ExitOutcome::Success),
+            "got {outcome:?} instead of success"
+        );
     }
 }

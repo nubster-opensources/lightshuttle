@@ -169,3 +169,77 @@ pub enum RuntimeError {
         reason: String,
     },
 }
+
+impl RuntimeError {
+    /// Whether this error means the container daemon never answered.
+    ///
+    /// Placeholder: the classification is not implemented yet.
+    #[must_use]
+    pub fn is_daemon_unreachable(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeError;
+    use bollard::errors::Error;
+
+    fn answered() -> Error {
+        Error::DockerResponseServerError {
+            status_code: 500,
+            message: "boom".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_missing_socket_means_the_daemon_is_unreachable() {
+        let error = RuntimeError::Connect(Error::SocketNotFoundError("/x.sock".to_owned()));
+        assert!(error.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_timeout_or_io_error_from_the_daemon_client_means_unreachable() {
+        let timeout = RuntimeError::Remove {
+            name: "c".to_owned(),
+            source: Error::RequestTimeoutError,
+        };
+        let io = RuntimeError::NetworkCreate {
+            name: "n".to_owned(),
+            source: Error::IOError {
+                err: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+            },
+        };
+        assert!(timeout.is_daemon_unreachable());
+        assert!(io.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_daemon_that_answered_is_never_unreachable() {
+        let refused = RuntimeError::Remove {
+            name: "c".to_owned(),
+            source: answered(),
+        };
+        let connect = RuntimeError::Connect(answered());
+        assert!(!refused.is_daemon_unreachable());
+        assert!(!connect.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_decoding_error_is_not_unreachable() {
+        let error = RuntimeError::Inspect {
+            id: "c".to_owned(),
+            source: Error::JsonDataError {
+                message: "bad".to_owned(),
+                column: 1,
+            },
+        };
+        assert!(!error.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn errors_that_do_not_come_from_the_daemon_are_not_unreachable() {
+        assert!(!RuntimeError::NotFound("c".to_owned()).is_daemon_unreachable());
+        assert!(!RuntimeError::InvalidSpec("x".to_owned()).is_daemon_unreachable());
+    }
+}

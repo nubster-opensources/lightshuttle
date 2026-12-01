@@ -46,7 +46,9 @@ use std::time::{Duration, Instant};
 
 use futures::stream::{Stream, StreamExt};
 
+use crate::docker::DockerRuntime;
 use crate::error::RuntimeError;
+use crate::host_runtime::HostRuntime;
 use crate::runtime::{ContainerStatus, LogChunk, LogChunkStream, ResourceId, ResourceRuntime};
 use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
 
@@ -388,4 +390,29 @@ impl ResourceRuntime for MockRuntime {
         }
         Ok(IpAddr::V4(Ipv4Addr::LOCALHOST))
     }
+}
+
+/// Builds a [`HostRuntime`] whose container daemon is guaranteed unreachable,
+/// on every operating system, with process state kept under `state_root`.
+///
+/// The daemon client targets the discard port of the loopback address over
+/// HTTP, which refuses the connection immediately and behaves the same on
+/// Windows, Linux and macOS. `DOCKER_HOST` cannot do that job: it names a
+/// socket path that has no meaning for a Windows named pipe, and the client
+/// connects lazily there, so the failure would surface at a different place on
+/// each platform.
+///
+/// # Errors
+///
+/// Returns [`RuntimeError::Connect`] when the client cannot be built.
+pub fn host_runtime_with_unreachable_daemon(
+    state_root: &std::path::Path,
+) -> std::result::Result<HostRuntime, RuntimeError> {
+    let client =
+        bollard::Docker::connect_with_http("http://127.0.0.1:9", 1, bollard::API_DEFAULT_VERSION)
+            .map_err(RuntimeError::Connect)?;
+    Ok(HostRuntime::with_docker(
+        state_root,
+        DockerRuntime::from_client(client),
+    ))
 }

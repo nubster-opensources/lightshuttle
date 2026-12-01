@@ -54,6 +54,18 @@ impl HostRuntime {
         })
     }
 
+    /// Builds a runtime around an already built daemon client.
+    ///
+    /// Crate-private: it exists so [`crate::testkit`] can hand out a runtime
+    /// whose daemon is known to be unreachable, on every operating system.
+    pub(crate) fn with_docker(state_root: &Path, docker: DockerRuntime) -> Self {
+        Self {
+            docker: OnceLock::from(docker),
+            processes: ProcessRuntime::new(state_root),
+            state_root: state_root.to_path_buf(),
+        }
+    }
+
     /// Directory under which per-project process state is kept.
     #[must_use]
     pub fn state_root(&self) -> &Path {
