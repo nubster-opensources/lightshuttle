@@ -1,7 +1,7 @@
 //! Scheme under which a published port is presented to the developer.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// How the service behind a published port is addressed.
 ///
@@ -21,4 +21,16 @@ pub enum PortScheme {
     Https,
     /// Any other protocol: rendered as a `host:port` to copy, without a link.
     Tcp,
+}
+
+/// Reads the `scheme` field of an object form, naming the field in the error.
+///
+/// The error of an unknown variant alone does not say which field it is
+/// about; once the entry has been buffered, the path is gone as well.
+pub(crate) fn deserialize_scheme_field<'de, D>(deserializer: D) -> Result<PortScheme, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    PortScheme::deserialize(deserializer)
+        .map_err(|error| serde::de::Error::custom(format!("invalid `scheme`: {error}")))
 }

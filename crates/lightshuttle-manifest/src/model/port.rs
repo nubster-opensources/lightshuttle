@@ -5,10 +5,14 @@
 //! short form, a full `"host:container"` string, or an object that adds a
 //! [`PortScheme`] to either of them.
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use std::fmt;
 
-use super::port_scheme::PortScheme;
+use schemars::JsonSchema;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::port_scheme::{PortScheme, deserialize_scheme_field};
 
 /// Port mapping for a container resource.
 ///
@@ -25,7 +29,7 @@ use super::port_scheme::PortScheme;
 /// Used in the `ports` field of [`crate::ContainerConfig`] and
 /// [`crate::DockerfileConfig`].
 #[non_exhaustive]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum PortMapping {
     /// Short form: just the container port number. The runtime mirrors it
@@ -47,6 +51,7 @@ pub struct DetailedPortMapping {
     pub mapping: PortTarget,
 
     /// Scheme under which the published address is presented.
+    #[serde(deserialize_with = "deserialize_scheme_field")]
     pub scheme: PortScheme,
 }
 
@@ -59,4 +64,49 @@ pub enum PortTarget {
 
     /// Full form: `"host:container"` or `"bind_addr:host:container"`.
     Mapping(String),
+}
+
+/// Visitor dispatching on the type of the value, so that an error inside the
+/// object form keeps its own message and path instead of collapsing into the
+/// generic "did not match any variant" of an untagged enum.
+struct PortMappingVisitor;
+
+impl<'de> Visitor<'de> for PortMappingVisitor {
+    type Value = PortMapping;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "a port number, a `host:container` string, or an object `{ mapping, scheme }`",
+        )
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        u16::try_from(value)
+            .map(PortMapping::Container)
+            .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        u16::try_from(value)
+            .map(PortMapping::Container)
+            .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(PortMapping::Mapping(value.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(PortMapping::Mapping(value))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        DetailedPortMapping::deserialize(MapAccessDeserializer::new(map)).map(PortMapping::Detailed)
+    }
+}
+
+impl<'de> Deserialize<'de> for PortMapping {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(PortMappingVisitor)
+    }
 }

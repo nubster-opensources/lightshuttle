@@ -323,6 +323,9 @@ fn port_string(port: &PortBinding) -> String {
         .host_address
         .as_deref()
         .unwrap_or(DEFAULT_HOST_BIND_ADDRESS);
+    if host.contains(':') {
+        return format!("[{host}]:{}:{}", port.host_port, port.container_port);
+    }
     format!("{host}:{}:{}", port.host_port, port.container_port)
 }
 

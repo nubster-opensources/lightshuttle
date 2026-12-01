@@ -7,11 +7,15 @@
 //!
 //! The command is never handed to a shell. See [`ProcessConfig::command`].
 
+use std::fmt;
+
 use indexmap::IndexMap;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::port_scheme::PortScheme;
+use super::port_scheme::{PortScheme, deserialize_scheme_field};
 
 /// Port a `process` listens on, with an optional scheme.
 ///
@@ -19,7 +23,7 @@ use super::port_scheme::PortScheme;
 /// `{ port: 5000, scheme: tcp }` that also states how the address is
 /// presented. A reference such as `${resources.name.port}` always renders the
 /// number, whatever the form.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum ProcessPort {
     /// Just the port number.
@@ -41,6 +45,55 @@ impl ProcessPort {
         match self {
             Self::Number(port) | Self::Detailed { port, .. } => *port,
         }
+    }
+}
+
+/// Object form of a [`ProcessPort`], read on its own so that a bad field keeps
+/// its message and path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetailedProcessPort {
+    port: u16,
+    #[serde(deserialize_with = "deserialize_scheme_field")]
+    scheme: PortScheme,
+}
+
+/// Visitor dispatching on the type of the value, to avoid the generic error of
+/// an untagged enum.
+struct ProcessPortVisitor;
+
+impl<'de> Visitor<'de> for ProcessPortVisitor {
+    type Value = ProcessPort;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a port number or an object `{ port, scheme }`")
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        u16::try_from(value)
+            .map(ProcessPort::Number)
+            .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        u16::try_from(value)
+            .map(ProcessPort::Number)
+            .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        DetailedProcessPort::deserialize(MapAccessDeserializer::new(map)).map(|detailed| {
+            ProcessPort::Detailed {
+                port: detailed.port,
+                scheme: detailed.scheme,
+            }
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProcessPort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ProcessPortVisitor)
     }
 }
 

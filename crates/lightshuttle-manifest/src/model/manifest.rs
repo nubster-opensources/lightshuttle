@@ -5,9 +5,12 @@
 //! the full parse-and-validate path, or deserialise it directly and call
 //! [`Manifest::validate`] manually when building one programmatically.
 
+use std::fmt;
+
 use indexmap::IndexMap;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::dashboard::DashboardConfig;
 use super::export::ExportConfig;
@@ -65,7 +68,45 @@ pub struct Manifest {
     ///
     /// Each value is a [`ResourceKind`] variant that carries the
     /// kind-specific configuration. The map preserves insertion order.
+    #[serde(deserialize_with = "deserialize_resources")]
     pub resources: IndexMap<String, ResourceKind>,
+}
+
+/// Reads the `resources` map, prefixing any error of an entry with its name.
+///
+/// A resource entry is read through a buffered value, which drops the path
+/// the YAML parser tracks. Naming the entry here is what lets a diagnostic
+/// about a nested field say which resource it belongs to.
+fn deserialize_resources<'de, D>(
+    deserializer: D,
+) -> Result<IndexMap<String, ResourceKind>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ResourcesVisitor;
+
+    impl<'de> Visitor<'de> for ResourcesVisitor {
+        type Value = IndexMap<String, ResourceKind>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map of resources")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut resources = IndexMap::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some(name) = map.next_key::<String>()? {
+                let kind = map
+                    .next_value::<ResourceKind>()
+                    .map_err(|error| de::Error::custom(format!("resource `{name}`: {error}")))?;
+                if resources.insert(name.clone(), kind).is_some() {
+                    return Err(de::Error::custom(format!("duplicate resource `{name}`")));
+                }
+            }
+            Ok(resources)
+        }
+    }
+
+    deserializer.deserialize_map(ResourcesVisitor)
 }
 
 /// Manifest specification version discriminator.

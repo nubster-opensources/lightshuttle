@@ -1,11 +1,16 @@
 //! Addresses at which a started resource is reachable from the developer's
 //! machine.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
+use lightshuttle_manifest::PortScheme;
+
 use crate::resource_spec::ResourceSpec;
+
+/// Host shown for any address that means "this machine".
+const LOCALHOST: &str = "localhost";
 
 /// One host address at which a resource is reachable from the developer's
 /// machine.
@@ -39,6 +44,81 @@ pub fn published_addresses(
     spec: &ResourceSpec,
     bind_address: Option<IpAddr>,
 ) -> Vec<PublishedAddress> {
-    let _ = (spec, bind_address);
-    Vec::new()
+    match spec {
+        ResourceSpec::Container(container) => container
+            .ports
+            .iter()
+            .map(|binding| {
+                address(
+                    host_of_text(binding.host_address.as_deref()),
+                    binding.host_port,
+                    binding.scheme,
+                )
+            })
+            .collect(),
+        ResourceSpec::Process(process) => process
+            .port
+            .map(|port| address(host_of_ip(bind_address), port, process.port_scheme))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// A host ready to be shown, and whether it is safe to put in a link.
+struct Host {
+    text: String,
+    is_linkable: bool,
+}
+
+fn localhost() -> Host {
+    Host {
+        text: LOCALHOST.to_owned(),
+        is_linkable: true,
+    }
+}
+
+fn host_of_ip(address: Option<IpAddr>) -> Host {
+    match address {
+        None => localhost(),
+        Some(ip) if ip.is_unspecified() => localhost(),
+        Some(IpAddr::V4(ip)) if ip == Ipv4Addr::LOCALHOST => localhost(),
+        Some(IpAddr::V4(ip)) => Host {
+            text: ip.to_string(),
+            is_linkable: true,
+        },
+        Some(IpAddr::V6(ip)) => Host {
+            text: format!("[{ip}]"),
+            is_linkable: true,
+        },
+    }
+}
+
+/// Reads a host written as text in a port binding.
+///
+/// Only a parsed address is ever linkable. Anything else is shown as written,
+/// without a link, so that no raw manifest text reaches a link.
+fn host_of_text(text: Option<&str>) -> Host {
+    match text {
+        None | Some("") => localhost(),
+        Some(text) => match text.parse::<IpAddr>() {
+            Ok(ip) => host_of_ip(Some(ip)),
+            Err(_) => Host {
+                text: text.to_owned(),
+                is_linkable: false,
+            },
+        },
+    }
+}
+
+fn address(host: Host, port: u16, scheme: PortScheme) -> PublishedAddress {
+    let url = match scheme {
+        PortScheme::Http if host.is_linkable => Some(format!("http://{}:{port}/", host.text)),
+        PortScheme::Https if host.is_linkable => Some(format!("https://{}:{port}/", host.text)),
+        _ => None,
+    };
+    PublishedAddress {
+        host: host.text,
+        port,
+        url,
+    }
 }

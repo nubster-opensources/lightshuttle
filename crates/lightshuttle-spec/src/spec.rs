@@ -7,6 +7,7 @@
 //! point is [`from_resource`].
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use lightshuttle_manifest::canonical::{
     MappingSource, VolumeMapping, encode_path_segment, encode_userinfo,
 };
 use lightshuttle_manifest::{
-    Command, ContainerConfig, DockerfileConfig, Healthcheck, PortMapping, PortScheme,
+    Command, ContainerConfig, DockerfileConfig, Healthcheck, PortMapping, PortScheme, PortTarget,
     PostgresConfig, ProcessConfig, ProcessPort, RedisConfig, ResourceKind, Volume,
 };
 
@@ -329,8 +330,14 @@ fn resolve_scheme(
     container_port: u16,
     policy: LinkPolicy,
 ) -> PortScheme {
-    let _ = (declared, container_port, policy);
-    PortScheme::Http
+    match policy {
+        LinkPolicy::NeverLinked => PortScheme::Tcp,
+        LinkPolicy::Web => declared.unwrap_or(if matches!(container_port, 443 | 8443) {
+            PortScheme::Https
+        } else {
+            PortScheme::Http
+        }),
+    }
 }
 
 /// Volume or bind-mount mapping resolved from the manifest.
@@ -964,9 +971,10 @@ fn parse_port_mapping(mapping: &PortMapping) -> Result<PortBinding> {
     match mapping {
         PortMapping::Container(port) => Ok(container_binding(*port, None)),
         PortMapping::Mapping(s) => parse_port_string(s, None),
-        PortMapping::Detailed(_) => Err(SpecError::InvalidSpec(
-            "invalid port mapping: the object form is not lowered yet".to_owned(),
-        )),
+        PortMapping::Detailed(detailed) => match &detailed.mapping {
+            PortTarget::Container(port) => Ok(container_binding(*port, Some(detailed.scheme))),
+            PortTarget::Mapping(s) => parse_port_string(s, Some(detailed.scheme)),
+        },
         _ => Err(SpecError::InvalidSpec(
             "invalid port mapping: unsupported form".to_owned(),
         )),
@@ -982,41 +990,63 @@ fn container_binding(port: u16, declared: Option<PortScheme>) -> PortBinding {
     }
 }
 
+/// Splits `host_port:container_port` out of the text following a host address.
+fn parse_port_pair(host_port: &str, container_port: &str) -> Result<(u16, u16)> {
+    let host_port: u16 = host_port
+        .parse()
+        .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
+    let container_port: u16 = container_port.parse().map_err(|_| {
+        SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
+    })?;
+    Ok((host_port, container_port))
+}
+
+/// Validates the host interface of a port mapping.
+///
+/// The address ends up in a link, so it must be an IP address: the container
+/// daemon refuses anything else anyway, and refusing it here gives the
+/// diagnostic before a start rather than after.
+fn parse_host_address(input: &str) -> Result<String> {
+    input
+        .parse::<IpAddr>()
+        .map(|_| input.to_owned())
+        .map_err(|_| SpecError::InvalidSpec(format!("invalid host address `{input}`")))
+}
+
 fn parse_port_string(input: &str, declared: Option<PortScheme>) -> Result<PortBinding> {
-    let parts: Vec<&str> = input.split(':').collect();
-    match parts.as_slice() {
-        [host_port, container_port] => {
-            let host_port: u16 = host_port
-                .parse()
-                .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
-            let container_port: u16 = container_port.parse().map_err(|_| {
-                SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
-            })?;
-            Ok(PortBinding {
-                container_port,
-                host_address: None,
-                host_port,
-                scheme: resolve_scheme(declared, container_port, LinkPolicy::Web),
-            })
+    let invalid = || SpecError::InvalidSpec(format!("invalid port mapping `{input}`"));
+
+    let (host_address, ports) = if let Some(rest) = input.strip_prefix('[') {
+        let (address, after) = rest.split_once(']').ok_or_else(invalid)?;
+        let ports = after.strip_prefix(':').ok_or_else(invalid)?;
+        let address = address
+            .parse::<Ipv6Addr>()
+            .map_err(|_| SpecError::InvalidSpec(format!("invalid host address `{address}`")))?;
+        (Some(address.to_string()), ports)
+    } else {
+        let segments: Vec<&str> = input.split(':').collect();
+        match segments.as_slice() {
+            [_, _] => (None, input),
+            [address, _, _] => {
+                let address = parse_host_address(address)?;
+                let ports = input
+                    .split_once(':')
+                    .map(|(_, ports)| ports)
+                    .ok_or_else(invalid)?;
+                (Some(address), ports)
+            }
+            _ => return Err(invalid()),
         }
-        [host_address, host_port, container_port] => {
-            let host_port: u16 = host_port
-                .parse()
-                .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
-            let container_port: u16 = container_port.parse().map_err(|_| {
-                SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
-            })?;
-            Ok(PortBinding {
-                container_port,
-                host_address: Some((*host_address).to_owned()),
-                host_port,
-                scheme: resolve_scheme(declared, container_port, LinkPolicy::Web),
-            })
-        }
-        _ => Err(SpecError::InvalidSpec(format!(
-            "invalid port mapping `{input}`"
-        ))),
-    }
+    };
+
+    let (host_port, container_port) = ports.split_once(':').ok_or_else(invalid)?;
+    let (host_port, container_port) = parse_port_pair(host_port, container_port)?;
+    Ok(PortBinding {
+        container_port,
+        host_address,
+        host_port,
+        scheme: resolve_scheme(declared, container_port, LinkPolicy::Web),
+    })
 }
 
 fn parse_volume_string(input: &str) -> Result<VolumeBinding> {
