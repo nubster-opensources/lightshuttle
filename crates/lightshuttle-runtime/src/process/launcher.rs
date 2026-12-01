@@ -157,12 +157,32 @@ impl RunningProcess {
             return Ok(());
         }
 
+        #[cfg(windows)]
+        let has_already_exited = child
+            .try_wait()
+            .map_err(|error| RuntimeError::ProcessStop {
+                pid,
+                reason: error.to_string(),
+            })?
+            .is_some();
+
         child
             .start_kill()
             .map_err(|error| RuntimeError::ProcessStop {
                 pid,
                 reason: error.to_string(),
             })?;
+
+        #[cfg(windows)]
+        if has_already_exited {
+            // Do not wait: every `try_wait` consumes one packet of the job's
+            // completion queue, and observers poll it. Once the leader is gone
+            // and the queue is drained, `wait` ends on an unbounded read of
+            // that queue and no packet will ever come again, since the job is
+            // empty. The kill above already finished any remaining member.
+            return Ok(());
+        }
+
         child
             .wait()
             .await
