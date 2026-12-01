@@ -54,18 +54,6 @@ pub enum SpecError {
     #[error("invalid container spec: {0}")]
     InvalidSpec(String),
 
-    /// A `process` resource was asked for an address while declaring no
-    /// `port`.
-    ///
-    /// Not a structural error: a companion process that listens on nothing is
-    /// a legitimate resource, and it starts perfectly well. What cannot be
-    /// done is render an address for something that has none.
-    #[error("process `{resource}` declares no `port`, so it exposes no address")]
-    ProcessWithoutPort {
-        /// The `process` resource that was asked for an address.
-        resource: String,
-    },
-
     /// A resource publishing no port on the host was asked for an address by
     /// a native process.
     ///

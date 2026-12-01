@@ -17,6 +17,16 @@ use lightshuttle_spec::{ConsumerKind, SpecError, outputs_for_consumer};
 
 const PROJECT: &str = "acme";
 
+/// Address the runtime binds the project's processes to in these tests: a
+/// project gateway, deliberately not the loopback.
+const PROCESS_ADDRESS: &str = "172.19.0.1";
+
+fn process_consumer() -> ConsumerKind {
+    ConsumerKind::Process {
+        process_address: PROCESS_ADDRESS.parse().expect("valid address literal"),
+    }
+}
+
 /// A container publishing host port 8080 onto container port 80.
 fn published_container() -> ResourceKind {
     let mut config = ContainerConfig::new("example/api:1.0".to_owned());
@@ -82,13 +92,8 @@ fn container_consumer_targeting_process_uses_host_docker_internal() {
 
 #[test]
 fn process_consumer_targeting_container_uses_loopback_and_the_published_host_port() {
-    let outputs = outputs_for_consumer(
-        PROJECT,
-        "api",
-        &published_container(),
-        ConsumerKind::Process,
-    )
-    .expect("a published container resolves for a process consumer");
+    let outputs = outputs_for_consumer(PROJECT, "api", &published_container(), process_consumer())
+        .expect("a published container resolves for a process consumer");
 
     assert_eq!(
         host_of(&outputs),
@@ -103,11 +108,15 @@ fn process_consumer_targeting_container_uses_loopback_and_the_published_host_por
 }
 
 #[test]
-fn process_consumer_targeting_process_uses_loopback_and_the_process_port() {
-    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), ConsumerKind::Process)
+fn process_consumer_targeting_process_uses_the_process_bind_address_and_the_process_port() {
+    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), process_consumer())
         .expect("a listening process resolves for a process consumer");
 
-    assert_eq!(host_of(&outputs), "127.0.0.1");
+    assert_eq!(
+        host_of(&outputs),
+        PROCESS_ADDRESS,
+        "a process is reached where the runtime bound it, which is not always the loopback"
+    );
     assert_eq!(port_of(&outputs), "5173");
 }
 
@@ -122,7 +131,7 @@ fn the_same_target_renders_differently_for_each_consumer() {
 
     let for_container = outputs_for_consumer(PROJECT, "api", &target, ConsumerKind::Container)
         .expect("resolves for a container consumer");
-    let for_process = outputs_for_consumer(PROJECT, "api", &target, ConsumerKind::Process)
+    let for_process = outputs_for_consumer(PROJECT, "api", &target, process_consumer())
         .expect("resolves for a process consumer");
 
     assert_ne!(
@@ -143,7 +152,7 @@ fn the_same_target_renders_differently_for_each_consumer() {
 fn a_container_publishing_no_port_has_no_address_for_a_process() {
     let unpublished = ResourceKind::Container(ContainerConfig::new("example/api:1.0".to_owned()));
 
-    let error = outputs_for_consumer(PROJECT, "api", &unpublished, ConsumerKind::Process)
+    let error = outputs_for_consumer(PROJECT, "api", &unpublished, process_consumer())
         .expect_err("a container publishing no port must not render an address for a process");
 
     assert!(
@@ -167,19 +176,21 @@ fn a_container_publishing_no_port_is_still_reachable_by_a_container() {
 }
 
 /// A process that declares no `port` is a legitimate resource, and it starts
-/// normally. What it does not have is an address, so a reference asking for
-/// one is refused rather than rendered with a port guessed at runtime.
+/// normally. It exposes no address outputs, and asking for its outputs is not
+/// a failure: a bare `depends_on` computes them for every dependency. A
+/// reference to one of its address properties is refused by manifest
+/// validation instead.
 #[test]
-fn a_process_declaring_no_port_has_no_address() {
+fn a_process_declaring_no_port_renders_no_address_outputs() {
     let silent = ResourceKind::Process(ProcessConfig::new(vec!["npm".to_owned()]));
 
-    for consumer in [ConsumerKind::Container, ConsumerKind::Process] {
-        let error = outputs_for_consumer(PROJECT, "web", &silent, consumer)
-            .expect_err("a process declaring no port must not render an address");
+    for consumer in [ConsumerKind::Container, process_consumer()] {
+        let outputs = outputs_for_consumer(PROJECT, "web", &silent, consumer)
+            .expect("a process declaring no port must still resolve, without an address");
 
         assert!(
-            matches!(error, SpecError::ProcessWithoutPort { ref resource } if resource == "web"),
-            "the refusal must name the portless process, got: {error} for {consumer:?}"
+            outputs.is_empty(),
+            "no `host`, `port` or `url` may be rendered for {consumer:?}; got: {outputs:?}"
         );
     }
 }
@@ -192,7 +203,7 @@ fn a_process_declaring_no_port_has_no_address() {
 /// manifest.
 #[test]
 fn a_process_exposes_no_url_output() {
-    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), ConsumerKind::Process)
+    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), process_consumer())
         .expect("a listening process resolves");
 
     assert!(

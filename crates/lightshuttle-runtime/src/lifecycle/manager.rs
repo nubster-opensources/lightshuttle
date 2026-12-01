@@ -752,13 +752,39 @@ async fn start_one<R: ResourceRuntime + 'static>(
 
     // 3. Resolve interpolations on the raw resource, lower it, then inject
     //    the LSH_<DEP>_<PROP> env vars.
+    let consumer = match &resource {
+        ResourceKind::Process(_) => match runtime.process_bind_address(&project).await {
+            Ok(process_address) => ConsumerKind::Process { process_address },
+            Err(source) => {
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: source.to_string(),
+                });
+                let _ = event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: name.clone(),
+                    error: source.to_string(),
+                });
+                return Err(LifecycleError::Start {
+                    resource: name,
+                    source,
+                });
+            }
+        },
+        _ => ConsumerKind::Container,
+    };
     let (
         ResolvedResource {
             spec: resolved_spec,
             outputs: _,
         },
         resolved_kind,
-    ) = match interpolate_lower_and_inject(&resource, &project, &name, &dep_resources, &extra_env) {
+    ) = match interpolate_lower_and_inject(
+        &resource,
+        &project,
+        &name,
+        &dep_resources,
+        &extra_env,
+        consumer,
+    ) {
         Ok(r) => r,
         Err(reason) => {
             let _ = handle.status_tx.send(NodeStatus::Failed {
@@ -888,15 +914,13 @@ fn interpolate_lower_and_inject(
     name: &str,
     dep_resources: &HashMap<String, ResolvedDependency>,
     extra_env: &HashMap<String, String>,
+    consumer: ConsumerKind,
 ) -> std::result::Result<(ResolvedResource, ResourceKind), String> {
-    // Which side is asking. This is the whole reason the rendering happens
-    // here, in the consumer, rather than once in each producer: the same
-    // reference on the same dependency renders to two different addresses
-    // depending on the nature of the resource that reads it.
-    let consumer = match resource {
-        ResourceKind::Process(_) => ConsumerKind::Process,
-        _ => ConsumerKind::Container,
-    };
+    // `consumer` says which side is asking. This is the whole reason the
+    // rendering happens here, in the consumer, rather than once in each
+    // producer: the same reference on the same dependency renders to two
+    // different addresses depending on the nature of the resource that reads
+    // it.
 
     let mut dep_outputs: HashMap<String, ResourceOutputs> = HashMap::new();
     for (dep_name, dependency) in dep_resources {

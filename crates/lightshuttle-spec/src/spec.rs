@@ -479,7 +479,7 @@ fn resolve(
         ResourceKind::Dockerfile(c) => {
             spec_dockerfile(name, project, resource_name, c, output_host)
         }
-        ResourceKind::Process(c) => spec_process(name, project, resource_name, c),
+        ResourceKind::Process(c) => Ok(spec_process(name, project, resource_name, c)),
     }
 }
 
@@ -495,15 +495,15 @@ fn resolve(
 ///
 /// The outputs are empty when the process declares no port. That is not a
 /// failure: a companion that listens on nothing starts normally, it simply
-/// exposes no address, and [`crate::outputs_for_consumer`] is what refuses a
-/// reference to it.
+/// exposes no address. A reference to an address property of it is refused by
+/// manifest validation, not here.
 #[allow(clippy::needless_pass_by_value)]
 fn spec_process(
     name: String,
     project: &str,
     resource_name: &str,
     c: &ProcessConfig,
-) -> Result<ResolvedResource> {
+) -> ResolvedResource {
     let spec = ProcessSpec {
         name,
         project: project.to_owned(),
@@ -518,15 +518,12 @@ fn spec_process(
         port: c.port,
     };
 
-    let outputs = match c.port {
-        Some(_) => crate::consumer::process_outputs(resource_name, HOST_GATEWAY_NAME, c.port)?,
-        None => ResourceOutputs::new(),
-    };
+    let outputs = crate::consumer::process_outputs(HOST_GATEWAY_NAME, c.port);
 
-    Ok(ResolvedResource {
+    ResolvedResource {
         spec: spec.into(),
         outputs,
-    })
+    }
 }
 
 /// Display image label for a resource, derived without lowering the full

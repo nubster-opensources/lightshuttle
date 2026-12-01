@@ -1,5 +1,7 @@
 //! Rendering a resource's outputs from the point of view of what consumes them.
 
+use std::net::IpAddr;
+
 use lightshuttle_manifest::ResourceKind;
 
 use crate::error::{Result, SpecError};
@@ -13,13 +15,14 @@ use crate::spec::{ResourceOutputs, from_resource, from_resource_on_host};
 /// container it starts.
 pub const HOST_GATEWAY_NAME: &str = "host.docker.internal";
 
-/// Address through which a native process reaches every resource of its
-/// project.
+/// Address through which a native process reaches a resource published on
+/// the host: a managed resource or a container's published port.
 ///
-/// Always the loopback, never the project gateway and never `0.0.0.0`.
-/// Measured on 2026-09-18 and recorded in `docs/design/process-networking.md`:
-/// the loopback is the only address that works on both Docker Desktop and a
-/// Linux engine without publishing a development service to the local network.
+/// Always the loopback, never `0.0.0.0`. Measured on 2026-09-18 and recorded
+/// in `docs/design/process-networking.md`: published ports are bound to the
+/// loopback so a development service is not exposed to the local network.
+/// Another native process is not reached here but at the address the runtime
+/// bound it to, carried by [`ConsumerKind::Process`].
 pub const LOOPBACK_ADDRESS: &str = "127.0.0.1";
 
 /// What kind of resource is reading a `${resources.<name>.<property>}`
@@ -36,7 +39,16 @@ pub enum ConsumerKind {
     /// A container attached to the project network.
     Container,
     /// A process running natively on the developer's machine.
-    Process,
+    Process {
+        /// Address the runtime binds every native process of the project to,
+        /// as answered by `ResourceRuntime::process_bind_address`.
+        ///
+        /// Carried here because this crate stays pure: it never asks the
+        /// runtime, the caller does, once per start. It is the host rendered
+        /// for another process of the project, the only address that process
+        /// listens on.
+        process_address: IpAddr,
+    },
 }
 
 /// Outputs of `resource_name` as `consumer` would see them.
@@ -48,7 +60,8 @@ pub enum ConsumerKind {
 /// | container | container | the resource name, resolved by the bridge DNS |
 /// | container | process | `host.docker.internal` |
 /// | process | container | `127.0.0.1` and the port published on the host |
-/// | process | process | `127.0.0.1` and the process port |
+/// | process | process | the project's process bind address and the process port |
+/// | process | managed resource | `127.0.0.1` and the published port |
 ///
 /// Note what this is not: [`crate::from_resource_on_host`] answers a
 /// different question, the hostname a *deployment target* reaches a service
@@ -58,8 +71,12 @@ pub enum ConsumerKind {
 /// # Errors
 ///
 /// Returns a [`crate::SpecError`] when the declaration is structurally
-/// invalid, or when the target is a process declaring no port and the
-/// reference therefore has no address to render.
+/// invalid, or when a process asks for a container publishing no port.
+///
+/// A target `process` declaring no `port` is not an error here: it renders no
+/// address outputs, so a bare `depends_on` on it succeeds. A reference to one
+/// of its address properties is refused earlier, by manifest validation, and
+/// failing that by the interpolation of an unknown property.
 pub fn outputs_for_consumer(
     project: &str,
     resource_name: &str,
@@ -72,10 +89,10 @@ pub fn outputs_for_consumer(
     match kind {
         ResourceKind::Process(config) => {
             let host = match consumer {
-                ConsumerKind::Container => HOST_GATEWAY_NAME,
-                ConsumerKind::Process => LOOPBACK_ADDRESS,
+                ConsumerKind::Container => HOST_GATEWAY_NAME.to_owned(),
+                ConsumerKind::Process { process_address } => process_address.to_string(),
             };
-            process_outputs(resource_name, host, config.port)
+            Ok(process_outputs(&host, config.port))
         }
 
         // A managed resource publishes its declared port on the host under the
@@ -83,7 +100,7 @@ pub fn outputs_for_consumer(
         // process can reach. Only the host changes.
         ResourceKind::Postgres(_) | ResourceKind::Redis(_) => match consumer {
             ConsumerKind::Container => Ok(from_resource(project, resource_name, kind)?.outputs),
-            ConsumerKind::Process => {
+            ConsumerKind::Process { .. } => {
                 Ok(from_resource_on_host(project, resource_name, kind, LOOPBACK_ADDRESS)?.outputs)
             }
         },
@@ -95,7 +112,7 @@ pub fn outputs_for_consumer(
         // nothing.
         ResourceKind::Container(_) | ResourceKind::Dockerfile(_) => match consumer {
             ConsumerKind::Container => Ok(from_resource(project, resource_name, kind)?.outputs),
-            ConsumerKind::Process => {
+            ConsumerKind::Process { .. } => {
                 let resolved =
                     from_resource_on_host(project, resource_name, kind, LOOPBACK_ADDRESS)?;
                 let host_ports: Vec<u16> = resolved
@@ -132,20 +149,15 @@ pub fn outputs_for_consumer(
 /// the developer who wrote the manifest. A `${resources.<name>.url}` reference
 /// to a process is refused as an unknown property instead.
 ///
-/// # Errors
-///
-/// Returns [`SpecError::ProcessWithoutPort`] when the process declares no
-/// port, because there is then no address to render.
-pub(crate) fn process_outputs(
-    resource_name: &str,
-    host: &str,
-    port: Option<u16>,
-) -> Result<ResourceOutputs> {
-    let port = port.ok_or_else(|| SpecError::ProcessWithoutPort {
-        resource: resource_name.to_owned(),
-    })?;
+/// A process declaring no port has no address, so it renders no outputs at
+/// all (no `host` either: a host alone names nothing reachable). That is not a
+/// failure, because a companion listening on nothing is waited for through
+/// `depends_on` like any other resource.
+pub(crate) fn process_outputs(host: &str, port: Option<u16>) -> ResourceOutputs {
     let mut outputs = ResourceOutputs::new();
-    outputs.insert("host".to_owned(), host.to_owned());
-    outputs.insert("port".to_owned(), port.to_string());
-    Ok(outputs)
+    if let Some(port) = port {
+        outputs.insert("host".to_owned(), host.to_owned());
+        outputs.insert("port".to_owned(), port.to_string());
+    }
+    outputs
 }
