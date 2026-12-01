@@ -30,13 +30,47 @@ const GRACE: Duration = Duration::from_secs(2);
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Kills the process group of a recorded number when dropped, so a failing
-/// assertion cannot leave the test's processes running.
-struct KillOnDrop(u32);
+/// A process number paired with the instant that process started.
+///
+/// Numbers are reused by the host, quickly on Windows, so a number alone can
+/// name a different process by the time a cleanup runs. The pair only matches
+/// the process it was read from.
+#[derive(Clone, Copy)]
+struct ProcessIdentity {
+    pid: u32,
+    started_at: u64,
+}
+
+impl ProcessIdentity {
+    /// Reads the identity of the live process `pid`, or `None` when it is not
+    /// running (a process that is already gone has nothing to clean up).
+    fn of(pid: u32) -> Option<Self> {
+        current_start_time(pid).map(|started_at| Self { pid, started_at })
+    }
+
+    /// Whether `pid` still names the very process this identity was read from.
+    fn is_still_running(self) -> bool {
+        current_start_time(self.pid) == Some(self.started_at)
+    }
+}
+
+/// Kills the process group of a recorded process when dropped, so a failing
+/// assertion cannot leave the test's processes running. It only kills when the
+/// number still names the process it was recorded for: a recycled number
+/// belongs to someone else and is left alone.
+struct KillOnDrop(Option<ProcessIdentity>);
+
+impl KillOnDrop {
+    fn new(pid: u32) -> Self {
+        Self(ProcessIdentity::of(pid))
+    }
+}
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
-        kill_group(self.0);
+        if let Some(identity) = self.0 {
+            kill_group_if_same_process(identity);
+        }
     }
 }
 
@@ -57,7 +91,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
         .await
         .expect("the first start succeeds");
     let first_pid = recorded_pid(&runtime);
-    let _first_guard = KillOnDrop(first_pid);
+    let _first_guard = KillOnDrop::new(first_pid);
     assert!(
         process_is_alive(first_pid),
         "the first process must be running before it is started again"
@@ -68,7 +102,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
         .await
         .expect("the second start of the same name succeeds");
     let second_pid = recorded_pid(&runtime);
-    let _second_guard = KillOnDrop(second_pid);
+    let _second_guard = KillOnDrop::new(second_pid);
     assert_ne!(
         first_pid, second_pid,
         "the second start must have launched a new process"
@@ -133,6 +167,12 @@ fn long_running_command() -> Vec<String> {
 /// Whether `pid` names a process that has not exited. A zombie is a process
 /// that has exited and only awaits its parent, so it does not count.
 fn process_is_alive(pid: u32) -> bool {
+    current_start_time(pid).is_some()
+}
+
+/// The start time, in seconds since the epoch, of the live process `pid`, or
+/// `None` when no such process is running. A zombie does not count.
+fn current_start_time(pid: u32) -> Option<u64> {
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -142,7 +182,17 @@ fn process_is_alive(pid: u32) -> bool {
     );
     system
         .process(pid)
-        .is_some_and(|process| !matches!(process.status(), ProcessStatus::Zombie))
+        .filter(|process| !matches!(process.status(), ProcessStatus::Zombie))
+        .map(sysinfo::Process::start_time)
+}
+
+/// Forcibly ends the process group of `identity`, but only when its number
+/// still names the process it was read from.
+fn kill_group_if_same_process(identity: ProcessIdentity) {
+    if !identity.is_still_running() {
+        return;
+    }
+    kill_group(identity.pid);
 }
 
 /// Forcibly ends the process `pid` and everything it started.

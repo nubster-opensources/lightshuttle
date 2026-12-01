@@ -50,9 +50,8 @@ async fn a_start_that_fails_to_record_leaves_no_process_running() {
 
     let setup_failed = outcome.is_err();
     let survivors_at_deadline = wait_until_none_alive(&token).await;
-    let leftovers = live_pids_carrying(&token);
-    for pid in &leftovers {
-        kill_group(*pid);
+    for (pid, started_at) in live_processes_carrying(&token) {
+        kill_group_if_same_process(pid, started_at);
     }
 
     assert!(
@@ -94,6 +93,15 @@ async fn wait_until_none_alive(token: &str) -> Vec<u32> {
 /// the test process excluded. A zombie has exited and only awaits its parent,
 /// so it does not count.
 fn live_pids_carrying(token: &str) -> Vec<u32> {
+    live_processes_carrying(token)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Like [`live_pids_carrying`], with the start time of each process so a later
+/// kill can tell the process it found from a newer one that reused its number.
+fn live_processes_carrying(token: &str) -> Vec<(u32, u64)> {
     let own_pid = Pid::from_u32(process::id());
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -112,7 +120,7 @@ fn live_pids_carrying(token: &str) -> Vec<u32> {
                 .iter()
                 .any(|argument| argument.to_string_lossy().contains(token))
         })
-        .map(|(pid, _)| pid.as_u32())
+        .map(|(pid, process)| (pid.as_u32(), process.start_time()))
         .collect()
 }
 
@@ -134,6 +142,25 @@ fn long_running_command(token: &str) -> Vec<String> {
         "/C".to_owned(),
         format!("ping -n 31 127.0.0.1 >nul & rem {token}"),
     ]
+}
+
+/// Forcibly ends the process `pid` and everything it started, but only when
+/// that number still names the process that started at `started_at`. A number
+/// reused by another process since it was read is left alone.
+fn kill_group_if_same_process(pid: u32, started_at: u64) {
+    let handle = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[handle]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let is_same_process = system
+        .process(handle)
+        .is_some_and(|process| process.start_time() == started_at);
+    if is_same_process {
+        kill_group(pid);
+    }
 }
 
 /// Forcibly ends the process `pid` and everything it started.
