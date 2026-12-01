@@ -49,13 +49,13 @@ pub(crate) async fn run(file: &Path, resource: &str, follow: bool) -> Result<Exi
 ///
 /// The consequence is accepted rather than worked around: the output lives in
 /// the memory of the `up` that started the process, so it is reachable from
-/// that terminal and from the dashboard it serves, and from nowhere else. The
-/// refusal names both, because a command that failed without saying where to
-/// look would be the same limitation with none of the help.
+/// the dashboard it serves, and from nowhere else: `up` does not print it. The
+/// refusal names the dashboard, because a command that failed without saying
+/// where to look would be the same limitation with none of the help.
 fn process_logs_unavailable(project: &str, resource: &str) -> anyhow::Error {
     anyhow!(
         "`{resource}` is a `process` resource, and its output is held in memory by the \
-         `lightshuttle up` that started it, never written to disk. Read it in that terminal, \
-         or on the dashboard it serves for project `{project}`."
+         `lightshuttle up` that started it, never written to disk. Read it on the dashboard \
+         that `up` serves for project `{project}`."
     )
 }
