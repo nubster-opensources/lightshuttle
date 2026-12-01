@@ -1,0 +1,622 @@
+//! Supervision of the native processes of a project.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::StreamExt;
+use lightshuttle_spec::ProcessSpec;
+
+use crate::error::{Result, RuntimeError};
+use crate::process::launcher::{self, ProcessExit, RunningProcess};
+use crate::process::registry::{ProcessRecord, ProcessRegistry};
+use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId};
+
+/// The native processes this supervisor started, and the registry that
+/// outlives it.
+///
+/// Deliberately not an implementation of [`crate::ResourceRuntime`]. Half of
+/// that trait is about a project network, which a process runtime has no
+/// business creating, and the other half would then need a stub. Composition
+/// belongs one level up, in [`crate::HostRuntime`], which routes by the
+/// nature of the spec.
+pub struct ProcessRuntime {
+    state_root: PathBuf,
+    /// Processes started by this supervisor, by the identity they were started
+    /// under.
+    ///
+    /// The registry on disk outlives this map and is what a later `down` from
+    /// another terminal reads. This map is what lets `logs` and `inspect`
+    /// answer for a process *this* supervisor owns, which the registry cannot:
+    /// it holds numbers, not the buffer a process printed into.
+    supervised: Mutex<HashMap<String, Supervised>>,
+}
+
+/// One process this supervisor started, with the manifest coordinates needed
+/// to find its registry entry again.
+///
+/// The project and resource are kept rather than split back out of the
+/// identity. `<project>_<resource>` is not a decodable form: a resource name
+/// may itself contain an underscore, so `my_app_web` is both `my_app` plus
+/// `web` and `my` plus `app_web`, and picking either would be wrong half the
+/// time.
+struct Supervised {
+    project: String,
+    resource: String,
+    process: Arc<RunningProcess>,
+}
+
+/// A process the registry of a project holds, and whether its number still
+/// names the process that was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedProcess {
+    /// Resource name as declared in the manifest.
+    pub resource: String,
+    /// Process number that was recorded.
+    pub pid: u32,
+    /// Whether the number still names the very process recorded under it.
+    ///
+    /// `false` means the process ended, or the number was recycled onto
+    /// something else. Nothing distinguishes the two from outside, and nothing
+    /// needs to: in both cases this record no longer designates anything of
+    /// ours, so it is reported as gone and never acted on.
+    pub is_live: bool,
+}
+
+/// Whether `record` still names the very process it was written for.
+///
+/// Both sides of the comparison come from the kernel's counter: the recorded
+/// value was read back from the process just after it was spawned, and this
+/// one is read now. Comparing a stored wall-clock instant against a kernel
+/// counter would disagree at one-second resolution about half the time, and a
+/// check that is wrong half the time guards nothing.
+///
+/// This is the single place the question is answered, so `down` and `ps`
+/// cannot come to different conclusions about the same record.
+fn still_the_recorded_process(record: &ProcessRecord) -> bool {
+    launcher::started_at_epoch_seconds(record.pid)
+        .is_some_and(|live| live == record.started_at_epoch_seconds)
+}
+
+/// Grace given to a group that a new start of the same name replaces.
+///
+/// The same allowance a restart gives the process it stops, since replacing a
+/// group is a restart seen from the runtime.
+const REPLACED_GROUP_GRACE: Duration = Duration::from_secs(10);
+
+/// Grace given to a process whose start failed after it was spawned.
+///
+/// None: it was never reported as started, so nothing relies on it shutting
+/// down cleanly, and the caller is waiting on the failure.
+const ABANDONED_START_GRACE: Duration = Duration::ZERO;
+
+/// Stops the group behind `process`, allowing `grace`.
+///
+/// With sole ownership the child is stopped and reaped, which is the only
+/// operation that takes it out of the process table. Another holder of the
+/// handle is a call in flight, so the child is not ours to consume: the group
+/// is reached without it.
+async fn stop_process(process: Arc<RunningProcess>, grace: Duration) -> Result<()> {
+    match Arc::try_unwrap(process) {
+        Ok(owned) => owned.stop(grace).await,
+        Err(shared) => stop_shared(&shared, grace).await,
+    }
+}
+
+/// Stops a group whose handle is shared, by number.
+#[cfg(unix)]
+async fn stop_shared(process: &RunningProcess, grace: Duration) -> Result<()> {
+    launcher::stop_group(process.pid(), grace).await
+}
+
+/// Stops a job whose handle is shared, through the job itself.
+///
+/// Not by number: a tree kill walks down from the leader, and a leader that
+/// already ended leaves it nothing to walk, while the job still holds its
+/// members.
+#[cfg(windows)]
+#[allow(
+    clippy::unused_async,
+    reason = "mirrors the async shape of the Unix path"
+)]
+async fn stop_shared(process: &RunningProcess, grace: Duration) -> Result<()> {
+    let _ = grace;
+    process.kill_job()
+}
+
+impl ProcessRuntime {
+    /// Builds a runtime keeping its registry under `state_root`.
+    #[must_use]
+    pub fn new(state_root: &Path) -> Self {
+        Self {
+            state_root: state_root.to_path_buf(),
+            supervised: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Directory under which this runtime keeps its per-project registries.
+    #[must_use]
+    pub fn state_root(&self) -> &Path {
+        &self.state_root
+    }
+
+    /// Starts `spec`, binding it to `bind_address`, and records it in the
+    /// project registry.
+    ///
+    /// A group already supervised under the same name is stopped first, and
+    /// so is one that a concurrent start of that name slipped into the table
+    /// meanwhile. No group may outlive its entry in the table: a group dropped
+    /// from it keeps running, since nothing stops a process group when its
+    /// handle goes away, and its registry record is overwritten by the new
+    /// one, so neither `stop` nor `down` could ever reach it again. A restart
+    /// admitted while the initial start of the same resource is still waiting
+    /// on its dependencies is how a second start of a supervised name happens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the previous group cannot be stopped, the process
+    /// cannot be started or the registry cannot be written.
+    pub async fn start(&self, spec: &ProcessSpec, bind_address: IpAddr) -> Result<ResourceId> {
+        // Stopped before spawning, not after, so the new process does not
+        // race the old one for the port it binds.
+        self.stop(&ResourceId::new(spec.name.clone()), REPLACED_GROUP_GRACE)
+            .await?;
+
+        let running = launcher::spawn(spec, bind_address)?;
+
+        // Recorded only when the system reported a start instant. Without one
+        // there is nothing a later `down` could safely match against, and a
+        // record it cannot verify is a record it must not act on, so writing it
+        // would only create something to be ignored.
+        if let Some(started_at_epoch_seconds) = running.started_at_epoch_seconds() {
+            let recorded = self.registry(&spec.project).record(ProcessRecord {
+                resource: spec.resource.clone(),
+                pid: running.pid(),
+                started_at_epoch_seconds,
+            });
+            if let Err(failure) = recorded {
+                // The start is reported as failed, so the process must not
+                // outlive it: dropped here, it would keep running outside both
+                // the table and the registry. The recording failure is the one
+                // returned, since it is why the start failed.
+                let _ = running.stop(ABANDONED_START_GRACE).await;
+                return Err(failure);
+            }
+        }
+
+        let displaced = self
+            .supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .insert(
+                spec.name.clone(),
+                Supervised {
+                    project: spec.project.clone(),
+                    resource: spec.resource.clone(),
+                    process: Arc::new(running),
+                },
+            );
+
+        // A concurrent start of the same name inserted its group between the
+        // stop above and this insert. It is stopped, never dropped. Its record
+        // is left alone: the registry entry for this resource now describes
+        // the process just started.
+        if let Some(displaced) = displaced {
+            stop_process(displaced.process, REPLACED_GROUP_GRACE).await?;
+        }
+
+        // The identity is the resource name, never the process number: it
+        // survives a restart, exactly as a container name does.
+        Ok(ResourceId::new(spec.name.clone()))
+    }
+
+    /// Stops the process group of `id`, allowing `grace`, and drops its
+    /// record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the group cannot be stopped.
+    pub async fn stop(&self, id: &ResourceId, grace: Duration) -> Result<()> {
+        let running = self
+            .supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .remove(id.as_str());
+
+        let Some(supervised) = running else {
+            // Not ours to stop through this path. A group left behind by a
+            // supervisor that has since died is reclaimed through
+            // `reclaim_project`, from the registry, which is the only place
+            // that knows it exists.
+            return Ok(());
+        };
+
+        let outcome = stop_process(supervised.process, grace).await;
+
+        // The record is dropped whether or not the group went quietly: leaving
+        // it would make the next `down` try again on a number that either no
+        // longer exists or was never ours.
+        self.registry(&supervised.project)
+            .forget(&supervised.resource)?;
+        outcome
+    }
+
+    /// Current status of the process behind `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime.
+    #[allow(
+        clippy::unused_async,
+        reason = "mirrors the async shape of `ResourceRuntime`; see `start`"
+    )]
+    pub async fn inspect(&self, id: &ResourceId) -> Result<ContainerStatus> {
+        let process = self.process_of(id)?;
+        Ok(match process.exit() {
+            // Every exit is a failure for a long-running service, including
+            // status zero, so the status carries the code rather than judging
+            // it here. A signal has no exit code to report.
+            Some(ProcessExit::Code(code)) => ContainerStatus::Stopped {
+                exit_code: Some(code),
+            },
+            Some(ProcessExit::Signal(_)) => ContainerStatus::Stopped { exit_code: None },
+            // Running, never Healthy: a process has no health probe in this
+            // lot, and reporting health nobody measured would be a claim, not
+            // an observation.
+            None => ContainerStatus::Running,
+        })
+    }
+
+    /// Logs of the process behind `id`, replayed and then followed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime.
+    #[allow(
+        clippy::unused_async,
+        reason = "mirrors the async shape of `ResourceRuntime`; see `start`"
+    )]
+    pub async fn logs(&self, id: &ResourceId, follow: bool) -> Result<LogChunkStream> {
+        let process = self.process_of(id)?;
+
+        // Both halves taken under one lock. Replaying and then subscribing as
+        // two calls leaves a window in which a chunk is retained after the
+        // snapshot and broadcast before the subscription exists, so it reaches
+        // neither and disappears.
+        let (history, follower) = process.logs().replay_and_subscribe();
+
+        let replay = futures::stream::iter(history.into_iter().map(Ok));
+        if !follow {
+            return Ok(Box::pin(replay));
+        }
+
+        let live = futures::stream::unfold(follower, |mut follower| async move {
+            loop {
+                match follower.recv().await {
+                    Ok(chunk) => return Some((Ok(chunk), follower)),
+                    // The follower fell behind the channel and lost chunks. A
+                    // supervisor never applies back pressure to the program it
+                    // supervises, so the gap is accepted and the stream
+                    // continues rather than ending on it.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        });
+
+        Ok(Box::pin(replay.chain(live)))
+    }
+
+    /// Reclaims every process recorded for `project`, including those started
+    /// by a supervisor that has since died.
+    ///
+    /// This is what makes `down` work from a terminal other than the one that
+    /// ran `up`. A record whose process number no longer matches the start
+    /// instant it was recorded with is stale: it is skipped, and the skip is
+    /// reported rather than passed over in silence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the registry cannot be read or a live group
+    /// cannot be stopped.
+    pub async fn reclaim_project(&self, project: &str, grace: Duration) -> Result<Vec<String>> {
+        let registry = self.registry(project);
+        let mut skipped = Vec::new();
+
+        for record in registry.records()? {
+            // Owned first. A record this supervisor still holds a handle for
+            // is not a stranger's group, and treating it as one loses the only
+            // operation that takes a dead child out of the process table: the
+            // wait. Signalled by number, the child becomes a zombie, which
+            // every later check reads as alive, so the grace window is spent
+            // in full and the forced kill then reports whatever the platform
+            // makes of a group holding nothing but zombies.
+            if let Some(supervised) = self.take_supervised(project, &record.resource) {
+                stop_process(supervised.process, grace).await?;
+            } else if still_the_recorded_process(&record) {
+                // Nothing of ours holds this one: the inter-terminal case the
+                // registry exists for, where the number is all there is.
+                launcher::stop_group(record.pid, grace).await?;
+            } else {
+                // Gone, recycled, or an instant the system would not report:
+                // all three mean this record no longer designates the process
+                // it was written for. Skipped, and said, never passed over in
+                // silence.
+                skipped.push(record.resource.clone());
+            }
+        }
+
+        registry.clear()?;
+
+        // A process this supervisor started without a record, because the
+        // system would not report its start instant, is in the table and
+        // nowhere else. Dropping its entry would leave the group running with
+        // nothing left to reach it, so it is stopped like the others.
+        let unrecorded: Vec<Supervised> = {
+            let mut supervised = self.supervised.lock().expect("supervised mutex poisoned");
+            let keys: Vec<String> = supervised
+                .iter()
+                .filter(|(_, entry)| entry.project == project)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|key| supervised.remove(key))
+                .collect()
+        };
+        // Every entry is out of the table already, so each one is stopped
+        // even after a failure: returning early would drop the rest unstopped.
+        let mut first_failure = None;
+        for supervised in unrecorded {
+            if let Err(failure) = stop_process(supervised.process, grace).await {
+                first_failure.get_or_insert(failure);
+            }
+        }
+        if let Some(failure) = first_failure {
+            return Err(failure);
+        }
+
+        Ok(skipped)
+    }
+
+    /// Every process recorded for `project`, with whether its number still
+    /// names the process it was recorded for.
+    ///
+    /// Answers for processes this supervisor did not start, which is what a
+    /// `ps` run from a second terminal needs: the registry outlives the `up`
+    /// that wrote it, while the in-memory map does not.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the registry cannot be read.
+    pub fn recorded_processes(&self, project: &str) -> Result<Vec<RecordedProcess>> {
+        Ok(self
+            .registry(project)
+            .records()?
+            .into_iter()
+            .map(|record| RecordedProcess {
+                is_live: still_the_recorded_process(&record),
+                resource: record.resource,
+                pid: record.pid,
+            })
+            .collect())
+    }
+
+    /// Whether `id` names a process this supervisor started.
+    ///
+    /// This is how the composite runtime tells the two worlds apart. It asks
+    /// the process supervisor first and treats everything else as a container,
+    /// rather than trying to recognise an identifier by its shape: a process
+    /// identity is `<project>_<resource>`, and nothing stops a daemon from
+    /// handing back a container name that looks the same.
+    #[must_use]
+    pub fn supervises(&self, id: &ResourceId) -> bool {
+        self.supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .contains_key(id.as_str())
+    }
+
+    /// Removes and returns the process this supervisor started for `resource`
+    /// of `project`, when it still holds it.
+    ///
+    /// Found by the pair rather than by the map key. The key is the identity a
+    /// process was started under, and `<project>_<resource>` is not a decodable
+    /// form, so rebuilding a key from a registry record would be a guess that
+    /// is wrong whenever a resource name contains an underscore.
+    fn take_supervised(&self, project: &str, resource: &str) -> Option<Supervised> {
+        let mut supervised = self.supervised.lock().expect("supervised mutex poisoned");
+        let key = supervised
+            .iter()
+            .find(|(_, entry)| entry.project == project && entry.resource == resource)
+            .map(|(key, _)| key.clone())?;
+        supervised.remove(&key)
+    }
+
+    /// Registry of `project`, rooted under this runtime's state root.
+    fn registry(&self, project: &str) -> ProcessRegistry {
+        ProcessRegistry::for_project(&self.state_root, project)
+    }
+
+    /// The live process behind `id`, when this supervisor started it.
+    fn process_of(&self, id: &ResourceId) -> Result<Arc<RunningProcess>> {
+        self.supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .get(id.as_str())
+            .map(|supervised| Arc::clone(&supervised.process))
+            .ok_or_else(|| RuntimeError::ProcessNotSupervised {
+                name: id.as_str().to_owned(),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    const PROJECT: &str = "unrecorded";
+    const DEADLINE: Duration = Duration::from_secs(15);
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+    #[cfg(unix)]
+    fn long_running_command() -> Vec<String> {
+        vec!["sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()]
+    }
+
+    #[cfg(windows)]
+    fn long_running_command() -> Vec<String> {
+        vec![
+            "cmd".to_owned(),
+            "/C".to_owned(),
+            "ping -n 31 127.0.0.1 >nul".to_owned(),
+        ]
+    }
+
+    /// A process started while the system would not report its start
+    /// instant has an entry in the table and no record in the registry.
+    /// Reclaiming its project must stop it all the same: dropping the entry
+    /// alone would leave the group running with nothing left to reach it.
+    ///
+    /// The missing instant cannot be provoked from outside, so the entry is
+    /// placed in the table directly, exactly as `start` leaves it in that case.
+    #[tokio::test]
+    async fn reclaiming_a_project_stops_a_supervised_process_that_has_no_record() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_worker"),
+            PROJECT.to_owned(),
+            "worker".to_owned(),
+            long_running_command(),
+        );
+        let running =
+            launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the process starts");
+        let pid = running.pid();
+        runtime
+            .supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .insert(
+                spec.name.clone(),
+                Supervised {
+                    project: spec.project.clone(),
+                    resource: spec.resource.clone(),
+                    process: Arc::new(running),
+                },
+            );
+
+        runtime
+            .reclaim_project(PROJECT, Duration::from_secs(2))
+            .await
+            .expect("the project is reclaimed");
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        while launcher::started_at_epoch_seconds(pid).is_some()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let is_alive = launcher::started_at_epoch_seconds(pid).is_some();
+        if is_alive {
+            // Cleanup before the assertion, so a failure leaves nothing behind.
+            let _ = launcher::stop_group(pid, Duration::ZERO).await;
+        }
+        assert!(
+            !is_alive,
+            "process {pid} has no record, yet it is ours; reclaiming its project \
+             must stop it rather than drop its entry and leave it running"
+        );
+    }
+
+    /// A member of the job that outlives its leader, while another holder of
+    /// the process handle exists at `stop`.
+    ///
+    /// A second holder makes the handle shared, so `stop` ends the group by
+    /// number. The leader is gone by then, which leaves nothing for a tree
+    /// kill to find, and the job does not end its members on its own: the
+    /// member must still be ended.
+    ///
+    /// The second holder is taken directly. Through the public surface it only
+    /// exists for the instant a concurrent call holds it, which a test cannot
+    /// hit reliably.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stopping_through_a_shared_handle_ends_a_member_that_outlived_its_leader() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let member_file = root.path().join("member.pid");
+        let runtime = ProcessRuntime::new(root.path());
+        let script = format!(
+            "$member = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path '{file}' -Value $member.Id",
+            file = member_file.display()
+        );
+        let spec = ProcessSpec::new(
+            "shared-handle_probe".to_owned(),
+            "shared-handle".to_owned(),
+            "probe".to_owned(),
+            vec![
+                "powershell".to_owned(),
+                "-NoProfile".to_owned(),
+                "-Command".to_owned(),
+                script,
+            ],
+        );
+        let id = runtime
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        let member_pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&member_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the member must write its number within {DEADLINE:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
+        let member_started_at = launcher::started_at_epoch_seconds(member_pid)
+            .expect("the member runs before the leader ends");
+
+        for _ in 0..40 {
+            runtime
+                .inspect(&id)
+                .await
+                .expect("the process is inspected");
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        let second_holder = runtime.process_of(&id).expect("the process is supervised");
+        tokio::time::timeout(DEADLINE, runtime.stop(&id, Duration::from_millis(500)))
+            .await
+            .expect("stop returns before the deadline")
+            .expect("stopping the process succeeds");
+        drop(second_holder);
+
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        while launcher::started_at_epoch_seconds(member_pid) == Some(member_started_at)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let is_alive = launcher::started_at_epoch_seconds(member_pid) == Some(member_started_at);
+        if is_alive {
+            // Cleanup before the assertion, only for the very process recorded.
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &member_pid.to_string(), "/T", "/F"])
+                .output();
+        }
+        assert!(
+            !is_alive,
+            "member {member_pid} of a job whose leader exited on its own must be ended by stop through a shared handle; it is still alive after {DEADLINE:?}, so the tree kill found nothing and the job kept it"
+        );
+    }
+}

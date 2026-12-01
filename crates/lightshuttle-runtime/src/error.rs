@@ -11,8 +11,13 @@ use std::time::Duration;
 /// error type on every return position.
 pub type Result<T> = std::result::Result<T, RuntimeError>;
 
-/// Errors raised by a [`crate::ContainerRuntime`] implementation.
+/// Errors raised by a [`crate::ResourceRuntime`] implementation.
+///
+/// The enum is `#[non_exhaustive]`: it now covers native processes as well as
+/// containers, so new variants will keep arriving, and callers must carry a
+/// wildcard arm rather than be broken by each one.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RuntimeError {
     /// The runtime could not establish a connection to the underlying
     /// container daemon (Docker socket, Podman API, ...).
@@ -111,4 +116,177 @@ pub enum RuntimeError {
     /// The provided [`crate::ContainerSpec`] is structurally invalid.
     #[error("invalid container spec: {0}")]
     InvalidSpec(String),
+
+    /// The program named by a `process` resource could not be found.
+    ///
+    /// Reported with the program as written in the manifest, never the
+    /// expanded search path: the manifest is what the developer can fix.
+    #[error("no executable named `{program}` was found on PATH")]
+    ExecutableNotFound {
+        /// Program as the manifest names it.
+        program: String,
+    },
+
+    /// A `process` resource could not be started.
+    #[error("failed to start process `{resource}` running `{program}`")]
+    ProcessStart {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Program that could not be started.
+        program: String,
+        /// Underlying operating system error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A process group could not be signalled, or did not end.
+    #[error("failed to stop the process group led by {pid}")]
+    ProcessStop {
+        /// Process number of the group leader.
+        pid: u32,
+        /// What went wrong, as the platform reported it.
+        reason: String,
+    },
+
+    /// An operation named a `process` this runtime does not supervise.
+    ///
+    /// Distinct from [`Self::NotFound`], which names a container the daemon
+    /// does not hold: this one means the identifier does not belong to this
+    /// supervisor at all, which is what a `logs` or `inspect` on a process
+    /// started by a different `up` looks like.
+    #[error("process `{name}` is not supervised by this runtime")]
+    ProcessNotSupervised {
+        /// Identifier the caller passed.
+        name: String,
+    },
+
+    /// The on-disk process registry of a project could not be read or written.
+    #[error("failed to access the process registry at `{path}`")]
+    ProcessRegistry {
+        /// Path of the registry file.
+        path: String,
+        /// Underlying error.
+        reason: String,
+    },
+}
+
+impl RuntimeError {
+    /// Whether this error means the container daemon never answered.
+    ///
+    /// This is the single place that decides it, so that the operations which
+    /// tolerate a missing daemon (removal by name, the bind address of a
+    /// process, `ps`, `down`) cannot drift apart on what "missing" means.
+    ///
+    /// The decision rests on the [`bollard::errors::Error`] carried by the
+    /// variant, variant by variant:
+    ///
+    /// - `SocketNotFoundError`: the socket or named pipe does not exist.
+    ///   Unreachable.
+    /// - `IOError`: the transport failed at the operating system level
+    ///   (connection refused, reset, broken pipe). Unreachable.
+    /// - `HyperLegacyError`: the HTTP client could not connect or send.
+    ///   Unreachable.
+    /// - `RequestTimeoutError`: the request received no answer in time.
+    ///   Unreachable.
+    /// - `DockerResponseServerError`: the daemon answered, with a refusal.
+    ///   Never unreachable, whatever the status code.
+    /// - `HyperResponseError`: not retained. It also covers a response that
+    ///   arrived but could not be parsed, which is a daemon that answered.
+    /// - Decoding errors (`JsonDataError`, `JsonSerdeError`, `StrParseError`),
+    ///   URI errors, and every other variant: not retained. The daemon
+    ///   answered, or the request was never sent.
+    ///
+    /// A variant of this enum that carries no daemon error ([`Self::Timeout`],
+    /// [`Self::NotFound`] and the process variants) is never unreachable: those
+    /// describe a bounded wait of ours or a native process, not the daemon.
+    #[must_use]
+    pub fn is_daemon_unreachable(&self) -> bool {
+        use bollard::errors::Error;
+
+        let (Self::Connect(source)
+        | Self::Start(source)
+        | Self::LogStream(source)
+        | Self::Build(source)
+        | Self::ImagePull { source, .. }
+        | Self::Stop { source, .. }
+        | Self::Remove { source, .. }
+        | Self::Inspect { source, .. }
+        | Self::NetworkCreate { source, .. }
+        | Self::NetworkRemove { source, .. }) = self
+        else {
+            return false;
+        };
+
+        matches!(
+            source,
+            Error::SocketNotFoundError(_)
+                | Error::IOError { .. }
+                | Error::HyperLegacyError { .. }
+                | Error::RequestTimeoutError
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeError;
+    use bollard::errors::Error;
+
+    fn answered() -> Error {
+        Error::DockerResponseServerError {
+            status_code: 500,
+            message: "boom".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_missing_socket_means_the_daemon_is_unreachable() {
+        let error = RuntimeError::Connect(Error::SocketNotFoundError("/x.sock".to_owned()));
+        assert!(error.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_timeout_or_io_error_from_the_daemon_client_means_unreachable() {
+        let timeout = RuntimeError::Remove {
+            name: "c".to_owned(),
+            source: Error::RequestTimeoutError,
+        };
+        let io = RuntimeError::NetworkCreate {
+            name: "n".to_owned(),
+            source: Error::IOError {
+                err: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+            },
+        };
+        assert!(timeout.is_daemon_unreachable());
+        assert!(io.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_daemon_that_answered_is_never_unreachable() {
+        let refused = RuntimeError::Remove {
+            name: "c".to_owned(),
+            source: answered(),
+        };
+        let connect = RuntimeError::Connect(answered());
+        assert!(!refused.is_daemon_unreachable());
+        assert!(!connect.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn a_decoding_error_is_not_unreachable() {
+        let error = RuntimeError::Inspect {
+            id: "c".to_owned(),
+            source: Error::JsonDataError {
+                message: "bad".to_owned(),
+                column: 1,
+            },
+        };
+        assert!(!error.is_daemon_unreachable());
+    }
+
+    #[test]
+    fn errors_that_do_not_come_from_the_daemon_are_not_unreachable() {
+        assert!(!RuntimeError::NotFound("c".to_owned()).is_daemon_unreachable());
+        assert!(!RuntimeError::InvalidSpec("x".to_owned()).is_daemon_unreachable());
+    }
 }

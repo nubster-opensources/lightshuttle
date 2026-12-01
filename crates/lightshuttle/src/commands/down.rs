@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use lightshuttle_runtime::{DockerRuntime, SweepFailure, SweepPolicy, SweepReport, sweep_project};
+use lightshuttle_runtime::{
+    HostRuntime, ProjectInventory, SweepFailure, SweepPolicy, SweepReport, sweep_project,
+};
 use tracing::{info, warn};
 
 use super::{ExitOutcome, load_manifest};
@@ -23,16 +25,65 @@ pub(crate) async fn run(file: &Path, grace: Duration) -> Result<ExitOutcome> {
     let manifest = load_manifest(file)?;
     let project = &manifest.project.name;
 
-    let runtime = DockerRuntime::connect()?;
-    let report = sweep_project(&runtime, project, SweepPolicy::with_grace(grace)).await;
+    let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
+    run_with(&runtime, project, grace).await
+}
 
-    render_report(project, &report);
+/// The body of [`run`], over a runtime the caller built.
+pub(crate) async fn run_with(
+    runtime: &HostRuntime,
+    project: &str,
+    grace: Duration,
+) -> Result<ExitOutcome> {
+    // With no daemon answering there is no container this command could stop,
+    // so the container half is skipped instead of reported as a failure. It
+    // also avoids the sweep's retries against a daemon that is not there.
+    // The processes below are reclaimed either way.
+    let is_container_sweep_clean = match runtime.list_managed(project).await {
+        Err(error) if error.is_daemon_unreachable() => {
+            warn!(project, %error, "no container daemon reachable; skipping containers");
+            println!("note: no container daemon reachable, no container to stop");
+            true
+        }
+        _ => {
+            let report = sweep_project(runtime, project, SweepPolicy::with_grace(grace)).await;
+            render_report(project, &report);
+            report.is_clean()
+        }
+    };
 
-    Ok(if report.is_clean() {
+    // Containers are found by asking the daemon what it holds. Nothing plays
+    // that role for a native process: under Unix a process group outlives the
+    // death of its leader, so a supervisor that was killed leaves a server
+    // still holding its port. The registry written beside the manifest is what
+    // lets this `down`, run from any terminal, reclaim them.
+    let skipped = runtime.processes().reclaim_project(project, grace).await?;
+    render_skipped_records(project, &skipped);
+
+    Ok(if is_container_sweep_clean {
         ExitOutcome::Success
     } else {
         ExitOutcome::RuntimeError
     })
+}
+
+/// Reports the registry entries that were passed over rather than acted on.
+///
+/// An entry is skipped when its process number no longer names the process it
+/// was recorded for: the process ended, or the operating system handed the
+/// number to something else. Saying so matters more than it looks. The
+/// alternative to skipping is killing a stranger's process, so a silent skip
+/// would hide the one decision that keeps `down` from being dangerous.
+fn render_skipped_records(project: &str, skipped: &[String]) {
+    for resource in skipped {
+        warn!(
+            project,
+            resource, "process record was stale and was left alone"
+        );
+        println!(
+            "skipped: `{resource}` was recorded for project `{project}` but its process is gone"
+        );
+    }
 }
 
 /// Prints and logs the outcome of a sweep in the same spirit as the previous
@@ -92,5 +143,57 @@ fn render_failure(project: &str, passes: u32, failure: &SweepFailure) {
             warn!(project, "sweep reported an unrecognised failure");
             eprintln!("sweep failed for `{project}`");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    use lightshuttle_runtime::ProcessSpec;
+    use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
+
+    use super::{ExitOutcome, run_with};
+
+    #[cfg(unix)]
+    fn long_running_command() -> Vec<String> {
+        vec!["sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()]
+    }
+
+    #[cfg(windows)]
+    fn long_running_command() -> Vec<String> {
+        vec![
+            "cmd".to_owned(),
+            "/C".to_owned(),
+            "ping -n 31 127.0.0.1 >nul".to_owned(),
+        ]
+    }
+
+    /// With no container daemon, `down` on a process-only project reclaims
+    /// the processes and succeeds: there is no container to fail on.
+    #[tokio::test]
+    async fn down_succeeds_on_a_process_only_project_without_a_daemon() {
+        let tmp = tempfile::tempdir().expect("temp state root is created");
+        let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
+        let spec = ProcessSpec::new(
+            "downonly_worker".to_owned(),
+            "downonly".to_owned(),
+            "worker".to_owned(),
+            long_running_command(),
+        );
+        runtime
+            .processes()
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let outcome = run_with(&runtime, "downonly", Duration::from_millis(200)).await;
+
+        let outcome = outcome.expect("down does not fail on an unreachable daemon");
+        assert!(
+            matches!(outcome, ExitOutcome::Success),
+            "got {outcome:?} instead of success"
+        );
     }
 }

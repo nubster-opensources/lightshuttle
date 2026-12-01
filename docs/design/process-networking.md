@@ -61,6 +61,15 @@ Discovery is resolved per direction, and neither direction gives a process a hos
 The process reaches containers through their published ports on `127.0.0.1`. Nothing new is
 required: the ports are already published there.
 
+### Process to process
+
+A process is reached where it listens: at the address `process_bind_address` answers for the
+project, which is the loopback on Docker Desktop or when the project holds no container, and the
+project gateway on a Linux engine once the project holds a container (fact 4). The lifecycle
+manager asks the runtime for that address when it starts a process and renders it as the `host` of
+every process it consumes. A process declaring no `port` renders no address at all: a `depends_on`
+on it only waits, and a reference to its `host`, `port` or `url` is refused by manifest validation.
+
 The consequence is a constraint on the manifest rather than on the runtime. A container a process
 depends on must publish the port the process uses. A dependency on a container that publishes no
 port is refused, naming both resources, because there is no address to hand out.
