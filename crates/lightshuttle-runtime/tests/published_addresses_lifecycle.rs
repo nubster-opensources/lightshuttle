@@ -40,6 +40,7 @@ resources:
   worker:
     process:
       command: ['sleep', '60']
+      depends_on: [web]
       port: 5000
 ";
 

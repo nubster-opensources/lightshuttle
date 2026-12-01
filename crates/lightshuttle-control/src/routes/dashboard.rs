@@ -4,7 +4,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
-use lightshuttle_runtime::{LifecycleHandle, ResourceStatus, ResourceView};
+use lightshuttle_runtime::{LifecycleHandle, PublishedAddress, ResourceStatus, ResourceView};
 
 use crate::state::ControlState;
 
@@ -17,6 +17,24 @@ struct ResourceCard {
     healthy: bool,
     image: String,
     last_error: Option<String>,
+    addresses: Vec<AddressCard>,
+}
+
+/// One published address, as the templates show it.
+struct AddressCard {
+    /// `host:port`, shown as the link text or as plain text to copy.
+    label: String,
+    /// Link target. Absent for a `tcp` address, which is not a link.
+    url: Option<String>,
+}
+
+impl From<PublishedAddress> for AddressCard {
+    fn from(address: PublishedAddress) -> Self {
+        Self {
+            label: format!("{}:{}", address.host, address.port),
+            url: address.url,
+        }
+    }
 }
 
 impl From<ResourceView> for ResourceCard {
@@ -30,6 +48,7 @@ impl From<ResourceView> for ResourceCard {
             healthy: view.healthy,
             image: view.image,
             last_error: view.last_error,
+            addresses: view.addresses.into_iter().map(AddressCard::from).collect(),
         }
     }
 }

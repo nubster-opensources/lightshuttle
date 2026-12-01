@@ -378,7 +378,7 @@ async fn an_address_text_is_escaped() {
         let body = get_body(app.clone(), path).await;
         assert!(!body.contains("<script>alert(1)"), "{path}: unescaped host");
         assert!(
-            body.contains("&lt;script&gt;"),
+            body.contains("&lt;script&gt;") || body.contains("&#60;script&#62;"),
             "{path}: host not shown escaped"
         );
     }

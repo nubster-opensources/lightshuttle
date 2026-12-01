@@ -12,6 +12,7 @@
         <th>Status</th>
         <th>Healthy</th>
         <th>Image</th>
+        <th>Addresses</th>
         <th>Actions</th>
       </tr>
     </thead>
@@ -27,6 +28,7 @@
         </td>
         <td>{% if resource.healthy %}yes{% else %}no{% endif %}</td>
         <td class="image">{{ resource.image }}</td>
+        <td>{% include "_addresses.html" %}</td>
         <td>
           <button
             type="button"

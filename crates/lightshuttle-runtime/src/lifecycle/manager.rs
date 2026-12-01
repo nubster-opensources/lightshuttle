@@ -45,7 +45,8 @@ use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ResourceId, ResourceRuntime};
 use lightshuttle_spec::{
-    ConsumerKind, ResolvedResource, ResourceOutputs, from_resource, outputs_for_consumer,
+    ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
+    outputs_for_consumer, published_addresses,
 };
 
 /// Default healthcheck timeout, applied when the manifest does not
@@ -83,6 +84,9 @@ struct NodeHandle {
     outputs_rx: watch::Receiver<Option<ResolvedDependency>>,
     container_id: Arc<Mutex<Option<ResourceId>>>,
     started_at: Arc<Mutex<Option<SystemTime>>>,
+    /// Addresses the resource is reachable at, computed from the lowered spec
+    /// once it has started and emptied once it stops.
+    addresses: Arc<Mutex<Vec<PublishedAddress>>>,
     /// Held for the full duration of a restart so concurrent restarts of
     /// the same resource are serialized. Distinct resources own distinct
     /// locks and restart independently.
@@ -133,6 +137,8 @@ pub(super) struct NodeSnapshot {
     pub(super) status: NodeStatus,
     /// Wall-clock time at which the runtime accepted the start request.
     pub(super) started_at: Option<SystemTime>,
+    /// Addresses the resource is reachable at; empty unless it is running.
+    pub(super) addresses: Vec<PublishedAddress>,
     /// Container identifier returned by the runtime, when known.
     pub(super) container_id: Option<ResourceId>,
 }
@@ -198,6 +204,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     outputs_rx,
                     container_id: Arc::new(Mutex::new(None)),
                     started_at: Arc::new(Mutex::new(None)),
+                    addresses: Arc::new(Mutex::new(Vec::new())),
                     restart_lock: Arc::new(tokio::sync::Mutex::new(())),
                 },
             );
@@ -416,6 +423,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             let stop_span = info_span!("stop", resource = %node.name);
             match self.runtime.stop(&id, grace).instrument(stop_span).await {
                 Ok(()) => {
+                    handle
+                        .addresses
+                        .lock()
+                        .expect("addresses mutex poisoned")
+                        .clear();
                     let _ = handle.status_tx.send(NodeStatus::Stopped);
                     let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
                         name: node.name.clone(),
@@ -606,6 +618,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 .lock()
                 .expect("container_id mutex poisoned") = None;
             *handle.started_at.lock().expect("started_at mutex poisoned") = None;
+            handle
+                .addresses
+                .lock()
+                .expect("addresses mutex poisoned")
+                .clear();
             let _ = handle.status_tx.send(NodeStatus::Stopped);
             let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
                 name: resource.to_owned(),
@@ -674,9 +691,15 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .lock()
             .expect("container_id mutex poisoned")
             .clone();
+        let addresses = handle
+            .addresses
+            .lock()
+            .expect("addresses mutex poisoned")
+            .clone();
         Some(NodeSnapshot {
             status,
             started_at,
+            addresses,
             container_id,
         })
     }
@@ -771,6 +794,10 @@ async fn start_one<R: ResourceRuntime + 'static>(
         },
         _ => ConsumerKind::Container,
     };
+    let bind_address = match &consumer {
+        ConsumerKind::Process { process_address } => Some(*process_address),
+        ConsumerKind::Container => None,
+    };
     let (
         ResolvedResource {
             spec: resolved_spec,
@@ -843,6 +870,8 @@ async fn start_one<R: ResourceRuntime + 'static>(
         let mut guard = handle.started_at.lock().expect("started_at mutex poisoned");
         *guard = Some(SystemTime::now());
     }
+    *handle.addresses.lock().expect("addresses mutex poisoned") =
+        published_addresses(&resolved_spec, bind_address);
     let _ = handle.status_tx.send(NodeStatus::Running);
     let _ = event_tx.send(LifecycleEvent::ResourceStarted {
         name: name.clone(),

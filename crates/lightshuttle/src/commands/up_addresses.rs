@@ -1,10 +1,13 @@
 //! The block `lightshuttle up` prints once every resource is ready: where
 //! each published address can be reached.
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use lightshuttle_runtime::{LifecycleEvent, LifecycleHandle, ResourceView};
 use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
+use tracing::warn;
 
 /// Renders the `Resources ready:` table, or `None` when no resource has an
 /// address.
@@ -12,13 +15,24 @@ use tokio::sync::broadcast;
 /// One line per address, the name column padded to the longest name, then
 /// the link, or `host:port` when there is none. A resource publishing
 /// several ports repeats its name; one publishing none does not appear.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into `up` in the next commit")
-)]
 pub(super) fn render_ready_addresses(views: &[ResourceView]) -> Option<String> {
-    let _ = views;
-    None
+    let width = views
+        .iter()
+        .filter(|view| !view.addresses.is_empty())
+        .map(|view| view.name.chars().count())
+        .max()?;
+
+    let mut rendered = String::from("Resources ready:\n");
+    for view in views {
+        for address in &view.addresses {
+            let target = address
+                .url
+                .clone()
+                .unwrap_or_else(|| format!("{}:{}", address.host, address.port));
+            let _ = writeln!(rendered, "  {:<width$}  {target}", view.name);
+        }
+    }
+    Some(rendered)
 }
 
 /// Waits for the first [`LifecycleEvent::StackStarted`], writes the
@@ -27,10 +41,6 @@ pub(super) fn render_ready_addresses(views: &[ResourceView]) -> Option<String> {
 /// The caller subscribes to the events before the stack starts, so the event
 /// cannot be missed. The task ends without writing anything when the event
 /// channel closes first.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into `up` in the next commit")
-)]
 pub(super) async fn announce_when_ready<H, W>(
     mut events: broadcast::Receiver<LifecycleEvent>,
     handle: &H,
@@ -39,8 +49,26 @@ pub(super) async fn announce_when_ready<H, W>(
     H: LifecycleHandle,
     W: Write + Send,
 {
-    let _ = (handle, out);
-    let _ = events.recv().await;
+    loop {
+        match events.recv().await {
+            Ok(LifecycleEvent::StackStarted) => break,
+            Err(RecvError::Closed) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+        }
+    }
+
+    let views = match handle.list().await {
+        Ok(views) => views,
+        Err(error) => {
+            warn!(%error, "could not list the resources to announce their addresses");
+            return;
+        }
+    };
+    if let Some(table) = render_ready_addresses(&views)
+        && let Err(error) = out.write_all(table.as_bytes()).and_then(|()| out.flush())
+    {
+        warn!(%error, "could not write the addresses of the resources");
+    }
 }
 
 #[cfg(test)]
