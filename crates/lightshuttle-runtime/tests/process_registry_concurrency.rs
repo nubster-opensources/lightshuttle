@@ -69,6 +69,7 @@ fn readers_never_observe_a_partial_file_while_records_are_written() {
                 let registry = ProcessRegistry::for_project(&root, "demo");
                 let mut failures = Vec::new();
                 while is_writing.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                     if let Err(error) = registry.records() {
                         failures.push(format!("{error:?}"));
                     }

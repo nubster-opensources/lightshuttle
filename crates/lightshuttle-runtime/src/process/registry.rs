@@ -1,6 +1,9 @@
 //! On-disk record of the native processes started for a project.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +14,34 @@ pub(crate) const STATE_DIR_NAME: &str = ".lightshuttle";
 
 /// File holding the process records of one project.
 pub(crate) const REGISTRY_FILE_NAME: &str = "processes.json";
+
+/// Serialises every read-modify-write sequence made by this process.
+///
+/// One lock for all registries rather than one per path: sequences are short
+/// and a supervisor handles a single project at a time, so a table of locks
+/// would add bookkeeping for no measurable gain.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Makes the name of each temporary file unique within this process.
+static TEMPORARY_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// How many times an open or a replacement refused by the platform is attempted again.
+const REPLACE_RETRY_LIMIT: u32 = 10;
+
+/// Pause between two attempts to open or replace the registry file.
+const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(5);
+
+/// Takes the in-process write lock.
+///
+/// A poisoned lock is recovered with `into_inner`: the guard protects no
+/// data, only the ordering of file sequences, and the file itself is always
+/// replaced atomically, so a panic in a holder can never leave a half-written
+/// state behind that the next holder would trust.
+fn lock_writes() -> MutexGuard<'static, ()> {
+    WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// One process this supervisor started, as recorded on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +74,11 @@ pub struct ProcessRecord {
 /// carries no label, and under Unix a process group outlives the death of its
 /// leader. Persisting nothing would therefore leave a server holding its port
 /// after an aborted `up`, and the next `up` would fail against it.
+///
+/// Within one process, updates are serialised and the file is replaced
+/// atomically, so readers never see a partial file; two processes updating
+/// at the same instant can still overwrite each other's change, which is not
+/// handled here.
 pub struct ProcessRegistry {
     path: PathBuf,
 }
@@ -78,6 +114,7 @@ impl ProcessRegistry {
     /// Returns an error when the state directory cannot be created or the
     /// file cannot be written.
     pub fn record(&self, record: ProcessRecord) -> Result<()> {
+        let _guard = lock_writes();
         let mut records = self.records()?;
         // Keyed by resource, never by process number. Two records can share a
         // number the operating system recycled between two runs; folding them
@@ -93,6 +130,7 @@ impl ProcessRegistry {
     ///
     /// Returns an error when the file exists but cannot be rewritten.
     pub fn forget(&self, resource: &str) -> Result<()> {
+        let _guard = lock_writes();
         let mut records = self.records()?;
         let before = records.len();
         records.retain(|held| held.resource != resource);
@@ -112,10 +150,32 @@ impl ProcessRegistry {
     ///
     /// Returns an error when the file exists but cannot be read or parsed.
     pub fn records(&self) -> Result<Vec<ProcessRecord>> {
-        match std::fs::read(&self.path) {
+        match Self::read_whole_file(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| self.failure(&source)),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(source) => Err(self.failure(&source)),
+        }
+    }
+
+    /// Reads the registry file, riding out the instant during which a
+    /// replacement in progress makes the platform refuse the open.
+    ///
+    /// Observed under Windows: a reader opening the file while it is being
+    /// replaced gets "access denied" rather than the old or new content. The
+    /// retry is bounded, and the error is reported once the bound is hit.
+    fn read_whole_file(path: &Path) -> std::io::Result<Vec<u8>> {
+        let mut attempt = 0;
+        loop {
+            match std::fs::read(path) {
+                Err(source)
+                    if source.kind() == std::io::ErrorKind::PermissionDenied
+                        && attempt < REPLACE_RETRY_LIMIT =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(REPLACE_RETRY_DELAY);
+                }
+                outcome => return outcome,
+            }
         }
     }
 
@@ -125,6 +185,7 @@ impl ProcessRegistry {
     ///
     /// Returns an error when the file exists but cannot be removed.
     pub fn clear(&self) -> Result<()> {
+        let _guard = lock_writes();
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             // Nothing to drop is the same outcome as having dropped
@@ -143,7 +204,38 @@ impl ProcessRegistry {
         }
         let serialised =
             serde_json::to_vec_pretty(records).map_err(|source| self.failure(&source))?;
-        std::fs::write(&self.path, serialised).map_err(|source| self.failure(&source))
+        let counter = TEMPORARY_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut temporary_name = self.path.as_os_str().to_owned();
+        temporary_name.push(format!(".{}.{counter}.tmp", std::process::id()));
+        let temporary = PathBuf::from(temporary_name);
+        std::fs::write(&temporary, serialised).map_err(|source| self.failure(&source))?;
+        if let Err(source) = Self::replace(&temporary, &self.path) {
+            // Best effort: the replacement error is the one worth reporting.
+            let _ = std::fs::remove_file(&temporary);
+            return Err(self.failure(&source));
+        }
+        Ok(())
+    }
+
+    /// Moves `temporary` over `target`, so a reader sees the old content or
+    /// the new one and never a mixture.
+    ///
+    /// Some platforms refuse the replacement for a moment while another
+    /// handle is open on the target; a bounded retry rides that out.
+    fn replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
+        let mut attempt = 0;
+        loop {
+            match std::fs::rename(temporary, target) {
+                Err(source)
+                    if source.kind() == std::io::ErrorKind::PermissionDenied
+                        && attempt < REPLACE_RETRY_LIMIT =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(REPLACE_RETRY_DELAY);
+                }
+                outcome => return outcome,
+            }
+        }
     }
 
     /// Builds the error reported for any failure touching this registry.
