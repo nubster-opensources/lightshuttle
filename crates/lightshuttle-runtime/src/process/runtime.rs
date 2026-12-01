@@ -94,15 +94,36 @@ const ABANDONED_START_GRACE: Duration = Duration::ZERO;
 
 /// Stops the group behind `process`, allowing `grace`.
 ///
-/// With sole ownership the child is stopped and waited for, which is the only
+/// With sole ownership the child is stopped and reaped, which is the only
 /// operation that takes it out of the process table. Another holder of the
-/// handle can only be a live `logs` stream, so the wait is not ours to make:
-/// signalling the group by number reaches the same processes without it.
+/// handle is a call in flight, so the child is not ours to consume: the group
+/// is reached without it.
 async fn stop_process(process: Arc<RunningProcess>, grace: Duration) -> Result<()> {
     match Arc::try_unwrap(process) {
         Ok(owned) => owned.stop(grace).await,
-        Err(shared) => launcher::stop_group(shared.pid(), grace).await,
+        Err(shared) => stop_shared(&shared, grace).await,
     }
+}
+
+/// Stops a group whose handle is shared, by number.
+#[cfg(unix)]
+async fn stop_shared(process: &RunningProcess, grace: Duration) -> Result<()> {
+    launcher::stop_group(process.pid(), grace).await
+}
+
+/// Stops a job whose handle is shared, through the job itself.
+///
+/// Not by number: a tree kill walks down from the leader, and a leader that
+/// already ended leaves it nothing to walk, while the job still holds its
+/// members.
+#[cfg(windows)]
+#[allow(
+    clippy::unused_async,
+    reason = "mirrors the async shape of the Unix path"
+)]
+async fn stop_shared(process: &RunningProcess, grace: Duration) -> Result<()> {
+    let _ = grace;
+    process.kill_job()
 }
 
 impl ProcessRuntime {

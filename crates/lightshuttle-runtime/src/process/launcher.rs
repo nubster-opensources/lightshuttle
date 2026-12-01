@@ -32,6 +32,14 @@ pub const BIND_ADDRESS_VARIABLE: &str = "LIGHTSHUTTLE_BIND_ADDRESS";
 #[cfg(unix)]
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// How long a group that was just sent `SIGKILL` is given to be seen empty
+/// before the stop reports that it is still alive.
+///
+/// Unix only, like [`STOP_POLL_INTERVAL`]. The kill cannot be refused or
+/// ignored, so this only absorbs the time the system takes to deliver it.
+#[cfg(unix)]
+const KILL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How a supervised process ended.
 ///
 /// Every variant is a failure. A `process` resource is a long-running
@@ -124,80 +132,181 @@ impl RunningProcess {
     /// Returns an error when the group cannot be signalled or does not end.
     pub async fn stop(self, grace: Duration) -> Result<()> {
         let pid = self.pid;
-        let mut child = self
+        let child = self
             .child
             .into_inner()
             .expect("child mutex poisoned before stop");
+        stop_owned_group(child, pid, grace).await
+    }
 
-        #[cfg(unix)]
-        {
-            // Directed at the group, not at the leader: `ProcessGroup` makes
-            // this a `killpg`, which is the whole point of wrapping the spawn.
-            if let Err(error) = child.signal(nix::sys::signal::Signal::SIGTERM as i32) {
-                // No process left in the group: the leader already exited and
-                // was reaped (an `inspect` does that), and no member outlived
-                // it. The group is stopped, which is what was asked.
-                if error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) {
-                    return Ok(());
-                }
-                return Err(RuntimeError::ProcessStop {
-                    pid,
-                    reason: error.to_string(),
-                });
-            }
-        }
-
-        #[cfg(windows)]
-        {
-            // Windows offers a console program no equivalent of `SIGTERM`: the
-            // graceful half of this sequence has nothing to send. Rather than
-            // pretend, the grace window is skipped and the job object is
-            // terminated, which ends the whole tree at once. Sending a window
-            // close message, which is what `taskkill` without `/F` does, is
-            // ignored by exactly the console programs this supervises.
-            let _ = grace;
-        }
-
-        #[cfg(unix)]
-        if tokio::time::timeout(grace, child.wait()).await.is_ok() {
-            return Ok(());
-        }
-
-        #[cfg(windows)]
-        let has_already_exited = child
-            .try_wait()
-            .map_err(|error| RuntimeError::ProcessStop {
-                pid,
-                reason: error.to_string(),
-            })?
-            .is_some();
-
+    /// Ends every process of the job at once, without waiting for any of them.
+    ///
+    /// This is the stop of a handle that is shared, where the child cannot be
+    /// consumed. It terminates the job object, so a member that outlived its
+    /// leader goes with it. It does not wait: every `try_wait` consumes one
+    /// packet of the job's completion queue and observers poll it, so a `wait`
+    /// after the queue was drained would never end.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the job cannot be terminated.
+    #[cfg(windows)]
+    pub(crate) fn kill_job(&self) -> Result<()> {
+        let mut child = self.child.lock().expect("child mutex poisoned");
         child
             .start_kill()
             .map_err(|error| RuntimeError::ProcessStop {
-                pid,
-                reason: error.to_string(),
-            })?;
-
-        #[cfg(windows)]
-        if has_already_exited {
-            // Do not wait: every `try_wait` consumes one packet of the job's
-            // completion queue, and observers poll it. Once the leader is gone
-            // and the queue is drained, `wait` ends on an unbounded read of
-            // that queue and no packet will ever come again, since the job is
-            // empty. The kill above already finished any remaining member.
-            return Ok(());
-        }
-
-        child
-            .wait()
-            .await
-            .map(|_| ())
-            .map_err(|error| RuntimeError::ProcessStop {
-                pid,
+                pid: self.pid,
                 reason: error.to_string(),
             })
     }
+}
+
+/// Stops the group of a child this supervisor owns, allowing `grace` before
+/// forcing it.
+///
+/// The child is never awaited. A leader that ended on its own is reaped by an
+/// observer's `inspect`, and waiting on it afterwards fails at once, which
+/// would pass for a finished wait while a member that ignores the termination
+/// request keeps running. The end of the group is read from the group instead:
+/// it is over when no process is left in it.
+#[cfg(unix)]
+async fn stop_owned_group(
+    mut child: Box<dyn ChildWrapper>,
+    pid: u32,
+    grace: Duration,
+) -> Result<()> {
+    use nix::errno::Errno;
+    use nix::sys::signal::Signal;
+
+    let group = group_of(pid)?;
+
+    // Directed at the group, not at the leader: `ProcessGroup` makes this a
+    // `killpg`, which is the whole point of wrapping the spawn.
+    if let Err(error) = child.signal(Signal::SIGTERM as i32) {
+        // No process left in the group: the leader already exited and was
+        // reaped (an `inspect` does that), and no member outlived it. The
+        // group is stopped, which is what was asked.
+        if error.raw_os_error() == Some(Errno::ESRCH as i32) {
+            return Ok(());
+        }
+        return Err(RuntimeError::ProcessStop {
+            pid,
+            reason: error.to_string(),
+        });
+    }
+
+    if has_group_ended(child.as_mut(), group, grace).await {
+        return Ok(());
+    }
+
+    if let Err(error) = child.start_kill() {
+        if error.raw_os_error() == Some(Errno::ESRCH as i32) {
+            return Ok(());
+        }
+        return Err(RuntimeError::ProcessStop {
+            pid,
+            reason: error.to_string(),
+        });
+    }
+
+    if has_group_ended(child.as_mut(), group, KILL_CONFIRM_TIMEOUT).await {
+        return Ok(());
+    }
+    Err(RuntimeError::ProcessStop {
+        pid,
+        reason: format!("the group is still alive {KILL_CONFIRM_TIMEOUT:?} after it was killed"),
+    })
+}
+
+/// Polls until no process is left in `group`, up to `within`, and reports
+/// whether that happened.
+///
+/// Each round reaps the leader if it is a zombie, which a group is not empty
+/// of until it is. A reaping error is ignored: a leader that was already
+/// reaped makes the underlying wait fail, and that is not a reason to stop
+/// looking at the group.
+#[cfg(unix)]
+async fn has_group_ended(
+    child: &mut dyn ChildWrapper,
+    group: nix::unistd::Pid,
+    within: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let _ = child.try_wait();
+        if matches!(
+            nix::sys::signal::killpg(group, None),
+            Err(nix::errno::Errno::ESRCH)
+        ) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(STOP_POLL_INTERVAL).await;
+    }
+}
+
+/// Stops the job of a child this supervisor owns.
+///
+/// Windows offers a console program no equivalent of `SIGTERM`: the graceful
+/// half of the sequence has nothing to send. Rather than pretend, the grace
+/// window is skipped and the job object is terminated, which ends the whole
+/// tree at once. Sending a window close message, which is what `taskkill`
+/// without `/F` does, is ignored by exactly the console programs this
+/// supervises.
+#[cfg(windows)]
+async fn stop_owned_group(
+    mut child: Box<dyn ChildWrapper>,
+    pid: u32,
+    grace: Duration,
+) -> Result<()> {
+    let _ = grace;
+
+    let has_already_exited = child
+        .try_wait()
+        .map_err(|error| RuntimeError::ProcessStop {
+            pid,
+            reason: error.to_string(),
+        })?
+        .is_some();
+
+    child
+        .start_kill()
+        .map_err(|error| RuntimeError::ProcessStop {
+            pid,
+            reason: error.to_string(),
+        })?;
+
+    if has_already_exited {
+        // Do not wait: every `try_wait` consumes one packet of the job's
+        // completion queue, and observers poll it. Once the leader is gone
+        // and the queue is drained, `wait` ends on an unbounded read of
+        // that queue and no packet will ever come again, since the job is
+        // empty. The kill above already finished any remaining member.
+        return Ok(());
+    }
+
+    child
+        .wait()
+        .await
+        .map(|_| ())
+        .map_err(|error| RuntimeError::ProcessStop {
+            pid,
+            reason: error.to_string(),
+        })
+}
+
+/// The process group led by `pid`, as the signalling calls name it.
+#[cfg(unix)]
+fn group_of(pid: u32) -> Result<nix::unistd::Pid> {
+    i32::try_from(pid)
+        .map(nix::unistd::Pid::from_raw)
+        .map_err(|_| RuntimeError::ProcessStop {
+            pid,
+            reason: "process number does not fit in a process identifier".to_owned(),
+        })
 }
 
 /// Starts `spec` in its own process group, binding it to `bind_address`.
@@ -444,12 +553,8 @@ pub(crate) async fn stop_group(pid: u32, grace: Duration) -> Result<()> {
     #[cfg(unix)]
     {
         use nix::sys::signal::{Signal, killpg};
-        use nix::unistd::Pid;
 
-        let group = Pid::from_raw(i32::try_from(pid).map_err(|_| RuntimeError::ProcessStop {
-            pid,
-            reason: "process number does not fit in a process identifier".to_owned(),
-        })?);
+        let group = group_of(pid)?;
 
         // A process group that does not exist *yet* is indistinguishable from
         // one that does not exist any more, and both are reported as `ESRCH`
@@ -506,6 +611,10 @@ pub(crate) async fn stop_group(pid: u32, grace: Duration) -> Result<()> {
 
     #[cfg(windows)]
     {
+        // Limit: `taskkill /T` walks the tree from the leader, so once the
+        // leader is dead it no longer sees the members that outlived it. That
+        // is the case of a recovery after the supervisor died.
+        //
         // One phase, not two. `taskkill` without `/F` asks windows to close,
         // which a console program does not receive, so a graceful attempt here
         // would only spend the grace window achieving nothing. `/T` is what
