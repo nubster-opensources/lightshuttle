@@ -173,10 +173,57 @@ pub enum RuntimeError {
 impl RuntimeError {
     /// Whether this error means the container daemon never answered.
     ///
-    /// Placeholder: the classification is not implemented yet.
+    /// This is the single place that decides it, so that the operations which
+    /// tolerate a missing daemon (removal by name, the bind address of a
+    /// process, `ps`, `down`) cannot drift apart on what "missing" means.
+    ///
+    /// The decision rests on the [`bollard::errors::Error`] carried by the
+    /// variant, variant by variant:
+    ///
+    /// - `SocketNotFoundError`: the socket or named pipe does not exist.
+    ///   Unreachable.
+    /// - `IOError`: the transport failed at the operating system level
+    ///   (connection refused, reset, broken pipe). Unreachable.
+    /// - `HyperLegacyError`: the HTTP client could not connect or send.
+    ///   Unreachable.
+    /// - `RequestTimeoutError`: the request received no answer in time.
+    ///   Unreachable.
+    /// - `DockerResponseServerError`: the daemon answered, with a refusal.
+    ///   Never unreachable, whatever the status code.
+    /// - `HyperResponseError`: not retained. It also covers a response that
+    ///   arrived but could not be parsed, which is a daemon that answered.
+    /// - Decoding errors (`JsonDataError`, `JsonSerdeError`, `StrParseError`),
+    ///   URI errors, and every other variant: not retained. The daemon
+    ///   answered, or the request was never sent.
+    ///
+    /// A variant of this enum that carries no daemon error ([`Self::Timeout`],
+    /// [`Self::NotFound`] and the process variants) is never unreachable: those
+    /// describe a bounded wait of ours or a native process, not the daemon.
     #[must_use]
     pub fn is_daemon_unreachable(&self) -> bool {
-        false
+        use bollard::errors::Error;
+
+        let (Self::Connect(source)
+        | Self::Start(source)
+        | Self::LogStream(source)
+        | Self::Build(source)
+        | Self::ImagePull { source, .. }
+        | Self::Stop { source, .. }
+        | Self::Remove { source, .. }
+        | Self::Inspect { source, .. }
+        | Self::NetworkCreate { source, .. }
+        | Self::NetworkRemove { source, .. }) = self
+        else {
+            return false;
+        };
+
+        matches!(
+            source,
+            Error::SocketNotFoundError(_)
+                | Error::IOError { .. }
+                | Error::HyperLegacyError { .. }
+                | Error::RequestTimeoutError
+        )
     }
 }
 

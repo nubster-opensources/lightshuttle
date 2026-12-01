@@ -36,13 +36,18 @@ pub(crate) async fn collect_rows(
     // A project made only of `process` resources runs with no daemon at all,
     // so an unreachable one is not necessarily a failure here. It is said
     // rather than hidden, and the processes are listed regardless.
-    let mut rows = match runtime.docker() {
-        Ok(docker) => docker.list_managed(project).await?,
-        Err(error) => {
+    let listing = match runtime.docker() {
+        Ok(docker) => docker.list_managed(project).await,
+        Err(error) => Err(error),
+    };
+    let mut rows = match listing {
+        Ok(rows) => rows,
+        Err(error) if error.is_daemon_unreachable() => {
             warn!(%error, "no container daemon reachable; listing native processes only");
             println!("note: no container daemon reachable, listing native processes only");
             Vec::new()
         }
+        Err(error) => return Err(error.into()),
     };
 
     rows.extend(
@@ -75,8 +80,8 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
+    use lightshuttle_runtime::ProcessSpec;
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
-    use lightshuttle_runtime::{ProcessSpec, ResourceRuntime};
 
     use super::collect_rows;
 

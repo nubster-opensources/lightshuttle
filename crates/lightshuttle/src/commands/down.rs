@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use lightshuttle_runtime::{HostRuntime, SweepFailure, SweepPolicy, SweepReport, sweep_project};
+use lightshuttle_runtime::{
+    HostRuntime, ProjectInventory, SweepFailure, SweepPolicy, SweepReport, sweep_project,
+};
 use tracing::{info, warn};
 
 use super::{ExitOutcome, load_manifest};
@@ -33,9 +35,22 @@ pub(crate) async fn run_with(
     project: &str,
     grace: Duration,
 ) -> Result<ExitOutcome> {
-    let report = sweep_project(runtime, project, SweepPolicy::with_grace(grace)).await;
-
-    render_report(project, &report);
+    // With no daemon answering there is no container this command could stop,
+    // so the container half is skipped instead of reported as a failure. It
+    // also avoids the sweep's retries against a daemon that is not there.
+    // The processes below are reclaimed either way.
+    let is_container_sweep_clean = match runtime.list_managed(project).await {
+        Err(error) if error.is_daemon_unreachable() => {
+            warn!(project, %error, "no container daemon reachable; skipping containers");
+            println!("note: no container daemon reachable, no container to stop");
+            true
+        }
+        _ => {
+            let report = sweep_project(runtime, project, SweepPolicy::with_grace(grace)).await;
+            render_report(project, &report);
+            report.is_clean()
+        }
+    };
 
     // Containers are found by asking the daemon what it holds. Nothing plays
     // that role for a native process: under Unix a process group outlives the
@@ -45,7 +60,7 @@ pub(crate) async fn run_with(
     let skipped = runtime.processes().reclaim_project(project, grace).await?;
     render_skipped_records(project, &skipped);
 
-    Ok(if report.is_clean() {
+    Ok(if is_container_sweep_clean {
         ExitOutcome::Success
     } else {
         ExitOutcome::RuntimeError
@@ -136,8 +151,8 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
+    use lightshuttle_runtime::ProcessSpec;
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
-    use lightshuttle_runtime::{ProcessSpec, ResourceRuntime};
 
     use super::{ExitOutcome, run_with};
 

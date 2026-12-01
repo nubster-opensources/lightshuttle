@@ -135,7 +135,18 @@ impl ResourceRuntime for HostRuntime {
         if self.processes.supervises(&ResourceId::new(name)) {
             return Ok(());
         }
-        self.docker()?.remove(name).await
+        // Without a daemon there is no container to remove and none that
+        // could be in the way, so an unreachable daemon is a successful
+        // removal. A container started right after would fail by itself, and
+        // loudly, on the same missing daemon.
+        let result = match self.docker() {
+            Ok(docker) => docker.remove(name).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error) if error.is_daemon_unreachable() => Ok(()),
+            other => other,
+        }
     }
 
     async fn inspect(&self, id: &ResourceId) -> Result<ContainerStatus> {
@@ -204,9 +215,17 @@ impl ResourceRuntime for HostRuntime {
         // This cannot silently give the wrong answer for a project that does
         // hold containers: those containers could not have started either, so
         // the run fails on them rather than on a quietly unreachable process.
-        match self.docker() {
+        //
+        // "Unreachable" is decided by `RuntimeError::is_daemon_unreachable`,
+        // both when connecting fails and when the connection is lazy and only
+        // the first request fails. Any other error stays an error.
+        let result = match self.docker() {
             Ok(docker) => docker.process_bind_address(project).await,
-            Err(_) => Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error) if error.is_daemon_unreachable() => Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            other => other,
         }
     }
 }
