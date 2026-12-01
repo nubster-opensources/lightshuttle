@@ -36,7 +36,7 @@ fn manifest_with_one_resource(name: &str, kind: ResourceKind) -> Manifest {
 
 fn process_kind() -> ResourceKind {
     let mut config = ProcessConfig::new(vec!["node".to_owned(), "server.js".to_owned()]);
-    config.port = Some(4000);
+    config.port = Some(lightshuttle_manifest::ProcessPort::Number(4000));
     ResourceKind::Process(config)
 }
 

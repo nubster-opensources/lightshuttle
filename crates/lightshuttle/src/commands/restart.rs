@@ -320,15 +320,12 @@ mod follow_tests {
     }
 
     fn view(name: &str) -> ResourceView {
-        ResourceView {
-            name: name.to_owned(),
-            kind: "redis".to_owned(),
-            status: ResourceStatus::Running,
-            healthy: true,
-            image: "redis:latest".to_owned(),
-            started_at: Some(SystemTime::UNIX_EPOCH),
-            last_error: None,
-        }
+        let mut view =
+            ResourceView::new(name.to_owned(), "redis".to_owned(), ResourceStatus::Running);
+        view.healthy = true;
+        view.image = "redis:latest".to_owned();
+        view.started_at = Some(SystemTime::UNIX_EPOCH);
+        view
     }
 
     async fn spawn_server(handle: EagerRestartHandle) -> String {

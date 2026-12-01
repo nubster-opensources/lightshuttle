@@ -11,11 +11,13 @@
 
 use std::time::SystemTime;
 
+use lightshuttle_spec::PublishedAddress;
 use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::status::NodeStatus;
 
 /// Dashboard-friendly view of a single managed resource.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceView {
     /// Manifest-declared resource name.
@@ -32,6 +34,32 @@ pub struct ResourceView {
     pub started_at: Option<SystemTime>,
     /// Last terminal failure reason, when applicable.
     pub last_error: Option<String>,
+    /// Addresses at which the resource is reachable from the developer's
+    /// machine. Empty until the resource has started, and again once it
+    /// has stopped.
+    pub addresses: Vec<PublishedAddress>,
+}
+
+impl ResourceView {
+    /// Builds a [`ResourceView`] for a resource that has not started: not
+    /// healthy, no image, no start time, no error and no address.
+    ///
+    /// Exists because the struct is `#[non_exhaustive]`: a consumer outside
+    /// this crate cannot write a struct literal, and sets the fields it
+    /// cares about on the value returned here.
+    #[must_use]
+    pub fn new(name: String, kind: String, status: ResourceStatus) -> Self {
+        Self {
+            name,
+            kind,
+            status,
+            healthy: false,
+            image: String::new(),
+            started_at: None,
+            last_error: None,
+            addresses: Vec::new(),
+        }
+    }
 }
 
 /// Coarse-grained resource status, derived from [`NodeStatus`] and

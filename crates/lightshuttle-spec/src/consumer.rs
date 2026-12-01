@@ -92,7 +92,13 @@ pub fn outputs_for_consumer(
                 ConsumerKind::Container => HOST_GATEWAY_NAME.to_owned(),
                 ConsumerKind::Process { process_address } => process_address.to_string(),
             };
-            Ok(process_outputs(&host, config.port))
+            Ok(process_outputs(
+                &host,
+                config
+                    .port
+                    .as_ref()
+                    .map(lightshuttle_manifest::ProcessPort::number),
+            ))
         }
 
         // A managed resource publishes its declared port on the host under the

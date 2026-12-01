@@ -34,7 +34,7 @@ fn process_resource_deserialises_from_yaml() {
     expected
         .env
         .insert("NODE_ENV".to_owned(), "production".to_owned());
-    expected.port = Some(4000);
+    expected.port = Some(lightshuttle_manifest::ProcessPort::Number(4000));
     expected.depends_on = vec!["db".to_owned()];
 
     assert_eq!(

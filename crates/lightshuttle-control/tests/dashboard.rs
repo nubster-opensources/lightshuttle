@@ -61,15 +61,11 @@ impl LifecycleHandle for StubHandle {
 }
 
 fn sample(name: &str, kind: &str, status: ResourceStatus, healthy: bool) -> ResourceView {
-    ResourceView {
-        name: name.to_owned(),
-        kind: kind.to_owned(),
-        status,
-        healthy,
-        image: format!("{kind}:latest"),
-        started_at: Some(SystemTime::UNIX_EPOCH),
-        last_error: None,
-    }
+    let mut view = ResourceView::new(name.to_owned(), kind.to_owned(), status);
+    view.healthy = healthy;
+    view.image = format!("{kind}:latest");
+    view.started_at = Some(SystemTime::UNIX_EPOCH);
+    view
 }
 
 fn build_app(views: Vec<ResourceView>) -> axum::Router {

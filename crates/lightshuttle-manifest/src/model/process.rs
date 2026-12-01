@@ -11,6 +11,39 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::port_scheme::PortScheme;
+
+/// Port a `process` listens on, with an optional scheme.
+///
+/// Two forms are accepted: a bare integer, or an object
+/// `{ port: 5000, scheme: tcp }` that also states how the address is
+/// presented. A reference such as `${resources.name.port}` always renders the
+/// number, whatever the form.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ProcessPort {
+    /// Just the port number.
+    Number(u16),
+
+    /// The port number and the scheme of its address.
+    Detailed {
+        /// The port number.
+        port: u16,
+        /// Scheme under which the address is presented.
+        scheme: PortScheme,
+    },
+}
+
+impl ProcessPort {
+    /// The port number, whichever form declared it.
+    #[must_use]
+    pub fn number(&self) -> u16 {
+        match self {
+            Self::Number(port) | Self::Detailed { port, .. } => *port,
+        }
+    }
+}
+
 /// Configuration of a `process` resource executed natively on the host.
 ///
 /// Corresponds to the `process:` key in a resource entry. The runtime
@@ -65,7 +98,7 @@ pub struct ProcessConfig {
     /// `.port`, and such a reference is refused by
     /// [`crate::Manifest::validate`] rather than guessed at runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
+    pub port: Option<ProcessPort>,
 
     /// Names of other resources this process must wait for before starting.
     /// Validated by [`crate::Manifest::validate`].

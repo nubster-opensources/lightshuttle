@@ -214,6 +214,7 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
                 image: node.image_label.clone(),
                 started_at: snapshot.started_at,
                 last_error: last_error_from(&snapshot.status),
+                addresses: Vec::new(),
             });
         }
         Ok(out)
@@ -241,6 +242,7 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
             image: node.image_label.clone(),
             started_at: snapshot.started_at,
             last_error: last_error_from(&snapshot.status),
+            addresses: Vec::new(),
         })
     }
 

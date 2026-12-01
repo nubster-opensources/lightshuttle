@@ -122,16 +122,18 @@ impl CollectorConfig {
             ImageSource::Pull(self.image.clone()),
         );
         spec.ports = vec![
-            PortBinding {
-                container_port: DEFAULT_OTLP_GRPC_PORT,
-                host_address: Some("127.0.0.1".to_owned()),
-                host_port: self.otlp_grpc_port,
-            },
-            PortBinding {
-                container_port: DEFAULT_OTLP_HTTP_PORT,
-                host_address: Some("127.0.0.1".to_owned()),
-                host_port: self.otlp_http_port,
-            },
+            PortBinding::new(
+                DEFAULT_OTLP_GRPC_PORT,
+                Some("127.0.0.1".to_owned()),
+                self.otlp_grpc_port,
+                lightshuttle_manifest::PortScheme::Http,
+            ),
+            PortBinding::new(
+                DEFAULT_OTLP_HTTP_PORT,
+                Some("127.0.0.1".to_owned()),
+                self.otlp_http_port,
+                lightshuttle_manifest::PortScheme::Http,
+            ),
         ];
         spec
     }

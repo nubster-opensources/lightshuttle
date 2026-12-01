@@ -61,10 +61,10 @@ pub use crate::error::{ManifestError, Result};
 pub use crate::interpolate::{InterpolationContext, Interpolator, Reference, Segment, segments};
 pub use crate::model::{
     Command, ComposeExport, ComposeResourceExport, ContainerConfig, DashboardConfig,
-    DockerfileConfig, ExportConfig, Healthcheck, HelmExport, HelmResourceExport, ImagePullPolicy,
-    KubernetesExport, KubernetesResourceExport, Manifest, ObservabilityConfig, OtelConfig,
-    PortMapping, PostgresConfig, ProcessConfig, Project, RedisConfig, ResourceKind, Version,
-    Volume,
+    DetailedPortMapping, DockerfileConfig, ExportConfig, Healthcheck, HelmExport,
+    HelmResourceExport, ImagePullPolicy, KubernetesExport, KubernetesResourceExport, Manifest,
+    ObservabilityConfig, OtelConfig, PortMapping, PortScheme, PortTarget, PostgresConfig,
+    ProcessConfig, ProcessPort, Project, RedisConfig, ResourceKind, Version, Volume,
 };
 pub use crate::schema::schema;
 

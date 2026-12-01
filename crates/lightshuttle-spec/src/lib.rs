@@ -53,6 +53,7 @@
 mod consumer;
 mod error;
 mod process_spec;
+mod published_address;
 mod resource_spec;
 mod spec;
 
@@ -61,9 +62,11 @@ pub use crate::consumer::{
 };
 pub use crate::error::{Result, SpecError};
 pub use crate::process_spec::ProcessSpec;
+pub use crate::published_address::{PublishedAddress, published_addresses};
 pub use crate::resource_spec::ResourceSpec;
 pub use crate::spec::{
     Argument, ContainerSpec, HealthcheckSpec, ImageSource, PortBinding, ResolvedResource,
     ResourceOutputs, SENSITIVE_OUTPUTS, VolumeBinding, VolumeSource, from_resource,
     from_resource_on_host, image_label,
 };
+pub use lightshuttle_manifest::PortScheme;

@@ -1558,6 +1558,7 @@ dependencies = [
  "indexmap",
  "lightshuttle-manifest",
  "rand 0.10.4",
+ "serde",
  "thiserror",
  "url",
 ]
