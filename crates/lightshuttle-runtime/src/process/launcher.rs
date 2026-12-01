@@ -246,21 +246,79 @@ pub(crate) fn spawn(spec: &ProcessSpec, bind_address: IpAddr) -> Result<RunningP
     })
 }
 
+/// Longest run of bytes handed to the log buffer as one chunk.
+///
+/// A program is free to write without ever ending a line, so a reader waiting
+/// for a newline would grow without limit. Past this many bytes the pending
+/// run is emitted as a chunk and the same line carries on in the next one.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
 /// Forwards every line `reader` produces into `logs`, tagged as `stream`.
 ///
 /// Reads by line rather than by fixed block so the dashboard receives whole
-/// lines, matching what the daemon hands back for a container.
+/// lines, matching what the daemon hands back for a container. A chunk holds
+/// one line without its terminator: a trailing `\n`, and a `\r` before it, are
+/// dropped.
+///
+/// It reads bytes and never judges them: a line that is not valid UTF-8 is
+/// forwarded as it came, because a Windows console program speaks the OEM code
+/// page and many tools write Latin-1. Stopping on such a line would drop
+/// `reader`, close the pipe, and the supervised process would take a broken
+/// pipe on its next write while every later log line vanished. The pump stops
+/// only when the stream ends or an I/O error occurs, never on content.
+///
+/// A line longer than [`MAX_LINE_BYTES`] is split into several chunks, so the
+/// memory held per stream stays bounded and the pipe is always drained.
 async fn pump<R>(reader: R, stream: LogStream, logs: Arc<ProcessLogBuffer>)
 where
     R: AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let emit = |bytes: Vec<u8>| {
         logs.push(LogChunk {
             stream,
             timestamp: std::time::SystemTime::now(),
-            bytes: line.into_bytes(),
+            bytes,
         });
+    };
+
+    let mut reader = BufReader::new(reader);
+    let mut pending: Vec<u8> = Vec::new();
+    // True right after a full chunk was emitted mid-line, so that the empty
+    // remainder of that line is not reported as a blank line of its own.
+    let mut is_continuation = false;
+
+    loop {
+        let available = match reader.fill_buf().await {
+            Ok(available) if !available.is_empty() => available,
+            Ok(_) | Err(_) => break,
+        };
+
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let segment_length = newline.unwrap_or(available.len());
+        let room = MAX_LINE_BYTES - pending.len();
+        let taken = segment_length.min(room);
+        pending.extend_from_slice(&available[..taken]);
+
+        let is_line_complete = newline.is_some() && taken == segment_length;
+        reader.consume(if is_line_complete { taken + 1 } else { taken });
+
+        if is_line_complete {
+            if pending.last() == Some(&b'\r') {
+                pending.pop();
+            }
+            if !(pending.is_empty() && is_continuation) {
+                emit(std::mem::take(&mut pending));
+            }
+            pending.clear();
+            is_continuation = false;
+        } else if pending.len() == MAX_LINE_BYTES {
+            emit(std::mem::take(&mut pending));
+            is_continuation = true;
+        }
+    }
+
+    if !pending.is_empty() {
+        emit(pending);
     }
 }
 
