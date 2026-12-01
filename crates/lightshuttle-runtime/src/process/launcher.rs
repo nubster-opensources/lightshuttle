@@ -134,6 +134,12 @@ impl RunningProcess {
             // Directed at the group, not at the leader: `ProcessGroup` makes
             // this a `killpg`, which is the whole point of wrapping the spawn.
             if let Err(error) = child.signal(nix::sys::signal::Signal::SIGTERM as i32) {
+                // No process left in the group: the leader already exited and
+                // was reaped (an `inspect` does that), and no member outlived
+                // it. The group is stopped, which is what was asked.
+                if error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) {
+                    return Ok(());
+                }
                 return Err(RuntimeError::ProcessStop {
                     pid,
                     reason: error.to_string(),
