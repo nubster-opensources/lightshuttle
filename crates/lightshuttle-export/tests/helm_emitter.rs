@@ -570,8 +570,16 @@ fn manual_values_have_zero_replicas() {
     let values: serde_norway::Value =
         serde_norway::from_str(file(&a, "values.yaml")).expect("values are valid YAML");
 
-    assert_eq!(values["job"]["replicas"].as_u64(), Some(0), "{values:?}");
-    assert_eq!(values["api"]["replicas"].as_u64(), Some(1), "{values:?}");
+    assert_eq!(
+        values["services"]["job"]["replicas"].as_u64(),
+        Some(0),
+        "{values:?}"
+    );
+    assert_eq!(
+        values["services"]["api"]["replicas"].as_u64(),
+        Some(1),
+        "{values:?}"
+    );
 }
 
 /// Lints a chart holding a manual service with the real `helm` CLI. Ignored

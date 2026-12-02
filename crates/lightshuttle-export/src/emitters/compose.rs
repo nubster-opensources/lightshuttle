@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use indexmap::IndexMap;
+use lightshuttle_manifest::StartMode;
 use lightshuttle_spec::{ContainerSpec, ImageSource, PortBinding, VolumeBinding, VolumeSource};
 use serde::Serialize;
 
@@ -195,6 +196,8 @@ struct ComposeService {
     healthcheck: Option<ComposeHealthcheck>,
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     depends_on: IndexMap<String, ComposeDependency>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    profiles: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -291,6 +294,10 @@ fn compose_service(service: &RenderedService, model: &ExportModel) -> ComposeSer
                 )
             })
             .collect(),
+        profiles: match service.start {
+            StartMode::Automatic => Vec::new(),
+            StartMode::Manual => vec!["manual"],
+        },
     }
 }
 
