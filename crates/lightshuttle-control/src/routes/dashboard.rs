@@ -4,11 +4,16 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
+use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::{LifecycleHandle, PublishedAddress, ResourceStatus, ResourceView};
 
 use crate::state::ControlState;
 
 /// View model passed to every dashboard template.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one button or badge the templates show, derived from the status"
+)]
 struct ResourceCard {
     name: String,
     kind: String,
@@ -18,6 +23,11 @@ struct ResourceCard {
     image: String,
     last_error: Option<String>,
     addresses: Vec<AddressCard>,
+    is_manual: bool,
+    can_start: bool,
+    can_start_only_this: bool,
+    can_stop: bool,
+    can_restart: bool,
 }
 
 /// One published address, as the templates show it.
@@ -40,7 +50,23 @@ impl From<PublishedAddress> for AddressCard {
 impl From<ResourceView> for ResourceCard {
     fn from(view: ResourceView) -> Self {
         let (status, status_class) = render_status(view.status);
+        let can_start = matches!(
+            view.status,
+            ResourceStatus::Stopped | ResourceStatus::Failed
+        );
+        let can_start_only_this =
+            view.status == ResourceStatus::Stopped && view.has_startable_dependents;
+        let can_stop = matches!(
+            view.status,
+            ResourceStatus::Running | ResourceStatus::Failed
+        );
+        let can_restart = view.status == ResourceStatus::Running;
         Self {
+            is_manual: view.start == StartMode::Manual,
+            can_start,
+            can_start_only_this,
+            can_stop,
+            can_restart,
             name: view.name,
             kind: view.kind,
             status,

@@ -113,14 +113,14 @@ async fn index_renders_a_row_per_resource_and_links_to_assets() {
     assert!(body.contains("hx-get=\"/_partials/resources\""));
     assert!(body.contains("hx-trigger=\"every 2s\""));
 
-    // Each resource gets a row and a restart button targeting the
-    // backend API.
+    // Each resource gets a row and the buttons its status allows: a running
+    // resource is restarted, a failed one is started again.
     assert!(body.contains("cache"));
     assert!(body.contains("db"));
     assert!(body.contains("status-running"));
     assert!(body.contains("status-failed"));
     assert!(body.contains("hx-post=\"/api/resources/cache/restart\""));
-    assert!(body.contains("hx-post=\"/api/resources/db/restart\""));
+    assert!(body.contains("hx-post=\"/api/resources/db/start\""));
 }
 
 #[tokio::test]

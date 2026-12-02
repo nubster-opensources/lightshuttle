@@ -21,6 +21,7 @@
       <tr>
         <td>
           <a class="resource-link" href="/resources/{{ resource.name }}">{{ resource.name }}</a>
+          {% if resource.is_manual %}<span class="badge-manual">manual</span>{% endif %}
         </td>
         <td>{{ resource.kind }}</td>
         <td>
@@ -30,14 +31,7 @@
         <td class="image">{{ resource.image }}</td>
         <td>{% include "_addresses.html" %}</td>
         <td>
-          <button
-            type="button"
-            class="restart-button"
-            hx-post="/api/resources/{{ resource.name }}/restart"
-            hx-swap="none"
-          >
-            Restart
-          </button>
+          {% include "_actions.html" %}
         </td>
       </tr>
       {% endfor %}

@@ -1,0 +1,40 @@
+{% if resource.can_start %}
+<button
+  type="button"
+  class="action-button"
+  hx-post="/api/resources/{{ resource.name }}/start"
+  hx-swap="none"
+>
+  Start
+</button>
+{% endif %}
+{% if resource.can_start_only_this %}
+<button
+  type="button"
+  class="action-button"
+  hx-post="/api/resources/{{ resource.name }}/start?cascade=false"
+  hx-swap="none"
+>
+  Start only this
+</button>
+{% endif %}
+{% if resource.can_stop %}
+<button
+  type="button"
+  class="action-button"
+  hx-post="/api/resources/{{ resource.name }}/stop"
+  hx-swap="none"
+>
+  Stop
+</button>
+{% endif %}
+{% if resource.can_restart %}
+<button
+  type="button"
+  class="restart-button"
+  hx-post="/api/resources/{{ resource.name }}/restart"
+  hx-swap="none"
+>
+  Restart
+</button>
+{% endif %}

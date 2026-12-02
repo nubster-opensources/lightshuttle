@@ -140,6 +140,7 @@ body {
   font-size: 0.82rem;
 }
 
+.action-button,
 .restart-button {
   font: inherit;
   padding: 0.3rem 0.75rem;
@@ -150,6 +151,7 @@ body {
   cursor: pointer;
 }
 
+.action-button:hover,
 .restart-button:hover {
   background: var(--accent);
   color: #fff;
@@ -200,4 +202,20 @@ body {
   height: 360px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+
+.badge-manual {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
