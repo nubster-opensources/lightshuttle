@@ -77,6 +77,7 @@ pub struct MockRuntime {
     daemon: Arc<Mutex<DaemonKind>>,
     exits: Arc<Mutex<HashMap<String, Option<i32>>>>,
     exit_on_stop: Arc<Mutex<bool>>,
+    start_delays: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -122,6 +123,7 @@ impl MockRuntime {
             daemon: Arc::new(Mutex::new(DaemonKind::DockerDesktop)),
             exits: Arc::new(Mutex::new(HashMap::new())),
             exit_on_stop: Arc::new(Mutex::new(false)),
+            start_delays: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -189,6 +191,19 @@ impl MockRuntime {
             .exit_on_stop
             .lock()
             .expect("exit_on_stop mutex poisoned") = enabled;
+    }
+
+    /// Make [`ResourceRuntime::start`] of the container named `name` take
+    /// `delay` to return, so a test can hold a resource in
+    /// [`crate::ResourceStatus::Starting`] for as long as it needs.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// The delay applies to every later start of that name.
+    pub fn delay_start_of(&self, name: &str, delay: Duration) {
+        self.start_delays
+            .lock()
+            .expect("start_delays mutex poisoned")
+            .insert(name.to_owned(), delay);
     }
 
     /// Snapshot of the resource names in start order.
@@ -350,6 +365,15 @@ impl ResourceRuntime for MockRuntime {
                 "mock failure for `{}`",
                 spec.name
             )));
+        }
+        let delay = self
+            .start_delays
+            .lock()
+            .expect("start_delays mutex poisoned")
+            .get(&spec.name)
+            .copied();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
         }
         let id = ResourceId::new(format!("mock-{}", spec.name));
         self.exits

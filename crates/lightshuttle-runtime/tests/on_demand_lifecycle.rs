@@ -293,6 +293,21 @@ async fn start_resource_only_starts_dependencies_but_nothing_below() {
 }
 
 #[tokio::test]
+async fn start_resource_only_in_the_middle_of_a_chain_starts_its_dependency_not_its_dependent() {
+    let fixture = fixture(MANUAL_CHAIN);
+
+    fixture
+        .run("second", RESOURCE_ONLY)
+        .await
+        .expect("start succeeds");
+
+    assert_eq!(fixture.started(), vec!["first", "second"]);
+    assert_eq!(fixture.status("first").await, ResourceStatus::Running);
+    assert_eq!(fixture.status("second").await, ResourceStatus::Running);
+    assert_eq!(fixture.status("third").await, ResourceStatus::Stopped);
+}
+
+#[tokio::test]
 async fn start_child_starts_parent_alone_first() {
     let fixture = fixture(PARENT_AND_CHILDREN);
 
@@ -329,14 +344,21 @@ async fn stop_clears_outputs_and_restarted_dependent_reads_new_ones() {
         2,
         "api must start again after the database"
     );
-    let url = api_specs[1]
-        .env
-        .get("DATABASE_URL")
-        .expect("api reads the database url")
-        .clone();
+    let urls: Vec<&String> = api_specs
+        .iter()
+        .map(|spec| {
+            spec.env
+                .get("DATABASE_URL")
+                .expect("api reads the database url")
+        })
+        .collect();
     assert!(
-        url.starts_with("postgres://"),
-        "the restarted dependent reads the new outputs, got {url}"
+        urls.iter().all(|url| url.starts_with("postgres://")),
+        "got {urls:?}"
+    );
+    assert_ne!(
+        urls[0], urls[1],
+        "the url embeds a password drawn at each resolution: a restarted dependent          that read the same value would be reading the outputs of the old run"
     );
     assert_eq!(fixture.status("api").await, ResourceStatus::Running);
 }

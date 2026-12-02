@@ -7,7 +7,8 @@ use std::time::Duration;
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::testkit::MockRuntime;
 use lightshuttle_runtime::{
-    LifecycleError, LifecycleManager, LifecyclePlan, Operation, StartScope,
+    LifecycleError, LifecycleHandle, LifecycleManager, LifecyclePlan, ManagerHandle, Operation,
+    ResourceStatus, StartScope,
 };
 
 fn build_plan(yaml: &str) -> LifecyclePlan {
@@ -75,6 +76,22 @@ resources:
       image: alpine
       start: manual
       depends_on: [parent]
+";
+
+/// Two manual resources, `second` depends on `first`.
+const MANUAL_PAIR: &str = r"
+project:
+  name: app
+resources:
+  first:
+    container:
+      image: alpine
+      start: manual
+  second:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [first]
 ";
 
 fn manager_for(yaml: &str) -> Arc<LifecycleManager<MockRuntime>> {
@@ -198,21 +215,50 @@ async fn two_starts_needing_same_stopped_dependency_second_refused() {
     );
 }
 
+/// `first` runs, its dependent `second` is held in `Starting` by a start
+/// delay: the stop of `first` is refused because of `second`, not because of
+/// the status of `first`, which accepts a stop.
 #[tokio::test]
 async fn stop_while_dependent_is_starting_is_invalid_transition() {
-    let manager = manager_for(DATABASE_STACK);
-    let booting = Arc::clone(&manager);
-    let boot = tokio::spawn(async move { booting.start_all().await });
+    let runtime = MockRuntime::new();
+    runtime.delay_start_of("app_second", Duration::from_secs(60));
+    let (manager, _events) = LifecycleManager::new(build_plan(MANUAL_PAIR), runtime.clone());
+    let manager = Arc::new(manager);
+    let handle = ManagerHandle::new(Arc::clone(&manager));
+    let first = manager
+        .try_begin("first", RESOURCE_ONLY)
+        .expect("first start is admitted");
+    manager.run_locked(&first).await.expect("first starts");
+    drop(first);
+    let starting = Arc::clone(&manager);
+    let second = tokio::spawn(async move {
+        let permit = starting.try_begin("second", RESOURCE_ONLY)?;
+        starting.run_locked(&permit).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.get("second").await.expect("second exists").status != ResourceStatus::Starting
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("second is seen starting");
 
     let err = manager
-        .try_begin("postgres", Operation::Stop)
-        .expect_err("the stack is still booting");
+        .try_begin("first", Operation::Stop)
+        .expect_err("a dependent is still starting");
 
     assert!(
-        matches!(err, LifecycleError::InvalidTransition { .. }),
-        "got: {err:?}"
+        matches!(&err, LifecycleError::InvalidTransition { resource, .. } if resource == "second"),
+        "the refusal must name the starting dependent, got: {err:?}"
     );
-    boot.await.expect("boot task joins").expect("boot succeeds");
+    second.abort();
+    assert!(
+        second
+            .await
+            .expect_err("the task was aborted")
+            .is_cancelled()
+    );
 }
 
 #[tokio::test]
