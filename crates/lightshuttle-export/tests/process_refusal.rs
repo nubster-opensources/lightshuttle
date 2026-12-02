@@ -121,3 +121,26 @@ resources:
         .emit(&model)
         .expect("helm export must succeed for a process-free manifest");
 }
+
+/// `start: manual` does not make a process exportable: the refusal is about
+/// the resource kind, whatever its start mode.
+#[test]
+fn manual_process_is_still_refused() {
+    let mut manifest = manifest_with_processes(&["worker"]);
+    let Some(ResourceKind::Process(config)) = manifest.resources.get_mut("worker") else {
+        panic!("the fixture holds a process resource");
+    };
+    config.start = lightshuttle_manifest::StartMode::Manual;
+
+    for error in [
+        lower(&manifest).and_then(|model| ComposeEmitter.emit(&model)),
+        lower(&manifest).and_then(|model| KubernetesEmitter.emit(&model)),
+        lower(&manifest).and_then(|model| HelmEmitter.emit(&model)),
+    ] {
+        let error = error.expect_err("a manual process must still be refused");
+        assert!(
+            matches!(&error, ExportError::ProcessNotExportable { resources } if resources.iter().any(|r| r == "worker")),
+            "got: {error}"
+        );
+    }
+}

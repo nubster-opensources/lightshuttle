@@ -180,3 +180,106 @@ fn emitter_contract_produces_named_files() {
     // worker is disabled for compose, so only api is listed.
     assert_eq!(file.contents, "api");
 }
+
+const MANUAL_STACK: &str = r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+  api:
+    container:
+      image: alpine:3.20
+      depends_on: [db]
+  job:
+    container:
+      image: alpine:3.20
+      start: manual
+      depends_on: [db]
+";
+
+const MANUAL_WITH_OVERRIDES: &str = r"
+project:
+  name: shop
+export:
+  kubernetes:
+    replicas: 4
+    resources:
+      woken:
+        replicas: 2
+  helm:
+    replicas: 4
+    resources:
+      woken:
+        replicas: 2
+resources:
+  woken:
+    container:
+      image: alpine
+      start: manual
+  asleep:
+    container:
+      image: alpine
+      start: manual
+  busy:
+    container:
+      image: alpine
+";
+
+#[test]
+fn manual_replicas_default_to_zero() {
+    let model = lower(&parse(MANUAL_STACK)).expect("lowering succeeds");
+    let export = model.export.as_ref();
+
+    for target in [Target::Kubernetes, Target::Helm] {
+        assert_eq!(
+            replicas_for(target, "job", StartMode::Manual, export),
+            0,
+            "{target:?}: a manual resource must not run until someone asks"
+        );
+        assert_eq!(
+            replicas_for(target, "api", StartMode::Automatic, export),
+            1,
+            "{target:?}: an automatic resource is unchanged"
+        );
+    }
+    assert_eq!(
+        replicas_for(Target::Compose, "job", StartMode::Manual, export),
+        1,
+        "compose has no replicas; the profile keeps the service down"
+    );
+}
+
+#[test]
+fn resource_override_wakes_manual_resource() {
+    let model = lower(&parse(MANUAL_WITH_OVERRIDES)).expect("lowering succeeds");
+    let export = model.export.as_ref();
+
+    for target in [Target::Kubernetes, Target::Helm] {
+        assert_eq!(
+            replicas_for(target, "woken", StartMode::Manual, export),
+            2,
+            "{target:?}: an explicit per-resource count wins over the start mode"
+        );
+    }
+}
+
+#[test]
+fn target_replicas_do_not_wake_manual_resource() {
+    let model = lower(&parse(MANUAL_WITH_OVERRIDES)).expect("lowering succeeds");
+    let export = model.export.as_ref();
+
+    for target in [Target::Kubernetes, Target::Helm] {
+        assert_eq!(
+            replicas_for(target, "asleep", StartMode::Manual, export),
+            0,
+            "{target:?}: the target default must not wake a manual resource"
+        );
+        assert_eq!(
+            replicas_for(target, "busy", StartMode::Automatic, export),
+            4,
+            "{target:?}: the target default still applies to an automatic resource"
+        );
+    }
+}
