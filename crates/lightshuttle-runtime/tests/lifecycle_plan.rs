@@ -135,3 +135,101 @@ resources:
         .expect_err("start must fail on the invalid port spec");
     assert!(matches!(err, LifecycleError::Start { .. }), "got: {err:?}");
 }
+
+const CHAIN: &str = r"
+project:
+  name: app
+resources:
+  base:
+    postgres:
+      version: '16'
+  middle:
+    container:
+      image: alpine
+      depends_on: [base]
+  top:
+    container:
+      image: alpine
+      depends_on: [middle]
+  side:
+    container:
+      image: alpine
+      depends_on: [base]
+";
+
+#[test]
+fn dependencies_closure_is_transitive_and_topological() {
+    let manifest = Manifest::parse(CHAIN).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    assert_eq!(plan.dependencies_closure("top"), vec!["base", "middle"]);
+    assert_eq!(plan.dependencies_closure("middle"), vec!["base"]);
+    assert!(plan.dependencies_closure("base").is_empty());
+}
+
+#[test]
+fn dependents_closure_is_transitive_and_topological() {
+    let manifest = Manifest::parse(CHAIN).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    let closure = plan.dependents_closure("base");
+    assert_eq!(closure.len(), 3, "got {closure:?}");
+    let position = |name: &str| closure.iter().position(|n| *n == name).expect("present");
+    assert!(position("middle") < position("top"), "got {closure:?}");
+    assert!(closure.contains(&"side"), "got {closure:?}");
+    assert_eq!(plan.dependents_closure("middle"), vec!["top"]);
+    assert!(plan.dependents_closure("top").is_empty());
+}
+
+#[test]
+fn closures_exclude_the_resource_itself() {
+    let manifest = Manifest::parse(CHAIN).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    for name in ["base", "middle", "top", "side"] {
+        assert!(!plan.dependencies_closure(name).contains(&name), "{name}");
+        assert!(!plan.dependents_closure(name).contains(&name), "{name}");
+    }
+}
+
+const ON_DEMAND: &str = r"
+project:
+  name: app
+resources:
+  p:
+    container:
+      image: alpine
+      start: manual
+  c1:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [p]
+  c2:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [p]
+  postgres:
+    postgres:
+      version: '16'
+";
+
+#[test]
+fn plan_node_carries_start_mode() {
+    use lightshuttle_manifest::StartMode;
+
+    let manifest = Manifest::parse(ON_DEMAND).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    let mode_of = |name: &str| {
+        plan.nodes()
+            .iter()
+            .find(|node| node.name == name)
+            .expect("node exists")
+            .start_mode
+    };
+    assert_eq!(mode_of("p"), StartMode::Manual);
+    assert_eq!(mode_of("c1"), StartMode::Manual);
+    assert_eq!(mode_of("postgres"), StartMode::Automatic);
+}
