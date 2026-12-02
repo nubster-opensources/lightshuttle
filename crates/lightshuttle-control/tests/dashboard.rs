@@ -566,9 +566,9 @@ async fn detail_page_swaps_the_state_instead_of_reloading() {
     assert!(body.contains("htmx:afterSwap"), "{body}");
     assert!(!body.contains("location.reload"), "{body}");
     assert!(!body.contains("reload()"), "{body}");
+    let broken_literal = format!("(\"{}", '\u{a}');
     assert!(
-        !body.contains("(\"
-"),
+        !body.contains(&broken_literal),
         "a string literal of the script must not break across lines: {body}"
     );
 }
