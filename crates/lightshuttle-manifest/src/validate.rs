@@ -66,6 +66,7 @@ impl Manifest {
 
         check_volumes_are_literal(self)?;
         validate_dependency_graph(&self.resources)?;
+        validate_automatic_does_not_depend_on_manual(self)?;
         validate_process_dependencies(&self.resources)?;
         validate_references(self)?;
         validate_dashboard(self)?;
@@ -100,6 +101,15 @@ fn check_volumes_are_literal(manifest: &Manifest) -> Result<()> {
             });
         }
     }
+    Ok(())
+}
+
+/// Refuse an automatic resource that depends, directly or through a
+/// `${resources.x.*}` reference, on a manual one.
+///
+/// Inert until the building phase: the check is not written yet.
+#[allow(clippy::unnecessary_wraps)]
+fn validate_automatic_does_not_depend_on_manual(_manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 

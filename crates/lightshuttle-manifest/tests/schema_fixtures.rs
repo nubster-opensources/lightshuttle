@@ -32,3 +32,11 @@ fn hello_world_matches_schema() {
 fn real_world_matches_schema() {
     validate(REAL_WORLD, "real-world");
 }
+
+#[test]
+fn manual_start_matches_schema() {
+    validate(
+        "project:\n  name: app\nresources:\n  job:\n    container:\n      image: alpine\n      start: manual\n",
+        "manual-start",
+    );
+}

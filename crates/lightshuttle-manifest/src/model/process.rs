@@ -16,6 +16,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::port_scheme::{PortScheme, deserialize_scheme_field};
+use super::start_mode::StartMode;
 
 /// Port a `process` listens on, with an optional scheme.
 ///
@@ -160,6 +161,12 @@ pub struct ProcessConfig {
     /// Validated by [`crate::Manifest::validate`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+
+    /// When `lightshuttle up` starts this resource: `automatic` (the
+    /// default) or `manual`, in which case the resource is registered but
+    /// left stopped until started on request.
+    #[serde(default, skip_serializing_if = "StartMode::is_automatic")]
+    pub start: StartMode,
 }
 
 impl ProcessConfig {
@@ -175,6 +182,7 @@ impl ProcessConfig {
             env: IndexMap::new(),
             port: None,
             depends_on: Vec::new(),
+            start: StartMode::default(),
         }
     }
 }

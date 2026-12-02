@@ -64,7 +64,7 @@ pub use crate::model::{
     DetailedPortMapping, DockerfileConfig, ExportConfig, Healthcheck, HelmExport,
     HelmResourceExport, ImagePullPolicy, KubernetesExport, KubernetesResourceExport, Manifest,
     ObservabilityConfig, OtelConfig, PortMapping, PortScheme, PortTarget, PostgresConfig,
-    ProcessConfig, ProcessPort, Project, RedisConfig, ResourceKind, Version, Volume,
+    ProcessConfig, ProcessPort, Project, RedisConfig, ResourceKind, StartMode, Version, Volume,
 };
 pub use crate::schema::schema;
 

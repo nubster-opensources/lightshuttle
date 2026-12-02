@@ -39,6 +39,18 @@ pub enum ManifestError {
     #[error("dependency cycle detected: {0}")]
     Cycle(String),
 
+    /// A resource that starts automatically depends on one that starts
+    /// manually, so `up` could never bring it up.
+    #[error(
+        "resource `{resource}` starts automatically but depends on `{dependency}`,          which starts manually; mark `{resource}` with `start: manual`"
+    )]
+    AutomaticDependsOnManual {
+        /// The automatic resource holding the dependency.
+        resource: String,
+        /// The manual resource it depends on.
+        dependency: String,
+    },
+
     /// A reference (`depends_on` entry or interpolation target) names a
     /// resource that does not exist in the manifest.
     #[error("unknown resource reference: {0}")]

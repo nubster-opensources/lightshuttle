@@ -13,7 +13,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use super::{
     Command, container::ContainerConfig, dockerfile::DockerfileConfig, healthcheck::Healthcheck,
-    postgres::PostgresConfig, process::ProcessConfig, redis::RedisConfig,
+    postgres::PostgresConfig, process::ProcessConfig, redis::RedisConfig, start_mode::StartMode,
 };
 use crate::interpolate::{InterpolationContext, Interpolator};
 
@@ -71,6 +71,20 @@ impl ResourceKind {
             Self::Container(c) => &c.depends_on,
             Self::Dockerfile(c) => &c.depends_on,
             Self::Process(c) => &c.depends_on,
+        }
+    }
+
+    /// Returns when `lightshuttle up` starts this resource.
+    ///
+    /// Always [`StartMode::Automatic`] for `postgres` and `redis`, which
+    /// declare no `start` field.
+    #[must_use]
+    pub fn start_mode(&self) -> StartMode {
+        match self {
+            Self::Postgres(_) | Self::Redis(_) => StartMode::Automatic,
+            Self::Container(c) => c.start,
+            Self::Dockerfile(c) => c.start,
+            Self::Process(c) => c.start,
         }
     }
 
