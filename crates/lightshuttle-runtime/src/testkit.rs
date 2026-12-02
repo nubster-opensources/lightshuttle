@@ -66,6 +66,7 @@ use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
 pub struct MockRuntime {
     state: Arc<Mutex<HashMap<String, MockContainer>>>,
     fail_on: Arc<Mutex<Option<String>>>,
+    fail_stop_on: Arc<Mutex<Option<String>>>,
     start_order: Arc<Mutex<Vec<String>>>,
     stop_order: Arc<Mutex<Vec<String>>>,
     remove_order: Arc<Mutex<Vec<String>>>,
@@ -109,6 +110,7 @@ impl MockRuntime {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
             fail_on: Arc::new(Mutex::new(None)),
+            fail_stop_on: Arc::new(Mutex::new(None)),
             start_order: Arc::new(Mutex::new(Vec::new())),
             stop_order: Arc::new(Mutex::new(Vec::new())),
             remove_order: Arc::new(Mutex::new(Vec::new())),
@@ -142,6 +144,18 @@ impl MockRuntime {
     /// again overwrites the previous value.
     pub fn fail_on(&self, name: &str) {
         *self.fail_on.lock().expect("fail_on mutex poisoned") = Some(name.to_owned());
+    }
+
+    /// Configure the runtime to reject `stop` for the resource whose
+    /// container name equals `name`, the value [`Self::fail_on`] takes.
+    ///
+    /// Only one target can be active at a time; calling this method again
+    /// overwrites the previous value. The container keeps running.
+    pub fn fail_stop_on(&self, name: &str) {
+        *self
+            .fail_stop_on
+            .lock()
+            .expect("fail_stop_on mutex poisoned") = Some(name.to_owned());
     }
 
     /// End the simulated resource named `name` on its own, as if it had
@@ -353,6 +367,18 @@ impl ResourceRuntime for MockRuntime {
     async fn stop(&self, id: &ResourceId, _grace: Duration) -> Result<(), RuntimeError> {
         let mut state = self.state.lock().expect("state mutex poisoned");
         if let Some(c) = state.get_mut(id.as_str()) {
+            if self
+                .fail_stop_on
+                .lock()
+                .expect("fail_stop_on mutex poisoned")
+                .as_deref()
+                == Some(c.name.as_str())
+            {
+                return Err(RuntimeError::InvalidSpec(format!(
+                    "mock stop failure for `{}`",
+                    c.name
+                )));
+            }
             c.status = ContainerStatus::Stopped { exit_code: Some(0) };
             self.stop_order
                 .lock()
