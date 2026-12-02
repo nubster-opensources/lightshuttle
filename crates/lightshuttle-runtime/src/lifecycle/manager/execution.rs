@@ -65,10 +65,39 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 Ok(())
             }
             Operation::Restart => {
+                self.ensure_dependencies_ready(resource)?;
                 self.stop_node(resource, false).await?;
                 self.start_node(resource).await
             }
         }
+    }
+
+    /// Refuse a restart whose resource could not come back up.
+    ///
+    /// A restart takes the resource down before starting it again, so a
+    /// dependency that has stopped or failed is checked first: otherwise a
+    /// running resource would be stopped only to fail on the way back up.
+    /// A dependency still being started by a boot task is not refused; the
+    /// start waits for it as usual.
+    fn ensure_dependencies_ready(&self, resource: &str) -> Result<(), LifecycleError> {
+        let node = self
+            .plan
+            .nodes()
+            .iter()
+            .find(|node| node.name == resource)
+            .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
+        for dependency in &node.depends_on {
+            if matches!(
+                self.status_of(dependency)?,
+                NodeStatus::Stopped | NodeStatus::Failed { .. }
+            ) {
+                return Err(LifecycleError::DependencyStopped {
+                    resource: resource.to_owned(),
+                    dependency: dependency.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Run the start sequence of one resource, from the cached manifest

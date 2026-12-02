@@ -306,40 +306,6 @@ async fn start_child_starts_parent_alone_first() {
 }
 
 #[tokio::test]
-async fn start_one_fails_with_dependency_stopped_instead_of_hanging() {
-    let fixture = fixture(PARENT_AND_CHILDREN);
-    fixture
-        .run("child_one", WITH_DEPENDENTS)
-        .await
-        .expect("start succeeds");
-    fixture.runtime.exit_with("app_parent", Some(0));
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while fixture.status("parent").await != ResourceStatus::Stopped {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the parent is seen finished");
-
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(1),
-        fixture.run("child_one", Operation::Restart),
-    )
-    .await
-    .expect("the restart must not wait for a stopped dependency");
-
-    assert!(
-        matches!(
-            &outcome,
-            Err(LifecycleError::DependencyStopped { resource, dependency })
-                if resource == "child_one" && dependency == "parent"
-        ),
-        "got: {outcome:?}"
-    );
-    assert_eq!(fixture.status("child_one").await, ResourceStatus::Failed);
-}
-
-#[tokio::test]
 async fn stop_clears_outputs_and_restarted_dependent_reads_new_ones() {
     let fixture = Fixture::booted(DATABASE_STACK).await;
     fixture
@@ -456,5 +422,10 @@ async fn restart_with_stopped_dependency_fails_fast() {
     assert!(
         matches!(outcome, Err(LifecycleError::DependencyStopped { .. })),
         "got: {outcome:?}"
+    );
+    assert_eq!(
+        fixture.status("child_one").await,
+        ResourceStatus::Running,
+        "a refused restart leaves the running resource untouched"
     );
 }
