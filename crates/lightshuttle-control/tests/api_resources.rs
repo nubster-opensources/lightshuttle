@@ -299,7 +299,7 @@ async fn restart_returns_409_when_a_restart_is_already_in_flight() {
         .expect("body collected")
         .to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON");
-    assert_eq!(json["error"], "restart already in progress");
+    assert_eq!(json["error"], "operation already in progress");
     assert_eq!(json["resource"], "cache");
 }
 
