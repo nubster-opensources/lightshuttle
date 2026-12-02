@@ -572,3 +572,35 @@ async fn detail_page_swaps_the_state_instead_of_reloading() {
         "a string literal of the script must not break across lines: {body}"
     );
 }
+
+fn ended_job_app(status: ResourceStatus, exit_code: Option<i32>) -> axum::Router {
+    let mut view = sample("job", "container", status, false);
+    view.start = StartMode::Manual;
+    view.exit_code = exit_code;
+    build_app(vec![view])
+}
+
+#[tokio::test]
+async fn resource_state_shows_the_exit_code_of_a_finished_resource() {
+    for (status, code) in [(ResourceStatus::Stopped, 0), (ResourceStatus::Failed, 3)] {
+        let body = get_body(
+            ended_job_app(status, Some(code)),
+            "/_partials/resources/job",
+        )
+        .await;
+
+        assert!(body.contains("<dt>Exit code</dt>"), "{body}");
+        assert!(body.contains(&format!("<dd>{code}</dd>")), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn resource_state_hides_the_exit_code_when_there_is_none() {
+    let body = get_body(
+        ended_job_app(ResourceStatus::Running, None),
+        "/_partials/resources/job",
+    )
+    .await;
+
+    assert!(!body.contains("Exit code"), "{body}");
+}

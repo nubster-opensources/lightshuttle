@@ -22,6 +22,9 @@ struct ResourceCard {
     healthy: bool,
     image: String,
     last_error: Option<String>,
+    /// Exit code of the last run that ended on its own; `None` while it runs
+    /// or when it ended on a signal.
+    exit_code: Option<i32>,
     addresses: Vec<AddressCard>,
     is_manual: bool,
     can_start: bool,
@@ -74,6 +77,7 @@ impl From<ResourceView> for ResourceCard {
             healthy: view.healthy,
             image: view.image,
             last_error: view.last_error,
+            exit_code: view.exit_code,
             addresses: view.addresses.into_iter().map(AddressCard::from).collect(),
         }
     }
