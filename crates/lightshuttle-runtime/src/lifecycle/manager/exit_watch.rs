@@ -6,6 +6,9 @@
 //! automatic resource is a service, so for it every end is a failure, status
 //! zero included.
 //!
+//! A watcher that cannot read the end of its run logs a warning and leaves the
+//! status as it is.
+//!
 //! A stop requested through the manager is never read as an end. The stop
 //! aborts the watcher before it touches the resource, and the watcher only
 //! settles a node that still holds the run it was started for.
@@ -15,6 +18,7 @@ use std::time::Duration;
 
 use lightshuttle_manifest::StartMode;
 use tokio::sync::broadcast;
+use tracing::warn;
 
 use crate::lifecycle::manager::NodeHandle;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
@@ -42,8 +46,14 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
 ) {
     let node = handle.clone();
     let task = tokio::spawn(async move {
-        let Ok(exit_code) = runtime.wait_exit(&id).await else {
-            return;
+        let exit_code = match runtime.wait_exit(&id).await {
+            Ok(exit_code) => exit_code,
+            Err(error) => {
+                // The status is left alone: a daemon out of reach for a
+                // moment says nothing about the resource itself.
+                warn!(resource = %name, %error, "could not follow the end of the resource");
+                return;
+            }
         };
         loop {
             if !node.holds_run(&id) {

@@ -78,6 +78,7 @@ pub struct MockRuntime {
     exits: Arc<Mutex<HashMap<String, Option<i32>>>>,
     exit_on_stop: Arc<Mutex<bool>>,
     start_delays: Arc<Mutex<HashMap<String, Duration>>>,
+    fail_wait_exit_on: Arc<Mutex<Option<String>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -124,6 +125,7 @@ impl MockRuntime {
             exits: Arc::new(Mutex::new(HashMap::new())),
             exit_on_stop: Arc::new(Mutex::new(false)),
             start_delays: Arc::new(Mutex::new(HashMap::new())),
+            fail_wait_exit_on: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -191,6 +193,19 @@ impl MockRuntime {
             .exit_on_stop
             .lock()
             .expect("exit_on_stop mutex poisoned") = enabled;
+    }
+
+    /// Make [`ResourceRuntime::wait_exit`] fail for the container named
+    /// `name`, as a daemon that cannot be reached for a moment does.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// Only one target can be active at a time; calling this method again
+    /// overwrites the previous value. The container itself is untouched.
+    pub fn fail_wait_exit_on(&self, name: &str) {
+        *self
+            .fail_wait_exit_on
+            .lock()
+            .expect("fail_wait_exit_on mutex poisoned") = Some(name.to_owned());
     }
 
     /// Make [`ResourceRuntime::start`] of the container named `name` take
@@ -504,6 +519,17 @@ impl ResourceRuntime for MockRuntime {
                 .map(|container| container.name.clone())
                 .ok_or_else(|| RuntimeError::NotFound(id.as_str().to_owned()))?
         };
+        if self
+            .fail_wait_exit_on
+            .lock()
+            .expect("fail_wait_exit_on mutex poisoned")
+            .as_deref()
+            == Some(name.as_str())
+        {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "mock wait_exit failure for `{name}`"
+            )));
+        }
         loop {
             if let Some(code) = self
                 .exits
