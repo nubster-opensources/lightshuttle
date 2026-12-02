@@ -244,7 +244,7 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
                 addresses: snapshot.addresses,
                 start: node.start_mode,
                 exit_code: snapshot.exit_code,
-                has_startable_dependents: false,
+                has_startable_dependents: self.inner.has_startable_dependents(&node.name),
             });
         }
         Ok(out)
@@ -275,7 +275,7 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
             addresses: snapshot.addresses,
             start: node.start_mode,
             exit_code: snapshot.exit_code,
-            has_startable_dependents: false,
+            has_startable_dependents: self.inner.has_startable_dependents(&node.name),
         })
     }
 

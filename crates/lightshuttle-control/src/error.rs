@@ -87,13 +87,13 @@ impl ApiError {
     /// in flight on the same resource, or on one it needs.
     ///
     /// The serialised body is
-    /// `{"error":"restart already in progress","resource":"<name>"}`.
+    /// `{"error":"operation already in progress","resource":"<name>"}`.
     #[must_use]
     pub fn operation_in_progress(name: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
             body: ApiErrorBody {
-                error: "restart already in progress".to_owned(),
+                error: "operation already in progress".to_owned(),
                 resource: Some(name.into()),
             },
         }

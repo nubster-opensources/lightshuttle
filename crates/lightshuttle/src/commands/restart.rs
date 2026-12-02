@@ -81,36 +81,55 @@ async fn restart_and_follow(
     timeout: Duration,
 ) -> Result<ExitOutcome> {
     if detach {
-        let status = post_restart(client, base, resource).await?;
-        admit_or_bail(status, resource)?;
+        let (status, conflict) = post_restart(client, base, resource).await?;
+        admit_or_bail(status, conflict.as_deref(), resource)?;
         return Ok(ExitOutcome::Success);
     }
 
     // Subscribe before triggering.
     let mut socket = connect_events(base).await?;
-    let status = post_restart(client, base, resource).await?;
-    admit_or_bail(status, resource)?;
+    let (status, conflict) = post_restart(client, base, resource).await?;
+    admit_or_bail(status, conflict.as_deref(), resource)?;
     wait_terminal(&mut socket, resource, timeout).await
 }
 
-/// Send the restart POST and return the raw HTTP status.
+/// Send the restart POST and return the raw HTTP status, with the reason the
+/// control plane gave when it answered `409 Conflict`.
 async fn post_restart(
     client: &reqwest::Client,
     base: &str,
     resource: &str,
-) -> Result<reqwest::StatusCode> {
+) -> Result<(reqwest::StatusCode, Option<String>)> {
     let url = join_url(base, &format!("api/resources/{resource}/restart"));
     let response = client
         .post(&url)
         .send()
         .await
         .context("failed to reach the control plane")?;
-    Ok(response.status())
+    let status = response.status();
+    let conflict = if status == reqwest::StatusCode::CONFLICT {
+        response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
+    } else {
+        None
+    };
+    Ok((status, conflict))
 }
 
 /// Interpret the restart admission status: announce a scheduled restart on
 /// `202`, or map every rejection to a user-facing error.
-fn admit_or_bail(status: reqwest::StatusCode, resource: &str) -> Result<()> {
+///
+/// A conflict is either another operation holding the resource or a status
+/// that refuses a restart, such as a resource that is stopped; the reason the
+/// control plane gave tells them apart.
+fn admit_or_bail(
+    status: reqwest::StatusCode,
+    conflict: Option<&str>,
+    resource: &str,
+) -> Result<()> {
     match status {
         reqwest::StatusCode::ACCEPTED => {
             println!(
@@ -121,9 +140,12 @@ fn admit_or_bail(status: reqwest::StatusCode, resource: &str) -> Result<()> {
             Ok(())
         }
         reqwest::StatusCode::NOT_FOUND => bail!("unknown resource `{resource}`"),
-        reqwest::StatusCode::CONFLICT => {
-            bail!("a restart of `{resource}` is already in progress")
-        }
+        reqwest::StatusCode::CONFLICT => match conflict {
+            Some(reason) if reason != "operation already in progress" => {
+                bail!("cannot restart `{resource}`: {reason}")
+            }
+            _ => bail!("an operation on `{resource}` is already in progress"),
+        },
         other => bail!("unexpected control plane response: {other}"),
     }
 }
@@ -364,7 +386,7 @@ mod follow_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn foreground_restart_surfaces_409_as_restart_in_progress() {
+    async fn foreground_restart_surfaces_409_as_operation_in_progress() {
         let base = spawn_server(EagerRestartHandle::conflicting()).await;
         let client = build_client().expect("http client builds");
 
@@ -373,8 +395,10 @@ mod follow_tests {
             .expect_err("a conflicting restart must be surfaced as an error");
 
         assert!(
-            error.to_string().contains("already in progress"),
-            "expected a restart-in-progress message, got: {error}"
+            error
+                .to_string()
+                .contains("an operation on `cache` is already in progress"),
+            "expected an operation-in-progress message, got: {error}"
         );
     }
 

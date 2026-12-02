@@ -230,6 +230,29 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .collect())
     }
 
+    /// Whether starting `resource` with its dependents would bring up at
+    /// least one stopped dependent.
+    ///
+    /// Reads the same filter the start applies below the resource: an
+    /// automatic resource only brings up its automatic dependents, a manual
+    /// one brings up all of them. The dashboard offers "Start only this" next
+    /// to "Start" exactly when this is `true`, since otherwise the two would
+    /// do the same thing.
+    pub(crate) fn has_startable_dependents(&self, resource: &str) -> bool {
+        let Some(node) = self.plan.nodes().iter().find(|node| node.name == resource) else {
+            return false;
+        };
+        self.plan
+            .dependents_closure(resource)
+            .into_iter()
+            .any(|dependent| {
+                let stopped = self
+                    .status_of(dependent)
+                    .is_ok_and(|status| accepts_start(&status));
+                stopped && (node.start_mode == StartMode::Manual || self.is_automatic(dependent))
+            })
+    }
+
     /// Current status of a resource of the plan.
     pub(super) fn status_of(&self, resource: &str) -> Result<NodeStatus, LifecycleError> {
         self.nodes
