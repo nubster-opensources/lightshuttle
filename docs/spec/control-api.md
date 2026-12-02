@@ -97,8 +97,11 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "409":
           description: |
-            Another operation holds the resource, or the resource is not
-            running (a stopped resource is started, not restarted).
+            Another operation holds the resource, the resource is not
+            running (a stopped resource is started, not restarted), or a
+            dependency of the resource is not running. The restart is then
+            refused before anything is stopped, with the body
+            {"error":"dependency `<dependency>` is not running","resource":"<name>"}.
           content:
             application/json:
               schema:
@@ -249,12 +252,18 @@ components:
 | `NotSupported(op)`             | `501`       | `operation \`<op>\` is not supported yet` |
 | `OperationInProgress(name)`    | `409`       | `operation already in progress` |
 | `InvalidTransition { resource, status }` | `409` | `resource is <status>` |
+| `DependencyNotReady { resource, dependency }` | `409` | ``dependency `<dependency>` is not running`` |
 | `Runtime(_)`                   | `500`       | original runtime error message |
 
 A `409` body names the resource: `{"error":"operation already in
 progress","resource":"<name>"}`. The message is the same whichever
 operation (start, stop or restart) holds the resource or overlaps the one
 requested; it replaces the former `restart already in progress`.
+
+A restart whose dependency is stopped or failed is refused before anything is
+stopped, so a running resource is never taken down for a restart that could not
+bring it back. The body is
+``{"error":"dependency `<dependency>` is not running","resource":"<name>"}``.
 
 ## WebSocket endpoints
 

@@ -19,6 +19,7 @@
 - [Manage secrets and env](how-to/secrets-and-env.md)
 - [Dependencies and health](how-to/dependencies-and-health.md)
 - [Networking and discovery](how-to/networking-and-discovery.md)
+- [Start a resource on demand](how-to/on-demand-resources.md)
 - [Observability](how-to/observability.md)
 - [Entrypoint and command](how-to/entrypoint-and-command.md)
 - [Troubleshooting and FAQ](how-to/troubleshooting.md)
