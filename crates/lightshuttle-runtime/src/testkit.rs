@@ -70,6 +70,7 @@ pub struct MockRuntime {
     start_order: Arc<Mutex<Vec<String>>>,
     stop_order: Arc<Mutex<Vec<String>>>,
     remove_order: Arc<Mutex<Vec<String>>>,
+    call_journal: Arc<Mutex<Vec<String>>>,
     started_specs: Arc<Mutex<Vec<ContainerSpec>>>,
     started_processes: Arc<Mutex<Vec<ProcessSpec>>>,
     ensured_networks: Arc<Mutex<Vec<String>>>,
@@ -114,6 +115,7 @@ impl MockRuntime {
             start_order: Arc::new(Mutex::new(Vec::new())),
             stop_order: Arc::new(Mutex::new(Vec::new())),
             remove_order: Arc::new(Mutex::new(Vec::new())),
+            call_journal: Arc::new(Mutex::new(Vec::new())),
             started_specs: Arc::new(Mutex::new(Vec::new())),
             started_processes: Arc::new(Mutex::new(Vec::new())),
             ensured_networks: Arc::new(Mutex::new(Vec::new())),
@@ -219,6 +221,27 @@ impl MockRuntime {
             .lock()
             .expect("remove_order mutex poisoned")
             .clone()
+    }
+
+    /// Effective container starts and removals in the order they happened,
+    /// each entry `start <name>` or `remove <name>`.
+    ///
+    /// The per-kind observers ([`Self::started_resources`] and
+    /// [`Self::removed_resources`]) cannot say which came first; this one
+    /// can. Only calls that took effect are recorded, as for those observers.
+    #[must_use]
+    pub fn call_journal(&self) -> Vec<String> {
+        self.call_journal
+            .lock()
+            .expect("call_journal mutex poisoned")
+            .clone()
+    }
+
+    fn record_call(&self, kind: &str, name: &str) {
+        self.call_journal
+            .lock()
+            .expect("call_journal mutex poisoned")
+            .push(format!("{kind} {name}"));
     }
 
     /// Snapshot of every container spec the runtime has accepted.
@@ -348,6 +371,7 @@ impl ResourceRuntime for MockRuntime {
             .lock()
             .expect("start_order mutex poisoned")
             .push(spec.name.clone());
+        self.record_call("start", &spec.name);
         self.started_specs
             .lock()
             .expect("started_specs mutex poisoned")
@@ -410,6 +434,7 @@ impl ResourceRuntime for MockRuntime {
                 .lock()
                 .expect("remove_order mutex poisoned")
                 .push(name.to_owned());
+            self.record_call("remove", name);
         }
         Ok(())
     }

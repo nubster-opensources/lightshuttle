@@ -265,13 +265,13 @@ async fn start_after_exit_removes_the_residual_container() {
 
     assert_eq!(fixture.view("parent").await.status, ResourceStatus::Running);
     assert_eq!(fixture.runtime.started_resources().len(), 2);
-    assert!(
-        fixture
-            .runtime
-            .removed_resources()
-            .iter()
-            .any(|name| name.ends_with("parent")),
-        "the exited container must be removed before the new start, got {:?}",
-        fixture.runtime.removed_resources()
+    assert_eq!(
+        fixture.runtime.call_journal(),
+        vec![
+            "start app_parent".to_owned(),
+            "remove app_parent".to_owned(),
+            "start app_parent".to_owned(),
+        ],
+        "the exited container must be removed between the two starts"
     );
 }
