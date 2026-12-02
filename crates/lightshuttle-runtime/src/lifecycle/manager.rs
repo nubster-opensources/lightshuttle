@@ -40,10 +40,11 @@ use tracing::{Instrument, debug, info, info_span, instrument, warn};
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 mod admission;
+mod execution;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
-use crate::lifecycle::operation::{Operation, OperationPermit};
+use crate::lifecycle::operation::Operation;
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ResourceId, ResourceRuntime};
@@ -96,6 +97,38 @@ struct NodeHandle {
     operation_lock: Arc<tokio::sync::Mutex<()>>,
     /// Exit code of the last run that ended on its own.
     exit_code: Arc<Mutex<Option<i32>>>,
+    /// The task waiting for the current run to end on its own, if any.
+    exit_watcher: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+}
+
+impl NodeHandle {
+    /// Stop watching the current run for an end of its own.
+    fn abort_exit_watcher(&self) {
+        let watcher = self
+            .exit_watcher
+            .lock()
+            .expect("exit_watcher mutex poisoned")
+            .take();
+        if let Some(watcher) = watcher {
+            watcher.abort();
+        }
+    }
+
+    /// Forget everything the current run published: its container, start
+    /// instant, addresses, outputs and exit code.
+    fn forget_run(&self) {
+        *self
+            .container_id
+            .lock()
+            .expect("container_id mutex poisoned") = None;
+        *self.started_at.lock().expect("started_at mutex poisoned") = None;
+        self.addresses
+            .lock()
+            .expect("addresses mutex poisoned")
+            .clear();
+        *self.exit_code.lock().expect("exit_code mutex poisoned") = None;
+        let _ = self.outputs_tx.send(None);
+    }
 }
 
 /// Point-in-time snapshot of one managed resource, consumed by the
@@ -182,6 +215,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     addresses: Arc::new(Mutex::new(Vec::new())),
                     operation_lock: Arc::new(tokio::sync::Mutex::new(())),
                     exit_code: Arc::new(Mutex::new(None)),
+                    exit_watcher: Arc::new(Mutex::new(None)),
                 },
             );
         }
@@ -387,6 +421,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     #[instrument(skip_all, fields(resources = self.plan.nodes().len()))]
     pub async fn stop_all(&self, grace: Duration) -> Result<(), LifecycleError> {
         let _ = self.event_tx.send(LifecycleEvent::StackStopping);
+        for handle in self.nodes.values() {
+            handle.abort_exit_watcher();
+        }
 
         let mut errors: Vec<(String, RuntimeError)> = Vec::new();
         for node in self.plan.nodes().iter().rev() {
@@ -409,6 +446,8 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                         .lock()
                         .expect("addresses mutex poisoned")
                         .clear();
+                    *handle.started_at.lock().expect("started_at mutex poisoned") = None;
+                    let _ = handle.outputs_tx.send(None);
                     let _ = handle.status_tx.send(NodeStatus::Stopped);
                     let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
                         name: node.name.clone(),
@@ -525,103 +564,6 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         outcome
     }
 
-    /// Run the operation admitted by `permit`, holding its locks for the full
-    /// duration.
-    ///
-    /// Callers obtain `permit` from [`Self::try_begin`]; the convenience
-    /// wrapper [`Self::restart_one`] does both in one call for a restart.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LifecycleError::ResourceNotFound`] when the permit names a
-    /// resource that is no longer in the plan, or a
-    /// [`LifecycleError::Start`] / [`LifecycleError::Stop`] variant on runtime
-    /// failure.
-    #[instrument(skip(self, permit), fields(resource = %permit.resource()))]
-    pub async fn run_locked(&self, permit: &OperationPermit) -> Result<(), LifecycleError> {
-        match permit.operation() {
-            Operation::Restart => self.restart_locked(permit).await,
-            Operation::Start(_) | Operation::Stop => unimplemented!("on-demand-resources"),
-        }
-    }
-
-    /// Stop-then-start cycle of a single resource, the body of a restart.
-    async fn restart_locked(&self, permit: &OperationPermit) -> Result<(), LifecycleError> {
-        let resource = permit.resource();
-        let node = self
-            .plan
-            .nodes()
-            .iter()
-            .find(|n| n.name == resource)
-            .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
-        let handle = self
-            .nodes
-            .get(resource)
-            .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
-
-        // Stop the running container if any.
-        let id = {
-            let guard = handle
-                .container_id
-                .lock()
-                .expect("container_id mutex poisoned");
-            guard.clone()
-        };
-        if let Some(id) = id {
-            self.runtime
-                .stop(&id, Duration::from_secs(10))
-                .await
-                .map_err(|source| LifecycleError::Stop {
-                    resource: resource.to_owned(),
-                    source,
-                })?;
-            *handle
-                .container_id
-                .lock()
-                .expect("container_id mutex poisoned") = None;
-            *handle.started_at.lock().expect("started_at mutex poisoned") = None;
-            handle
-                .addresses
-                .lock()
-                .expect("addresses mutex poisoned")
-                .clear();
-            let _ = handle.status_tx.send(NodeStatus::Stopped);
-            let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
-                name: resource.to_owned(),
-            });
-        }
-
-        // Reset to Pending so start_one drives the full restart cycle.
-        let _ = handle.status_tx.send(NodeStatus::Pending);
-
-        // Collect dependency watch receivers. Deps are already Healthy,
-        // so start_one's wait loop returns instantly.
-        let mut dep_status_rxs: HashMap<String, watch::Receiver<NodeStatus>> = HashMap::new();
-        let mut dep_outputs_rxs: HashMap<String, watch::Receiver<Option<ResolvedDependency>>> =
-            HashMap::new();
-        for dep in &node.depends_on {
-            let dep_handle = self
-                .nodes
-                .get(dep)
-                .ok_or_else(|| LifecycleError::ResourceNotFound(dep.clone()))?;
-            dep_status_rxs.insert(dep.clone(), dep_handle.status_rx.clone());
-            dep_outputs_rxs.insert(dep.clone(), dep_handle.outputs_rx.clone());
-        }
-
-        start_one(
-            resource.to_owned(),
-            node.resource.clone(),
-            node.project.clone(),
-            Arc::clone(&self.runtime),
-            handle.clone(),
-            dep_status_rxs,
-            dep_outputs_rxs,
-            self.event_tx.clone(),
-            Arc::clone(&self.extra_env),
-        )
-        .await
-    }
-
     /// Open a new subscription on the lifecycle event broadcast.
     ///
     /// Multiple subscribers can read concurrently. Subscribers that
@@ -698,6 +640,15 @@ async fn start_one<R: ResourceRuntime + 'static>(
                     resource: name,
                     dependency: dep_name,
                     reason,
+                });
+            }
+            if matches!(status, NodeStatus::Stopped) {
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: format!("dependency `{dep_name}` is stopped"),
+                });
+                return Err(LifecycleError::DependencyStopped {
+                    resource: name,
+                    dependency: dep_name,
                 });
             }
             if rx.changed().await.is_err() {
