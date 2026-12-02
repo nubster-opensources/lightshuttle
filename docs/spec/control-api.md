@@ -95,6 +95,92 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "409":
+          description: |
+            Another operation holds the resource, or the resource is not
+            running (a stopped resource is started, not restarted).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/resources/{name}/start:
+    post:
+      summary: Schedule a start for one resource
+      description: |
+        Admits the start synchronously, then runs it in a detached task and
+        returns `202` immediately. The resource starts after the stopped
+        resources it depends on, each after the health of its own
+        dependencies. By default the start then reaches below the resource:
+        a `manual` resource brings up its stopped dependents, an `automatic`
+        one brings up its stopped `automatic` dependents and leaves the
+        `manual` ones stopped. The outcome is observable on `/ws/events`.
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: cascade
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: |
+            `false` starts the resource and the dependencies it needs,
+            nothing below it.
+      responses:
+        "202":
+          description: Start accepted and dispatched.
+        "404":
+          description: No resource with that name exists in the current plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: |
+            Another operation holds the resource or one the start needs, or
+            the resource is not `stopped` or `failed`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/resources/{name}/stop:
+    post:
+      summary: Schedule a stop for one resource
+      description: |
+        Admits the stop synchronously, then runs it in a detached task and
+        returns `202` immediately. The running dependents of the resource
+        are stopped first, in reverse dependency order, then the resource
+        itself, each with a 10 second grace. No option avoids stopping the
+        dependents: a dependent never runs without its dependency. The
+        outcome is observable on `/ws/events`.
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+      responses:
+        "202":
+          description: Stop accepted and dispatched.
+        "404":
+          description: No resource with that name exists in the current plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: |
+            Another operation holds the resource or one of its dependents,
+            or the resource is already stopped.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
 
 components:
   schemas:
@@ -124,6 +210,19 @@ components:
           type: string
           nullable: true
           description: Last terminal failure reason, when applicable.
+        start:
+          type: string
+          enum: [automatic, manual]
+          description: |
+            When `up` starts the resource, as declared in the manifest. A
+            `manual` resource is left `Stopped` by `up` until it is started
+            on request.
+        exit_code:
+          type: integer
+          nullable: true
+          description: |
+            Exit code of the last run that ended on its own. `null` while
+            the resource has not ended, and when a signal ended it.
 
     ResourceStatus:
       type: string
@@ -148,7 +247,14 @@ components:
 | ------------------------------ | ----------- | -------------------------- |
 | `UnknownResource(name)`        | `404`       | `unknown resource`         |
 | `NotSupported(op)`             | `501`       | `operation \`<op>\` is not supported yet` |
+| `OperationInProgress(name)`    | `409`       | `operation already in progress` |
+| `InvalidTransition { resource, status }` | `409` | `resource is <status>` |
 | `Runtime(_)`                   | `500`       | original runtime error message |
+
+A `409` body names the resource: `{"error":"operation already in
+progress","resource":"<name>"}`. The message is the same whichever
+operation (start, stop or restart) holds the resource or overlaps the one
+requested; it replaces the former `restart already in progress`.
 
 ## WebSocket endpoints
 

@@ -67,6 +67,26 @@ the containers are gone, the per-project network is removed too, so a stopped
 stack leaves no orphaned Docker resources behind. The teardown is written to
 stay idempotent: a partial shutdown can be re-run safely.
 
+## Resources started on demand
+
+A resource declared `start: manual` is part of the graph but not of the boot:
+`up` registers it as `stopped` and does not wait for it. Start it from the
+dashboard or with `POST /api/resources/{name}/start`, and stop it the same way.
+
+- A start walks up first: the stopped resources it depends on come up in
+  order, each after the health of its own dependencies. Then it walks down: a
+  `manual` resource brings up its stopped dependents, an `automatic` one only
+  its `automatic` dependents. `?cascade=false` skips the walk down.
+- A stop walks the other way: running dependents first, in reverse order, then
+  the resource. A dependent never keeps running without its dependency.
+- An `automatic` resource may not depend on a `manual` one, since `up` would
+  have to start what it was told to leave alone.
+- A `manual` resource that exits with status 0 is finished, not broken: it
+  reads `stopped` with its `exit_code`. Any other end, and any end of an
+  `automatic` resource, is a failure.
+- Only one operation at a time holds a resource and the resources it needs.
+  A second one is refused with `409` rather than queued.
+
 ## Why this shape
 
 A development orchestrator earns trust by being boring in two moments: boot and
