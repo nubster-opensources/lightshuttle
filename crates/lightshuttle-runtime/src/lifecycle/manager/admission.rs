@@ -111,14 +111,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         }
 
         let after = self.admission(resource, operation)?;
-        if after != before {
-            return Err(LifecycleError::OperationInProgress {
-                resource: resource.to_owned(),
-            });
-        }
+        let admitted = confirm_admission(resource, &before, after)?;
         Ok(OperationPermit::guarded(
             resource.to_owned(),
             operation,
+            admitted.work,
             guards,
         ))
     }
@@ -142,6 +139,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 if !accepts_stop(&status) {
                     return Err(invalid_transition(resource, &status));
                 }
+                // Refused up front, so the caller hears about it before the
+                // operation is detached.
+                self.ensure_dependencies_ready(resource)?;
                 Ok(Admission {
                     work: vec![resource.to_owned()],
                 })
@@ -283,5 +283,61 @@ fn invalid_transition(resource: &str, status: &NodeStatus) -> LifecycleError {
     LifecycleError::InvalidTransition {
         resource: resource.to_owned(),
         status: status_label(status).to_owned(),
+    }
+}
+
+/// Keep an admission computed under the locks only if it matches the one the
+/// locks were chosen from.
+///
+/// The locks are taken for `before`. When `after` differs, a status moved in
+/// between (a boot task settled, a resource ended on its own) and `after` may
+/// name a resource nobody locked, so the operation is refused instead.
+fn confirm_admission(
+    resource: &str,
+    before: &Admission,
+    after: Admission,
+) -> Result<Admission, LifecycleError> {
+    if after == *before {
+        Ok(after)
+    } else {
+        Err(LifecycleError::OperationInProgress {
+            resource: resource.to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Admission, confirm_admission};
+    use crate::lifecycle::error::LifecycleError;
+
+    fn admission(work: &[&str]) -> Admission {
+        Admission {
+            work: work.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn unchanged_admission_is_kept() {
+        let confirmed = confirm_admission(
+            "job",
+            &admission(&["postgres", "job"]),
+            admission(&["postgres", "job"]),
+        )
+        .expect("an unchanged admission is kept");
+        assert_eq!(confirmed, admission(&["postgres", "job"]));
+    }
+
+    #[test]
+    fn admission_that_moved_under_the_locks_is_refused() {
+        let outcome =
+            confirm_admission("job", &admission(&["job"]), admission(&["postgres", "job"]));
+        assert!(
+            matches!(
+                &outcome,
+                Err(LifecycleError::OperationInProgress { resource }) if resource == "job"
+            ),
+            "got: {outcome:?}"
+        );
     }
 }

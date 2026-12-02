@@ -115,6 +115,22 @@ impl ApiError {
         }
     }
 
+    /// Build a 409 response for an operation refused because a dependency of
+    /// the resource is stopped or failed.
+    ///
+    /// The serialised body is
+    /// `{"error":"dependency `<dependency>` is not running","resource":"<name>"}`.
+    #[must_use]
+    pub fn dependency_not_ready(name: impl Into<String>, dependency: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            body: ApiErrorBody {
+                error: format!("dependency `{dependency}` is not running"),
+                resource: Some(name.into()),
+            },
+        }
+    }
+
     /// Build a 500 response for an unexpected runtime failure.
     ///
     /// The serialised body is `{"error":"<message>"}`.
@@ -139,6 +155,10 @@ impl From<LifecycleHandleError> for ApiError {
             LifecycleHandleError::InvalidTransition { resource, status } => {
                 Self::invalid_transition(resource, &status)
             }
+            LifecycleHandleError::DependencyNotReady {
+                resource,
+                dependency,
+            } => Self::dependency_not_ready(resource, &dependency),
             LifecycleHandleError::Runtime(e) => Self::runtime(e.to_string()),
         }
     }

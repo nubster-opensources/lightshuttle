@@ -217,6 +217,37 @@ async fn handle_maps_invalid_transition() {
     );
 }
 
+#[tokio::test]
+async fn handle_refuses_restart_when_a_dependency_is_down() {
+    let (handle, runtime) = on_demand_handle().await;
+    runtime.exit_with("app_postgres", Some(1));
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while handle.get("postgres").await.expect("get").status != ResourceStatus::Failed {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("postgres is seen failed");
+
+    let err = handle
+        .try_admit("api", Operation::Restart)
+        .expect_err("a restart that could not come back up is refused at admission");
+
+    assert!(
+        matches!(
+            &err,
+            LifecycleHandleError::DependencyNotReady { resource, dependency }
+                if resource == "api" && dependency == "postgres"
+        ),
+        "got: {err:?}"
+    );
+    assert_eq!(
+        handle.get("api").await.expect("get").status,
+        ResourceStatus::Running,
+        "nothing is stopped when the restart is refused"
+    );
+}
+
 /// A handle that implements only the required methods, so the defaults of
 /// `try_admit` and `run_with_permit` are the code under test.
 struct MinimalHandle;

@@ -44,6 +44,9 @@ pub enum Operation {
 pub struct OperationPermit {
     resource: String,
     operation: Operation,
+    /// The resources the operation works on, in order, as computed under the
+    /// locks. `None` for an unguarded permit, which computes them when run.
+    work: Option<Vec<String>>,
     _guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -69,20 +72,33 @@ impl OperationPermit {
         Self {
             resource: resource.into(),
             operation,
+            work: None,
             _guards: Vec::new(),
         }
     }
 
-    /// Build a permit holding `guards`, one per locked resource.
+    /// Build a permit holding `guards`, one per locked resource, for the
+    /// `work` admitted under them.
+    ///
+    /// The operation runs exactly `work`: every resource in it is locked, so
+    /// nothing outside the permit can be pulled into the operation later.
     pub(super) fn guarded(
         resource: String,
         operation: Operation,
+        work: Vec<String>,
         guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Self {
         Self {
             resource,
             operation,
+            work: Some(work),
             _guards: guards,
         }
+    }
+
+    /// The resources admitted under the locks, in the order the operation
+    /// works on them; `None` for an unguarded permit.
+    pub(super) fn work(&self) -> Option<&[String]> {
+        self.work.as_deref()
     }
 }

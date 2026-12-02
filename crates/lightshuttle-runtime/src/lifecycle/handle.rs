@@ -64,6 +64,16 @@ pub enum LifecycleHandleError {
         /// Status that refuses the operation, in lowercase.
         status: String,
     },
+    /// A dependency of the resource is stopped or failed, so the operation
+    /// could not bring the resource back up and is refused before anything
+    /// is stopped.
+    #[error("resource `{resource}` needs `{dependency}`, which is not running")]
+    DependencyNotReady {
+        /// Resource the operation was requested on.
+        resource: String,
+        /// Dependency that is stopped or failed.
+        dependency: String,
+    },
     /// Underlying runtime error.
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
@@ -178,6 +188,13 @@ fn map_operation_error(err: crate::LifecycleError) -> LifecycleHandleError {
         crate::LifecycleError::InvalidTransition { resource, status } => {
             LifecycleHandleError::InvalidTransition { resource, status }
         }
+        crate::LifecycleError::DependencyStopped {
+            resource,
+            dependency,
+        } => LifecycleHandleError::DependencyNotReady {
+            resource,
+            dependency,
+        },
         crate::LifecycleError::Start { source, .. }
         | crate::LifecycleError::Stop { source, .. } => LifecycleHandleError::Runtime(source),
         crate::LifecycleError::SpecBuild { source, .. } => {

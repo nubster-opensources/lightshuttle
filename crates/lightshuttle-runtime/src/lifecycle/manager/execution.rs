@@ -50,23 +50,35 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     pub async fn run_locked(&self, permit: &OperationPermit) -> Result<(), LifecycleError> {
         let resource = permit.resource();
         let operation = permit.operation();
-        let admission = self.admission(resource, operation)?;
+        // A guarded permit carries the work admitted under its locks, and
+        // only that work runs: recomputing it here could pull in a resource
+        // whose status moved since and that the permit does not lock.
+        let work = match permit.work() {
+            Some(work) => work.to_vec(),
+            None => self.admission(resource, operation)?.work,
+        };
         match operation {
             Operation::Start(_) => {
-                for name in &admission.work {
+                for name in &work {
                     self.start_node(name).await?;
                 }
                 Ok(())
             }
             Operation::Stop => {
-                for name in &admission.work {
-                    self.stop_node(name, name == resource).await?;
+                for name in &work {
+                    self.stop_node(name, name == resource, NodeStatus::Stopped)
+                        .await?;
                 }
                 Ok(())
             }
             Operation::Restart => {
+                // Checked again: the dependencies are not locked by a restart
+                // and one may have ended since admission.
                 self.ensure_dependencies_ready(resource)?;
-                self.stop_node(resource, false).await?;
+                // The resource reads as being started again, never as
+                // stopped, so a dependent waiting on it keeps waiting instead
+                // of giving up on a stopped dependency.
+                self.stop_node(resource, false, NodeStatus::Pending).await?;
                 self.start_node(resource).await
             }
         }
@@ -79,7 +91,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// running resource would be stopped only to fail on the way back up.
     /// A dependency still being started by a boot task is not refused; the
     /// start waits for it as usual.
-    fn ensure_dependencies_ready(&self, resource: &str) -> Result<(), LifecycleError> {
+    pub(super) fn ensure_dependencies_ready(&self, resource: &str) -> Result<(), LifecycleError> {
         let node = self
             .plan
             .nodes()
@@ -154,7 +166,16 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// operation was requested on (`requested`): a failed resource that has
     /// nothing left to stop is what a stop asks to clean up, and it becomes
     /// stopped.
-    async fn stop_node(&self, name: &str, requested: bool) -> Result<(), LifecycleError> {
+    ///
+    /// Once the resource is down, its status becomes `status_after`:
+    /// [`NodeStatus::Stopped`] for a stop, [`NodeStatus::Pending`] for a
+    /// restart, which is about to start it again.
+    async fn stop_node(
+        &self,
+        name: &str,
+        requested: bool,
+        status_after: NodeStatus,
+    ) -> Result<(), LifecycleError> {
         let node = self
             .plan
             .nodes()
@@ -222,7 +243,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         }
 
         handle.forget_run();
-        let _ = handle.status_tx.send(NodeStatus::Stopped);
+        let _ = handle.status_tx.send(status_after);
         let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
             name: name.to_owned(),
         });

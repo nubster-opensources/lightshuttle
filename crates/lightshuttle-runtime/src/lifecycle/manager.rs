@@ -558,16 +558,22 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// [`crate::LifecycleEvent::ResourceStarted`], [`crate::LifecycleEvent::ResourceHealthy`].
     ///
     /// Dependents keep running. Their internal `watch` channels observe the
-    /// target's status transition through `Stopped` -> `Pending` -> `Starting`
-    /// -> `Running` -> `Healthy`, so upstream processes that hold a watch
-    /// receiver can pause themselves locally until the dependency is healthy
-    /// again.
+    /// target's status transition through `Pending` -> `Starting` ->
+    /// `Running` -> `Healthy`, never `Stopped`, so a dependent being started
+    /// meanwhile waits for the target instead of giving up on it, and upstream
+    /// processes that hold a watch receiver can pause themselves locally until
+    /// the dependency is healthy again.
     ///
     /// # Errors
     ///
     /// Returns [`crate::LifecycleError::ResourceNotFound`] when `resource` is
-    /// not part of the plan, or a [`crate::LifecycleError::Start`] /
-    /// [`crate::LifecycleError::Stop`] variant on runtime failure.
+    /// not part of the plan, [`crate::LifecycleError::OperationInProgress`]
+    /// when another operation holds it,
+    /// [`crate::LifecycleError::InvalidTransition`] when it is not running or
+    /// failed, [`crate::LifecycleError::DependencyStopped`] when one of its
+    /// dependencies is stopped or failed (nothing is stopped then), or a
+    /// [`crate::LifecycleError::Start`] / [`crate::LifecycleError::Stop`]
+    /// variant on runtime failure.
     #[instrument(skip(self), fields(resource = %resource))]
     pub async fn restart_one(&self, resource: &str) -> Result<(), LifecycleError> {
         let permit = self.try_begin(resource, Operation::Restart)?;
