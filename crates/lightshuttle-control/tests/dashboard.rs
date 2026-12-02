@@ -8,8 +8,8 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use lightshuttle_control::{ControlServer, ControlState};
 use lightshuttle_runtime::{
-    LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, ResourceStatus,
-    ResourceView,
+    LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, PublishedAddress,
+    ResourceStatus, ResourceView,
 };
 use tokio::sync::broadcast;
 use tower::ServiceExt;
@@ -61,15 +61,11 @@ impl LifecycleHandle for StubHandle {
 }
 
 fn sample(name: &str, kind: &str, status: ResourceStatus, healthy: bool) -> ResourceView {
-    ResourceView {
-        name: name.to_owned(),
-        kind: kind.to_owned(),
-        status,
-        healthy,
-        image: format!("{kind}:latest"),
-        started_at: Some(SystemTime::UNIX_EPOCH),
-        last_error: None,
-    }
+    let mut view = ResourceView::new(name.to_owned(), kind.to_owned(), status);
+    view.healthy = healthy;
+    view.image = format!("{kind}:latest");
+    view.started_at = Some(SystemTime::UNIX_EPOCH);
+    view
 }
 
 fn build_app(views: Vec<ResourceView>) -> axum::Router {
@@ -277,4 +273,113 @@ async fn responses_carry_baseline_security_headers() {
         .unwrap_or_default();
     assert!(csp.contains("default-src 'self'"), "got CSP: {csp}");
     assert!(csp.contains("frame-ancestors 'none'"), "got CSP: {csp}");
+}
+
+// ---- #386, criterion 3: published addresses ----------------------------------
+
+fn with_addresses(mut view: ResourceView, addresses: Vec<PublishedAddress>) -> ResourceView {
+    view.addresses = addresses;
+    view
+}
+
+fn published(host: &str, port: u16, url: Option<&str>) -> PublishedAddress {
+    PublishedAddress {
+        host: host.to_owned(),
+        port,
+        url: url.map(str::to_owned),
+    }
+}
+
+async fn get_body(app: axum::Router, path: &str) -> String {
+    let response = app
+        .oneshot(
+            Request::get(path)
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+    assert_eq!(response.status(), StatusCode::OK);
+    body_text(response).await
+}
+
+fn web_app() -> axum::Router {
+    build_app(vec![
+        with_addresses(
+            sample("web", "container", ResourceStatus::Running, true),
+            vec![published("localhost", 8080, Some("http://localhost:8080/"))],
+        ),
+        with_addresses(
+            sample("db", "postgres", ResourceStatus::Running, true),
+            vec![published("localhost", 5432, None)],
+        ),
+        sample("idle", "container", ResourceStatus::Pending, false),
+    ])
+}
+
+#[tokio::test]
+async fn an_http_address_is_a_link_that_opens_in_a_new_tab_without_opener() {
+    for path in ["/", "/_partials/resources"] {
+        let body = get_body(web_app(), path).await;
+        assert!(
+            body.contains("href=\"http://localhost:8080/\""),
+            "{path}: no link, got {body}"
+        );
+        assert!(body.contains("target=\"_blank\""), "{path}");
+        assert!(body.contains("rel=\"noopener noreferrer\""), "{path}");
+        assert!(body.contains(">localhost:8080</a>"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_detail_page_links_the_address_too() {
+    let body = get_body(web_app(), "/resources/web").await;
+    assert!(
+        body.contains("href=\"http://localhost:8080/\""),
+        "got {body}"
+    );
+    assert!(body.contains("target=\"_blank\""));
+    assert!(body.contains("rel=\"noopener noreferrer\""));
+    assert!(body.contains(">localhost:8080</a>"));
+}
+
+#[tokio::test]
+async fn an_address_without_url_is_copyable_text_and_not_a_link() {
+    for path in ["/", "/resources/db"] {
+        let body = get_body(web_app(), path).await;
+        assert!(body.contains("localhost:5432"), "{path}: address missing");
+        assert!(
+            !body.contains(">localhost:5432</a>"),
+            "{path}: a database address must not be a link"
+        );
+        assert!(!body.contains("5432/\""), "{path}: no href for 5432");
+    }
+}
+
+#[tokio::test]
+async fn a_resource_without_address_renders_no_link() {
+    let app = build_app(vec![sample(
+        "idle",
+        "container",
+        ResourceStatus::Pending,
+        false,
+    )]);
+    let body = get_body(app, "/").await;
+    assert!(!body.contains("target=\"_blank\""));
+}
+
+#[tokio::test]
+async fn an_address_text_is_escaped() {
+    let app = build_app(vec![with_addresses(
+        sample("odd", "container", ResourceStatus::Running, true),
+        vec![published("<script>alert(1)</script>", 80, None)],
+    )]);
+    for path in ["/", "/resources/odd"] {
+        let body = get_body(app.clone(), path).await;
+        assert!(!body.contains("<script>alert(1)"), "{path}: unescaped host");
+        assert!(
+            body.contains("&lt;script&gt;") || body.contains("&#60;script&#62;"),
+            "{path}: host not shown escaped"
+        );
+    }
 }

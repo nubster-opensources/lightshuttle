@@ -55,15 +55,11 @@ impl LifecycleHandle for StubHandle {
 }
 
 fn sample(name: &str, kind: &str, status: ResourceStatus) -> ResourceView {
-    ResourceView {
-        name: name.to_owned(),
-        kind: kind.to_owned(),
-        status,
-        healthy: matches!(status, ResourceStatus::Running),
-        image: format!("{kind}:latest"),
-        started_at: Some(SystemTime::UNIX_EPOCH),
-        last_error: None,
-    }
+    let mut view = ResourceView::new(name.to_owned(), kind.to_owned(), status);
+    view.healthy = matches!(status, ResourceStatus::Running);
+    view.image = format!("{kind}:latest");
+    view.started_at = Some(SystemTime::UNIX_EPOCH);
+    view
 }
 
 #[tokio::test]

@@ -166,7 +166,7 @@
           "type": "string"
         },
         "ports": {
-          "description": "Port mappings between the host and the container.\n\nEach element is a [`PortMapping`]: either a bare container port\n(mirrored on the host) or a full `\"host:container\"` string.",
+          "description": "Port mappings between the host and the container.\n\nEach element is a [`PortMapping`]: either a bare container port\n(mirrored on the host), a full `\"host:container\"` string, or an\nobject `{ mapping, scheme }` stating how the published address is\npresented. The address is shown on the dashboard and by\n`lightshuttle up`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/PortMapping"
@@ -215,6 +215,25 @@
         }
       },
       "additionalProperties": false
+    },
+    "DetailedPortMapping": {
+      "description": "Object form of a [`PortMapping`]: a mapping and the scheme of its address.",
+      "type": "object",
+      "properties": {
+        "mapping": {
+          "description": "The mapping itself, in either the integer or the string form.",
+          "$ref": "#/$defs/PortTarget"
+        },
+        "scheme": {
+          "description": "Scheme under which the published address is presented.",
+          "$ref": "#/$defs/PortScheme"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mapping",
+        "scheme"
+      ]
     },
     "DockerfileConfig": {
       "description": "Configuration of a `dockerfile` resource built locally before being run.\n\nThe runtime performs a `docker build` in `context`, then starts the\nresulting image as it would for a [`crate::ContainerConfig`].",
@@ -591,10 +610,50 @@
       "additionalProperties": false
     },
     "PortMapping": {
-      "description": "Port mapping for a container resource.\n\nTwo forms are accepted in the manifest:\n\n- Integer short form: the runtime mirrors the container port on an\n  identical host port. Example: `8080` maps `0.0.0.0:8080 -> 8080`.\n- String full form: supports the `\"host:container\"` and\n  `\"bind_addr:host:container\"` syntaxes understood by the container\n  runtime. Example: `\"127.0.0.1:9090:9090\"`.\n\nUsed in the `ports` field of [`crate::ContainerConfig`] and\n[`crate::DockerfileConfig`].",
+      "description": "Port mapping for a container resource.\n\nThree forms are accepted in the manifest:\n\n- Integer short form: the runtime mirrors the container port on an\n  identical host port. Example: `8080` maps `0.0.0.0:8080 -> 8080`.\n- String full form: supports the `\"host:container\"` and\n  `\"bind_addr:host:container\"` syntaxes understood by the container\n  runtime. Example: `\"127.0.0.1:9090:9090\"`.\n- Object form: `{ mapping: \"9000:9000\", scheme: tcp }`, the same mapping\n  as the other two plus the scheme the address is presented under.\n\nUsed in the `ports` field of [`crate::ContainerConfig`] and\n[`crate::DockerfileConfig`].",
       "anyOf": [
         {
           "description": "Short form: just the container port number. The runtime mirrors it\non the same host port.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        {
+          "description": "Full form: `\"host:container\"` or `\"bind_addr:host:container\"`.",
+          "type": "string"
+        },
+        {
+          "description": "Object form: a mapping together with its scheme.",
+          "$ref": "#/$defs/DetailedPortMapping"
+        }
+      ]
+    },
+    "PortScheme": {
+      "description": "How the service behind a published port is addressed.\n\nThe scheme decides whether the dashboard renders the address as a link\n(`http`, `https`) or as a plain `host:port` to copy (`tcp`). It never\nchanges what is published: container exports ignore it.\n\nWhen a manifest does not declare it, the scheme is derived from the port:\n`https` on 443 and 8443, `http` otherwise. `postgres` and `redis` always\nresolve to `tcp`.",
+      "oneOf": [
+        {
+          "description": "Plain HTTP: rendered as an `http://` link.",
+          "type": "string",
+          "const": "http"
+        },
+        {
+          "description": "HTTP over TLS: rendered as an `https://` link.",
+          "type": "string",
+          "const": "https"
+        },
+        {
+          "description": "Any other protocol: rendered as a `host:port` to copy, without a link.",
+          "type": "string",
+          "const": "tcp"
+        }
+      ]
+    },
+    "PortTarget": {
+      "description": "The mapping carried by a [`DetailedPortMapping`].",
+      "anyOf": [
+        {
+          "description": "Short form: just the container port number.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
@@ -650,7 +709,7 @@
           ]
         },
         "port": {
-          "description": "Host port the container port `5432` is mapped to.\n\nThe runtime chooses a random free port when unset.",
+          "description": "Host port the container port `5432` is mapped to.\n\nWhen unset, the default port `5432` is published on the host: the\nfield does not ask for a random port. The address is shown on the\ndashboard and by `lightshuttle up`.",
           "type": [
             "integer",
             "null"
@@ -713,14 +772,15 @@
           }
         },
         "port": {
-          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}`, `.url` or\n`.port`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0
+          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}`, `.url` or\n`.port`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.\n\nThe port is also shown as an address on the dashboard and by\n`lightshuttle up`, on the address the process listens on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProcessPort"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "working_dir": {
           "description": "Working directory the process starts in.\n\nA relative path is resolved against the manifest directory, not\nagainst the directory the command was invoked from, so the same\nmanifest behaves identically wherever it is run from.",
@@ -733,6 +793,39 @@
       "additionalProperties": false,
       "required": [
         "command"
+      ]
+    },
+    "ProcessPort": {
+      "description": "Port a `process` listens on, with an optional scheme.\n\nTwo forms are accepted: a bare integer, or an object\n`{ port: 5000, scheme: tcp }` that also states how the address is\npresented. A reference such as `${resources.name.port}` always renders the\nnumber, whatever the form.",
+      "anyOf": [
+        {
+          "description": "Just the port number.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        {
+          "description": "The port number and the scheme of its address.",
+          "type": "object",
+          "properties": {
+            "port": {
+              "description": "The port number.",
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "scheme": {
+              "description": "Scheme under which the address is presented.",
+              "$ref": "#/$defs/PortScheme"
+            }
+          },
+          "required": [
+            "port",
+            "scheme"
+          ]
+        }
       ]
     },
     "Project": {
@@ -800,7 +893,7 @@
           ]
         },
         "port": {
-          "description": "Host port the container port `6379` is mapped to.\n\nThe runtime chooses a random free port when unset.",
+          "description": "Host port the container port `6379` is mapped to.\n\nWhen unset, the default port `6379` is published on the host: the\nfield does not ask for a random port. The address is shown on the\ndashboard and by `lightshuttle up`.",
           "type": [
             "integer",
             "null"

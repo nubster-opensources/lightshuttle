@@ -17,6 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
+use super::up_addresses::announce_when_ready;
 use super::{ExitOutcome, load_env, load_manifest};
 use crate::control_url;
 
@@ -104,6 +105,7 @@ pub(crate) async fn run(
 
     let project = manifest.project.name.clone();
     let handle = ManagerHandle::new(Arc::clone(&manager));
+    spawn_address_announcement(&manager);
     let metrics = Arc::new(Metrics::install());
     let server = ControlServer::new(ControlState::with_metrics(project.clone(), handle, metrics));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -133,6 +135,23 @@ pub(crate) async fn run(
 
     stack_result?;
     Ok(ExitOutcome::Success)
+}
+
+/// Spawn a task that prints where the resources can be reached, once, when
+/// the stack reports it is started.
+///
+/// The subscription is taken here, before the stack starts, so that
+/// `StackStarted` cannot be emitted before anyone listens.
+fn spawn_address_announcement<R>(manager: &Arc<LifecycleManager<R>>)
+where
+    R: lightshuttle_runtime::ResourceRuntime + 'static,
+{
+    let events = manager.subscribe_events();
+    let handle = ManagerHandle::new(Arc::clone(manager));
+    tokio::spawn(async move {
+        let mut out = std::io::stdout();
+        announce_when_ready(events, &handle, &mut out).await;
+    });
 }
 
 /// Spawn a task that consumes the lifecycle event broadcast and

@@ -14,7 +14,7 @@ expanded to `redis:<version>-alpine`.
 | `healthcheck` | [Healthcheck](common-types.md#healthcheck) | no |  | Healthcheck override. Replaces the built-in `redis-cli PING` check. See [`Healthcheck`] for field semantics and defaults. |
 | `image` | string | no |  | Explicit image reference. Takes precedence over `version`. |
 | `password` | string | no |  | Authentication password for the `requirepass` directive. An empty string or `None` runs Redis without authentication. |
-| `port` | integer | no |  | Host port the container port `6379` is mapped to. The runtime chooses a random free port when unset. |
+| `port` | integer | no |  | Host port the container port `6379` is mapped to. When unset, the default port `6379` is published on the host: the field does not ask for a random port. The address is shown on the dashboard and by `lightshuttle up`. |
 | `version` | string | no |  | Redis major version, e.g. `"7"`. Expanded into `redis:<version>-alpine` when `image` is absent. |
 | `volume` | [Volume](common-types.md#volume) | no |  | Persistent volume configuration. See [`Volume`] for accepted forms. Defaults to an auto-named volume when unset. |
 

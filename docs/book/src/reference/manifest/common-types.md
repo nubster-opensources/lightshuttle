@@ -50,6 +50,15 @@ Used as the value type in [`ComposeExport::resources`].
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no |  | Whether this resource is included in the export. `None` or `Some(true)` includes the resource. `Some(false)` omits it. Compose is the only target that emits `depends_on`, so omitting a resource that an exported service still depends on is refused: the generated file would name a service it never defines. Disable the services depending on it as well, or drop the dependency from the manifest. |
 
+## DetailedPortMapping
+
+Object form of a [`PortMapping`]: a mapping and the scheme of its address.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `mapping` | [PortTarget](common-types.md#porttarget) | yes |  | The mapping itself, in either the integer or the string form. |
+| `scheme` | [PortScheme](common-types.md#portscheme) | yes |  | Scheme under which the published address is presented. |
+
 ## Healthcheck
 
 Per-resource healthcheck configuration.
@@ -146,16 +155,43 @@ Nested under [`ObservabilityConfig::otel`] in the manifest.
 
 Port mapping for a container resource.
 
-Two forms are accepted in the manifest:
+Three forms are accepted in the manifest:
 
 - Integer short form: the runtime mirrors the container port on an
   identical host port. Example: `8080` maps `0.0.0.0:8080 -> 8080`.
 - String full form: supports the `"host:container"` and
   `"bind_addr:host:container"` syntaxes understood by the container
   runtime. Example: `"127.0.0.1:9090:9090"`.
+- Object form: `{ mapping: "9000:9000", scheme: tcp }`, the same mapping
+  as the other two plus the scheme the address is presented under.
 
 Used in the `ports` field of [`crate::ContainerConfig`] and
 [`crate::DockerfileConfig`].
+
+## PortScheme
+
+How the service behind a published port is addressed.
+
+The scheme decides whether the dashboard renders the address as a link
+(`http`, `https`) or as a plain `host:port` to copy (`tcp`). It never
+changes what is published: container exports ignore it.
+
+When a manifest does not declare it, the scheme is derived from the port:
+`https` on 443 and 8443, `http` otherwise. `postgres` and `redis` always
+resolve to `tcp`.
+
+## PortTarget
+
+The mapping carried by a [`DetailedPortMapping`].
+
+## ProcessPort
+
+Port a `process` listens on, with an optional scheme.
+
+Two forms are accepted: a bare integer, or an object
+`{ port: 5000, scheme: tcp }` that also states how the address is
+presented. A reference such as `${resources.name.port}` always renders the
+number, whatever the form.
 
 ## Volume
 

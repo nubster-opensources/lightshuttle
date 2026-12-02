@@ -10,8 +10,8 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use lightshuttle_control::{ControlServer, ControlState};
 use lightshuttle_runtime::{
-    LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, ResourceStatus,
-    ResourceView, RestartPermit,
+    LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, PublishedAddress,
+    ResourceStatus, ResourceView, RestartPermit,
 };
 use tokio::sync::broadcast;
 use tower::ServiceExt;
@@ -82,15 +82,11 @@ impl LifecycleHandle for StubHandle {
 }
 
 fn sample_view(name: &str, kind: &str) -> ResourceView {
-    ResourceView {
-        name: name.to_owned(),
-        kind: kind.to_owned(),
-        status: ResourceStatus::Running,
-        healthy: true,
-        image: format!("{kind}:latest"),
-        started_at: Some(SystemTime::UNIX_EPOCH),
-        last_error: None,
-    }
+    let mut view = ResourceView::new(name.to_owned(), kind.to_owned(), ResourceStatus::Running);
+    view.healthy = true;
+    view.image = format!("{kind}:latest");
+    view.started_at = Some(SystemTime::UNIX_EPOCH);
+    view
 }
 
 fn build_app(views: Vec<ResourceView>) -> axum::Router {
@@ -370,4 +366,77 @@ async fn restart_accepts_a_non_browser_client_targeting_loopback() {
         .expect("router responds");
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+// ---- #386, criterion 4: published addresses in the JSON ----------------------
+
+fn view_with_addresses(name: &str, addresses: Vec<PublishedAddress>) -> ResourceView {
+    let mut view = sample_view(name, "container");
+    view.addresses = addresses;
+    view
+}
+
+async fn get_json(app: axum::Router, path: &str) -> serde_json::Value {
+    let response = app
+        .oneshot(
+            Request::get(path)
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collected")
+        .to_bytes();
+    serde_json::from_slice(&bytes).expect("valid JSON")
+}
+
+fn address_app() -> axum::Router {
+    build_app(vec![
+        view_with_addresses(
+            "web",
+            vec![
+                PublishedAddress {
+                    host: "localhost".to_owned(),
+                    port: 8080,
+                    url: Some("http://localhost:8080/".to_owned()),
+                },
+                PublishedAddress {
+                    host: "localhost".to_owned(),
+                    port: 9000,
+                    url: None,
+                },
+            ],
+        ),
+        view_with_addresses("quiet", Vec::new()),
+    ])
+}
+
+#[tokio::test]
+async fn the_list_exposes_addresses_with_a_null_url_for_tcp() {
+    let json = get_json(address_app(), "/api/resources").await;
+    assert_eq!(
+        json[0]["addresses"],
+        serde_json::json!([
+            {"host": "localhost", "port": 8080, "url": "http://localhost:8080/"},
+            {"host": "localhost", "port": 9000, "url": null},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_resource_without_port_has_an_empty_address_array() {
+    let json = get_json(address_app(), "/api/resources/quiet").await;
+    assert_eq!(json["addresses"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn the_detail_exposes_the_same_addresses() {
+    let json = get_json(address_app(), "/api/resources/web").await;
+    assert_eq!(json["addresses"][0]["url"], "http://localhost:8080/");
+    assert_eq!(json["addresses"][1]["url"], serde_json::Value::Null);
 }

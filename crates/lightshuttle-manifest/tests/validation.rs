@@ -12,6 +12,26 @@ fn rejects_cycle_in_dependency_graph() {
 }
 
 #[test]
+fn rejects_a_resource_declared_twice() {
+    let yaml = r"
+project:
+  name: app
+resources:
+  web:
+    container:
+      image: alpine
+  web:
+    container:
+      image: busybox
+";
+    let err = Manifest::parse(yaml).expect_err("a resource declared twice must be refused");
+    assert!(
+        format!("{err:?}").contains("duplicate resource `web`"),
+        "got: {err:?}"
+    );
+}
+
+#[test]
 fn rejects_resource_name_starting_with_digit() {
     let yaml = r"
 project:

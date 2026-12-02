@@ -3,6 +3,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use lightshuttle_manifest::PortScheme;
+
 /// Self-contained description of a native process to start, derived from a
 /// manifest `process` resource.
 ///
@@ -42,6 +44,11 @@ pub struct ProcessSpec {
     pub secret_env_keys: BTreeSet<String>,
     /// Port the process is expected to listen on, when it declares one.
     pub port: Option<u16>,
+    /// Scheme under which the port is presented, already resolved.
+    ///
+    /// Read only when `port` is set: a process listening on nothing has no
+    /// address to present.
+    pub port_scheme: PortScheme,
 }
 
 impl ProcessSpec {
@@ -58,6 +65,7 @@ impl ProcessSpec {
             env: HashMap::new(),
             secret_env_keys: BTreeSet::new(),
             port: None,
+            port_scheme: PortScheme::Http,
         }
     }
 }

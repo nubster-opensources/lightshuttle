@@ -23,6 +23,7 @@ pub(crate) mod ps;
 pub(crate) mod restart;
 pub(crate) mod secrets;
 pub(crate) mod up;
+mod up_addresses;
 pub(crate) mod validate;
 
 /// Translates command results into the right exit code.

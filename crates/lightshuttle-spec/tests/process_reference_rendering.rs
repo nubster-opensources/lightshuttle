@@ -37,7 +37,7 @@ fn published_container() -> ResourceKind {
 /// A process listening on port 5173.
 fn listening_process() -> ResourceKind {
     let mut config = ProcessConfig::new(vec!["npm".to_owned(), "run".to_owned(), "dev".to_owned()]);
-    config.port = Some(5173);
+    config.port = Some(lightshuttle_manifest::ProcessPort::Number(5173));
     ResourceKind::Process(config)
 }
 

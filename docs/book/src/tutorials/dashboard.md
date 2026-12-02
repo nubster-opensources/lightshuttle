@@ -38,17 +38,26 @@ The boot log advertises the dashboard URL in colour, for example:
 LightShuttle dashboard ready at http://127.0.0.1:54321/
 ```
 
-Open that URL in a browser.
+Once every resource is ready, `lightshuttle up` prints where each published
+port can be reached, once, under that line:
+
+```text
+Resources ready:
+  db     localhost:5432
+  cache  localhost:6379
+```
+
+Open the dashboard URL in a browser.
 
 ## 2. Index page (`/`)
 
 The index lists every resource declared in the manifest:
 
-| Name  | Kind     | Status   | Healthy | Image          | Actions |
-| ----- | -------- | -------- | ------- | -------------- | ------- |
-| db    | postgres | running  | yes     | postgres:16-alpine | Restart |
-| cache | redis    | running  | yes     | redis:7-alpine     | Restart |
-| api   | container| starting | no      | alpine:3.20        | Restart |
+| Name  | Kind     | Status   | Healthy | Image          | Addresses       | Actions |
+| ----- | -------- | -------- | ------- | -------------- | --------------- | ------- |
+| db    | postgres | running  | yes     | postgres:16-alpine | `localhost:5432` | Restart |
+| cache | redis    | running  | yes     | redis:7-alpine     | `localhost:6379` | Restart |
+| api   | container| starting | no      | alpine:3.20        |                  | Restart |
 
 - The status column refreshes every two seconds via an HTMX poll on
   `/_partials/resources`. No full page reload, no flicker.
@@ -56,6 +65,14 @@ The index lists every resource declared in the manifest:
   `/api/resources/{name}/restart` and returns 202 immediately. The
   poll picks up the cycle on the next refresh.
 - Each row name is a link to the detail page.
+- The **Addresses** column lists where each published port can be reached
+  from your machine. An `http` or `https` address is a link that opens in a
+  new tab; a `tcp` address, and every `postgres` or `redis` address, is plain
+  `host:port` text to copy. A resource that has not started, or has stopped,
+  shows none. The same list is returned as `addresses` by
+  `GET /api/resources` and `GET /api/resources/{name}`, as an array of
+  `{ "host", "port", "url" }` objects where `url` is `null` for a `tcp`
+  address and the array is empty when nothing is published.
 
 ## 3. Resource detail (`/resources/api`)
 
@@ -65,6 +82,7 @@ The detail page shows the full metadata block:
 - Status: `running`
 - Healthy: yes
 - Image: `alpine:3.20`
+- Addresses: one entry per published port, shown only when there is one.
 - Last error: only when a terminal failure has occurred.
 
 Below the metadata, a live log pane streams `stdout` and `stderr` of

@@ -22,6 +22,8 @@ pub mod manifest;
 pub mod observability;
 /// Port mapping type.
 pub mod port;
+/// Scheme of a published port.
+pub mod port_scheme;
 /// PostgreSQL resource configuration.
 pub mod postgres;
 /// Native host process resource configuration.
@@ -44,9 +46,10 @@ pub use export::{
 pub use healthcheck::Healthcheck;
 pub use manifest::{Manifest, Project, Version};
 pub use observability::{ObservabilityConfig, OtelConfig};
-pub use port::PortMapping;
+pub use port::{DetailedPortMapping, PortMapping, PortTarget};
+pub use port_scheme::PortScheme;
 pub use postgres::PostgresConfig;
-pub use process::ProcessConfig;
+pub use process::{ProcessConfig, ProcessPort};
 pub use redis::RedisConfig;
 pub use resource::ResourceKind;
 pub use volume::Volume;

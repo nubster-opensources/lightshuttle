@@ -27,7 +27,10 @@ pub struct ContainerConfig {
     /// Port mappings between the host and the container.
     ///
     /// Each element is a [`PortMapping`]: either a bare container port
-    /// (mirrored on the host) or a full `"host:container"` string.
+    /// (mirrored on the host), a full `"host:container"` string, or an
+    /// object `{ mapping, scheme }` stating how the published address is
+    /// presented. The address is shown on the dashboard and by
+    /// `lightshuttle up`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortMapping>,
 

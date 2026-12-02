@@ -7,6 +7,7 @@
 //! point is [`from_resource`].
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -18,8 +19,8 @@ use lightshuttle_manifest::canonical::{
     MappingSource, VolumeMapping, encode_path_segment, encode_userinfo,
 };
 use lightshuttle_manifest::{
-    Command, ContainerConfig, DockerfileConfig, Healthcheck, PortMapping, PostgresConfig,
-    ProcessConfig, RedisConfig, ResourceKind, Volume,
+    Command, ContainerConfig, DockerfileConfig, Healthcheck, PortMapping, PortScheme, PortTarget,
+    PostgresConfig, ProcessConfig, ProcessPort, RedisConfig, ResourceKind, Volume,
 };
 
 use crate::error::{Result, SpecError};
@@ -268,13 +269,12 @@ pub enum ImageSource {
 /// ```rust
 /// use lightshuttle_spec::PortBinding;
 ///
-/// let binding = PortBinding {
-///     container_port: 80,
-///     host_address: Some("127.0.0.1".into()),
-///     host_port: 8080,
-/// };
+/// use lightshuttle_spec::PortScheme;
+///
+/// let binding = PortBinding::new(80, Some("127.0.0.1".into()), 8080, PortScheme::Http);
 /// assert_eq!(binding.host_port, 8080);
 /// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortBinding {
     /// Port exposed by the container.
@@ -285,6 +285,59 @@ pub struct PortBinding {
     /// Port published on the host. Mirrors `container_port` when the
     /// short integer form is used in the manifest.
     pub host_port: u16,
+    /// Scheme under which the published address is presented, already
+    /// resolved from the declaration and the container port.
+    pub scheme: PortScheme,
+}
+
+impl PortBinding {
+    /// Builds a [`PortBinding`] from its parts.
+    ///
+    /// Exists because the struct is `#[non_exhaustive]`: a consumer outside
+    /// this crate cannot write a struct literal.
+    #[must_use]
+    pub fn new(
+        container_port: u16,
+        host_address: Option<String>,
+        host_port: u16,
+        scheme: PortScheme,
+    ) -> Self {
+        Self {
+            container_port,
+            host_address,
+            host_port,
+            scheme,
+        }
+    }
+}
+
+/// Whether a resource kind may be presented as a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkPolicy {
+    /// `container`, `dockerfile` and `process`: the scheme is declared, or
+    /// derived from the container port.
+    Web,
+    /// `postgres` and `redis`: a database is never a link, whatever the port.
+    NeverLinked,
+}
+
+/// Resolves the scheme of a published port.
+///
+/// `postgres` and `redis` always resolve to [`PortScheme::Tcp`]. Otherwise
+/// the declared scheme wins, then `https` on 443 and 8443, then `http`.
+fn resolve_scheme(
+    declared: Option<PortScheme>,
+    container_port: u16,
+    policy: LinkPolicy,
+) -> PortScheme {
+    match policy {
+        LinkPolicy::NeverLinked => PortScheme::Tcp,
+        LinkPolicy::Web => declared.unwrap_or(if matches!(container_port, 443 | 8443) {
+            PortScheme::Https
+        } else {
+            PortScheme::Http
+        }),
+    }
 }
 
 /// Volume or bind-mount mapping resolved from the manifest.
@@ -515,10 +568,21 @@ fn spec_process(
         // this lot, and the sensitive-value classification of #295 applies to
         // it without a new field.
         secret_env_keys: BTreeSet::new(),
-        port: c.port,
+        port: c.port.as_ref().map(ProcessPort::number),
+        port_scheme: resolve_scheme(
+            c.port.as_ref().and_then(|port| match port {
+                ProcessPort::Detailed { scheme, .. } => Some(*scheme),
+                ProcessPort::Number(_) => None,
+            }),
+            c.port.as_ref().map_or(0, ProcessPort::number),
+            LinkPolicy::Web,
+        ),
     };
 
-    let outputs = crate::consumer::process_outputs(HOST_GATEWAY_NAME, c.port);
+    let outputs = crate::consumer::process_outputs(
+        HOST_GATEWAY_NAME,
+        c.port.as_ref().map(ProcessPort::number),
+    );
 
     ResolvedResource {
         spec: spec.into(),
@@ -596,6 +660,7 @@ fn spec_postgres(
         container_port: port,
         host_address: None,
         host_port: port,
+        scheme: resolve_scheme(None, port, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(c.volume.as_ref(), "/var/lib/postgresql/data");
@@ -694,6 +759,7 @@ fn spec_redis(
         container_port: port,
         host_address: None,
         host_port: port,
+        scheme: resolve_scheme(None, port, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(c.volume.as_ref(), "/data");
@@ -903,48 +969,84 @@ fn volume_to_binding(volume: Option<&Volume>, target: &str) -> Vec<VolumeBinding
 
 fn parse_port_mapping(mapping: &PortMapping) -> Result<PortBinding> {
     match mapping {
-        PortMapping::Container(port) => Ok(PortBinding {
-            container_port: *port,
-            host_address: None,
-            host_port: *port,
-        }),
-        PortMapping::Mapping(s) => parse_port_string(s),
+        PortMapping::Container(port) => Ok(container_binding(*port, None)),
+        PortMapping::Mapping(s) => parse_port_string(s, None),
+        PortMapping::Detailed(detailed) => match &detailed.mapping {
+            PortTarget::Container(port) => Ok(container_binding(*port, Some(detailed.scheme))),
+            PortTarget::Mapping(s) => parse_port_string(s, Some(detailed.scheme)),
+        },
+        _ => Err(SpecError::InvalidSpec(
+            "invalid port mapping: unsupported form".to_owned(),
+        )),
     }
 }
 
-fn parse_port_string(input: &str) -> Result<PortBinding> {
-    let parts: Vec<&str> = input.split(':').collect();
-    match parts.as_slice() {
-        [host_port, container_port] => {
-            let host_port: u16 = host_port
-                .parse()
-                .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
-            let container_port: u16 = container_port.parse().map_err(|_| {
-                SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
-            })?;
-            Ok(PortBinding {
-                container_port,
-                host_address: None,
-                host_port,
-            })
-        }
-        [host_address, host_port, container_port] => {
-            let host_port: u16 = host_port
-                .parse()
-                .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
-            let container_port: u16 = container_port.parse().map_err(|_| {
-                SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
-            })?;
-            Ok(PortBinding {
-                container_port,
-                host_address: Some((*host_address).to_owned()),
-                host_port,
-            })
-        }
-        _ => Err(SpecError::InvalidSpec(format!(
-            "invalid port mapping `{input}`"
-        ))),
+fn container_binding(port: u16, declared: Option<PortScheme>) -> PortBinding {
+    PortBinding {
+        container_port: port,
+        host_address: None,
+        host_port: port,
+        scheme: resolve_scheme(declared, port, LinkPolicy::Web),
     }
+}
+
+/// Splits `host_port:container_port` out of the text following a host address.
+fn parse_port_pair(host_port: &str, container_port: &str) -> Result<(u16, u16)> {
+    let host_port: u16 = host_port
+        .parse()
+        .map_err(|_| SpecError::InvalidSpec(format!("invalid host port `{host_port}`")))?;
+    let container_port: u16 = container_port.parse().map_err(|_| {
+        SpecError::InvalidSpec(format!("invalid container port `{container_port}`"))
+    })?;
+    Ok((host_port, container_port))
+}
+
+/// Validates the host interface of a port mapping.
+///
+/// The address ends up in a link, so it must be an IP address: the container
+/// daemon refuses anything else anyway, and refusing it here gives the
+/// diagnostic before a start rather than after.
+fn parse_host_address(input: &str) -> Result<String> {
+    input
+        .parse::<IpAddr>()
+        .map(|_| input.to_owned())
+        .map_err(|_| SpecError::InvalidSpec(format!("invalid host address `{input}`")))
+}
+
+fn parse_port_string(input: &str, declared: Option<PortScheme>) -> Result<PortBinding> {
+    let invalid = || SpecError::InvalidSpec(format!("invalid port mapping `{input}`"));
+
+    let (host_address, ports) = if let Some(rest) = input.strip_prefix('[') {
+        let (address, after) = rest.split_once(']').ok_or_else(invalid)?;
+        let ports = after.strip_prefix(':').ok_or_else(invalid)?;
+        let address = address
+            .parse::<Ipv6Addr>()
+            .map_err(|_| SpecError::InvalidSpec(format!("invalid host address `{address}`")))?;
+        (Some(address.to_string()), ports)
+    } else {
+        let segments: Vec<&str> = input.split(':').collect();
+        match segments.as_slice() {
+            [_, _] => (None, input),
+            [address, _, _] => {
+                let address = parse_host_address(address)?;
+                let ports = input
+                    .split_once(':')
+                    .map(|(_, ports)| ports)
+                    .ok_or_else(invalid)?;
+                (Some(address), ports)
+            }
+            _ => return Err(invalid()),
+        }
+    };
+
+    let (host_port, container_port) = ports.split_once(':').ok_or_else(invalid)?;
+    let (host_port, container_port) = parse_port_pair(host_port, container_port)?;
+    Ok(PortBinding {
+        container_port,
+        host_address,
+        host_port,
+        scheme: resolve_scheme(declared, container_port, LinkPolicy::Web),
+    })
 }
 
 fn parse_volume_string(input: &str) -> Result<VolumeBinding> {
@@ -1027,7 +1129,7 @@ mod tests {
 
     #[test]
     fn parse_port_string_two_part() {
-        let b = parse_port_string("8080:80").unwrap();
+        let b = parse_port_string("8080:80", None).unwrap();
         assert_eq!(b.host_port, 8080);
         assert_eq!(b.container_port, 80);
         assert_eq!(b.host_address, None);
@@ -1035,7 +1137,7 @@ mod tests {
 
     #[test]
     fn parse_port_string_three_part() {
-        let b = parse_port_string("127.0.0.1:8080:80").unwrap();
+        let b = parse_port_string("127.0.0.1:8080:80", None).unwrap();
         assert_eq!(b.host_port, 8080);
         assert_eq!(b.container_port, 80);
         assert_eq!(b.host_address.as_deref(), Some("127.0.0.1"));
@@ -1043,12 +1145,12 @@ mod tests {
 
     #[test]
     fn parse_port_string_single_part_is_error() {
-        assert!(parse_port_string("80").is_err());
+        assert!(parse_port_string("80", None).is_err());
     }
 
     #[test]
     fn parse_port_string_non_numeric_is_error() {
-        assert!(parse_port_string("abc:80").is_err());
+        assert!(parse_port_string("abc:80", None).is_err());
     }
 
     #[test]

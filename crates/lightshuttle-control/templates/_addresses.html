@@ -1,0 +1,7 @@
+{% if !resource.addresses.is_empty() %}
+<ul class="addresses">
+  {% for address in resource.addresses %}
+  <li>{% if let Some(url) = address.url.as_ref() %}<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ address.label }}</a>{% else %}<code class="address">{{ address.label }}</code>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}

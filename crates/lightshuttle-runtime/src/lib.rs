@@ -103,8 +103,9 @@ pub use crate::runtime::{
 };
 pub use lightshuttle_spec::{
     Argument, ConsumerKind, ContainerSpec, HOST_GATEWAY_NAME, HealthcheckSpec, ImageSource,
-    LOOPBACK_ADDRESS, PortBinding, ProcessSpec, ResolvedResource, ResourceOutputs, ResourceSpec,
-    SpecError, VolumeBinding, VolumeSource, from_resource, outputs_for_consumer,
+    LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec, PublishedAddress, ResolvedResource,
+    ResourceOutputs, ResourceSpec, SpecError, VolumeBinding, VolumeSource, from_resource,
+    outputs_for_consumer,
 };
 
 mod docker;

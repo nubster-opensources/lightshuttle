@@ -1018,11 +1018,7 @@ mod tests {
 
     #[test]
     fn unspecified_address_binds_to_loopback() {
-        let ports = vec![PortBinding {
-            container_port: 5432,
-            host_address: None,
-            host_port: 5432,
-        }];
+        let ports = vec![PortBinding::new(5432, None, 5432, crate::PortScheme::Http)];
         assert_eq!(
             host_ip_for(&ports, "5432/tcp").as_deref(),
             Some("127.0.0.1")
@@ -1031,11 +1027,12 @@ mod tests {
 
     #[test]
     fn explicit_address_is_preserved() {
-        let ports = vec![PortBinding {
-            container_port: 80,
-            host_address: Some("0.0.0.0".to_owned()),
-            host_port: 8080,
-        }];
+        let ports = vec![PortBinding::new(
+            80,
+            Some("0.0.0.0".to_owned()),
+            8080,
+            crate::PortScheme::Http,
+        )];
         assert_eq!(host_ip_for(&ports, "80/tcp").as_deref(), Some("0.0.0.0"));
     }
 
@@ -1050,11 +1047,7 @@ mod tests {
     /// the whole of the guarantee, provable without a daemon.
     #[test]
     fn a_container_host_config_carries_the_host_gateway_alias() {
-        let ports = vec![PortBinding {
-            container_port: 5432,
-            host_address: None,
-            host_port: 5432,
-        }];
+        let ports = vec![PortBinding::new(5432, None, 5432, crate::PortScheme::Http)];
         let config = build_host_config(&ports, &[]);
         assert_eq!(
             config.extra_hosts.as_deref(),
