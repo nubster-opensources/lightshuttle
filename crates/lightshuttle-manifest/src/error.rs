@@ -42,7 +42,7 @@ pub enum ManifestError {
     /// A resource that starts automatically depends on one that starts
     /// manually, so `up` could never bring it up.
     #[error(
-        "resource `{resource}` starts automatically but depends on `{dependency}`,          which starts manually; mark `{resource}` with `start: manual`"
+        "resource `{resource}` starts automatically but depends on `{dependency}`, which starts manually; mark `{resource}` with `start: manual`"
     )]
     AutomaticDependsOnManual {
         /// The automatic resource holding the dependency.
