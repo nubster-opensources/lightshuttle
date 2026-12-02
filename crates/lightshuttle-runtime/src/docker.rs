@@ -635,8 +635,33 @@ impl ResourceRuntime for DockerRuntime {
         }
     }
 
-    async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
-        unimplemented!("on-demand-resources")
+    /// Waits for the daemon to report the container as no longer running.
+    ///
+    /// The exit code is always `Some`: the daemon folds a death by signal into
+    /// a status of `128 + n`, which cannot be told apart from a program that
+    /// returned that number itself, so the code is reported as the daemon
+    /// gives it rather than guessed at.
+    async fn wait_exit(&self, id: &ResourceId) -> Result<Option<i32>> {
+        let mut responses = Box::pin(self.client.wait_container(id.as_str(), None));
+        let code = match responses.next().await {
+            Some(Ok(response)) => response.status_code,
+            // The wait stream reports a non-zero status as an error carrying
+            // the code, which is an outcome here and not a failure to wait.
+            Some(Err(bollard::errors::Error::DockerContainerWaitError { code, .. })) => code,
+            Some(Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404,
+                ..
+            }))
+            | None => return Err(RuntimeError::NotFound(id.to_string())),
+            Some(Err(source)) => {
+                return Err(RuntimeError::Inspect {
+                    id: id.to_string(),
+                    source,
+                });
+            }
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(Some(code as i32))
     }
 
     async fn logs(&self, id: &ResourceId, follow: bool) -> Result<LogChunkStream> {
