@@ -358,7 +358,7 @@ async fn stop_clears_outputs_and_restarted_dependent_reads_new_ones() {
     );
     assert_ne!(
         urls[0], urls[1],
-        "the url embeds a password drawn at each resolution: a restarted dependent          that read the same value would be reading the outputs of the old run"
+        "the url embeds a password drawn at each resolution, so an equal value is a stale read"
     );
     assert_eq!(fixture.status("api").await, ResourceStatus::Running);
 }
