@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::testkit::MockRuntime;
 use lightshuttle_runtime::{
-    LifecycleHandle, LifecycleHandleError, LifecycleManager, LifecyclePlan, ManagerHandle,
-    ResourceStatus,
+    LifecycleEvent, LifecycleHandle, LifecycleHandleError, LifecycleManager, LifecyclePlan,
+    LogChunkStream, ManagerHandle, Operation, OperationPermit, ResourceStatus, ResourceView,
+    StartScope,
 };
 
 fn build_plan(yaml: &str) -> LifecyclePlan {
@@ -117,4 +119,155 @@ async fn logs_rejects_unknown_resource() {
         .map(|_| ())
         .expect_err("unknown rejected");
     assert!(matches!(err, LifecycleHandleError::UnknownResource(name) if name == "nope"));
+}
+
+const ON_DEMAND_STACK: &str = r"
+project:
+  name: app
+resources:
+  postgres:
+    postgres:
+      version: '16'
+  api:
+    container:
+      image: alpine
+      depends_on: [postgres]
+  job:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [postgres]
+";
+
+async fn on_demand_handle() -> (ManagerHandle<MockRuntime>, MockRuntime) {
+    let plan = build_plan(ON_DEMAND_STACK);
+    let runtime = MockRuntime::new();
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(plan, runtime);
+    manager.start_all().await.expect("start_all succeeds");
+    (ManagerHandle::new(Arc::new(manager)), observer)
+}
+
+#[tokio::test]
+async fn view_carries_start_mode_and_exit_code() {
+    let (handle, runtime) = on_demand_handle().await;
+
+    assert_eq!(
+        handle.get("postgres").await.expect("get").start,
+        StartMode::Automatic
+    );
+    let job = handle.get("job").await.expect("get");
+    assert_eq!(job.start, StartMode::Manual);
+    assert_eq!(job.exit_code, None);
+
+    let permit = handle
+        .try_admit("job", Operation::Start(StartScope::ResourceOnly))
+        .expect("the job is admitted");
+    handle
+        .run_with_permit(permit)
+        .await
+        .expect("the job starts");
+    runtime.exit_with("app_job", Some(0));
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            let view = handle.get("job").await.expect("get");
+            if view.status == ResourceStatus::Stopped {
+                return view;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the job is seen finished");
+    assert_eq!(ended.exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn handle_maps_operation_in_progress() {
+    let (handle, _runtime) = on_demand_handle().await;
+
+    let _held = handle
+        .try_admit("job", Operation::Start(StartScope::ResourceOnly))
+        .expect("first admission");
+    let err = handle
+        .try_admit("job", Operation::Start(StartScope::ResourceOnly))
+        .expect_err("second admission is refused");
+
+    assert!(
+        matches!(err, LifecycleHandleError::OperationInProgress(_)),
+        "got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn handle_maps_invalid_transition() {
+    let (handle, _runtime) = on_demand_handle().await;
+
+    let err = handle
+        .try_admit("api", Operation::Start(StartScope::WithDependents))
+        .expect_err("a running resource cannot be started");
+
+    assert!(
+        matches!(
+            &err,
+            LifecycleHandleError::InvalidTransition { resource, status }
+                if resource == "api" && status == "running"
+        ),
+        "got: {err:?}"
+    );
+}
+
+/// A handle that implements only the required methods, so the defaults of
+/// `try_admit` and `run_with_permit` are the code under test.
+struct MinimalHandle;
+
+impl LifecycleHandle for MinimalHandle {
+    async fn list(&self) -> Result<Vec<ResourceView>, LifecycleHandleError> {
+        Ok(Vec::new())
+    }
+
+    async fn get(&self, name: &str) -> Result<ResourceView, LifecycleHandleError> {
+        Err(LifecycleHandleError::UnknownResource(name.to_owned()))
+    }
+
+    async fn restart(&self, _name: &str) -> Result<(), LifecycleHandleError> {
+        Ok(())
+    }
+
+    async fn logs(
+        &self,
+        name: &str,
+        _follow: bool,
+    ) -> Result<LogChunkStream, LifecycleHandleError> {
+        Err(LifecycleHandleError::UnknownResource(name.to_owned()))
+    }
+
+    fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<LifecycleEvent> {
+        tokio::sync::broadcast::channel(1).1
+    }
+}
+
+#[tokio::test]
+async fn default_handle_refuses_start_and_stop() {
+    let handle = MinimalHandle;
+
+    for (operation, label) in [
+        (Operation::Start(StartScope::WithDependents), "start"),
+        (Operation::Stop, "stop"),
+    ] {
+        let permit = OperationPermit::unguarded("job", operation);
+        let err = handle
+            .run_with_permit(permit)
+            .await
+            .expect_err("the default handle only restarts");
+        assert!(
+            matches!(err, LifecycleHandleError::NotSupported(name) if name == label),
+            "{label}: got {err:?}"
+        );
+    }
+    let restart = OperationPermit::unguarded("job", Operation::Restart);
+    handle
+        .run_with_permit(restart)
+        .await
+        .expect("a restart is delegated");
 }
