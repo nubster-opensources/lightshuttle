@@ -451,3 +451,39 @@ async fn restart_with_stopped_dependency_fails_fast() {
         "a refused restart leaves the running resource untouched"
     );
 }
+
+#[tokio::test]
+async fn permit_runs_only_the_work_admitted_when_a_dependency_ends_before_it_runs() {
+    let fixture = fixture(PARENT_AND_CHILDREN);
+    fixture
+        .run("parent", RESOURCE_ONLY)
+        .await
+        .expect("the parent starts");
+    let permit = fixture
+        .manager
+        .try_begin("child_one", RESOURCE_ONLY)
+        .expect("admitted while the parent is running");
+    fixture.runtime.exit_with("app_parent", Some(0));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while fixture.status("parent").await != ResourceStatus::Stopped {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the parent is seen finished");
+
+    let _ = tokio::time::timeout(Duration::from_secs(1), fixture.manager.run_locked(&permit)).await;
+    drop(permit);
+
+    let parent_starts = fixture
+        .started()
+        .iter()
+        .filter(|name| name.as_str() == "parent")
+        .count();
+    assert_eq!(
+        parent_starts,
+        1,
+        "the parent was not part of the admitted work and must not be started again: {:?}",
+        fixture.started()
+    );
+}
