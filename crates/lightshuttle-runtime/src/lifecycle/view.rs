@@ -44,6 +44,12 @@ pub struct ResourceView {
     /// Exit code of the last run that ended on its own. `None` while the
     /// resource has not ended, or when it ended by a signal.
     pub exit_code: Option<i32>,
+    /// Whether a start of this resource would also start at least one of its
+    /// stopped dependents. Computed by [`crate::ManagerHandle`] from the plan
+    /// and the start modes; the dashboard shows "Start only this" when it is
+    /// `true`. Not part of the REST representation.
+    #[serde(skip)]
+    pub has_startable_dependents: bool,
 }
 
 impl ResourceView {
@@ -66,6 +72,7 @@ impl ResourceView {
             addresses: Vec::new(),
             start: StartMode::Automatic,
             exit_code: None,
+            has_startable_dependents: false,
         }
     }
 }

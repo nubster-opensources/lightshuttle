@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use lightshuttle_control::{ControlServer, ControlState};
+use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, PublishedAddress,
     ResourceStatus, ResourceView,
@@ -381,5 +382,130 @@ async fn an_address_text_is_escaped() {
             body.contains("&lt;script&gt;") || body.contains("&#60;script&#62;"),
             "{path}: host not shown escaped"
         );
+    }
+}
+
+/// A single `job` resource, so every assertion below concerns that row and
+/// that page only.
+fn job_app(status: ResourceStatus, start: StartMode, startable_dependents: bool) -> axum::Router {
+    let mut view = sample("job", "container", status, false);
+    view.start = start;
+    view.has_startable_dependents = startable_dependents;
+    build_app(vec![view])
+}
+
+/// The two places the buttons live: the table of the index and the detail
+/// page.
+const PAGES: [&str; 2] = ["/_partials/resources", "/resources/job"];
+
+const START: &str = "hx-post=\"/api/resources/job/start\"";
+const START_ONLY_THIS: &str = "hx-post=\"/api/resources/job/start?cascade=false\"";
+const STOP: &str = "hx-post=\"/api/resources/job/stop\"";
+const RESTART: &str = "hx-post=\"/api/resources/job/restart\"";
+
+#[tokio::test]
+async fn stopped_resource_shows_start() {
+    for page in PAGES {
+        let app = job_app(ResourceStatus::Stopped, StartMode::Manual, false);
+
+        let body = get_body(app, page).await;
+
+        assert!(body.contains(START), "{page}: no Start button in\n{body}");
+        assert!(
+            !body.contains(STOP),
+            "{page}: a stopped resource has nothing to stop"
+        );
+        assert!(
+            !body.contains(RESTART),
+            "{page}: a stopped resource is not restarted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stopped_parent_with_dependents_shows_start_only_this() {
+    for page in PAGES {
+        let app = job_app(ResourceStatus::Stopped, StartMode::Manual, true);
+
+        let body = get_body(app, page).await;
+
+        assert!(body.contains(START), "{page}");
+        assert!(body.contains(START_ONLY_THIS), "{page}: no Start only this");
+    }
+}
+
+#[tokio::test]
+async fn stopped_leaf_hides_start_only_this() {
+    for page in PAGES {
+        let app = job_app(ResourceStatus::Stopped, StartMode::Manual, false);
+
+        let body = get_body(app, page).await;
+
+        assert!(!body.contains(START_ONLY_THIS), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn running_resource_shows_stop_and_restart() {
+    for page in PAGES {
+        let app = job_app(ResourceStatus::Running, StartMode::Automatic, true);
+
+        let body = get_body(app, page).await;
+
+        assert!(body.contains(STOP), "{page}: no Stop button");
+        assert!(body.contains(RESTART), "{page}: no Restart button");
+        assert!(
+            !body.contains(START),
+            "{page}: a running resource is not started"
+        );
+        assert!(!body.contains(START_ONLY_THIS), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn failed_resource_shows_start_and_stop() {
+    for page in PAGES {
+        let app = job_app(ResourceStatus::Failed, StartMode::Manual, false);
+
+        let body = get_body(app, page).await;
+
+        assert!(body.contains(START), "{page}: no Start button");
+        assert!(body.contains(STOP), "{page}: no Stop button to clean up");
+        assert!(!body.contains(RESTART), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn starting_resource_shows_no_operation() {
+    for status in [ResourceStatus::Starting, ResourceStatus::Pending] {
+        for page in PAGES {
+            let app = job_app(status, StartMode::Manual, true);
+
+            let body = get_body(app, page).await;
+
+            for button in [START, START_ONLY_THIS, STOP, RESTART] {
+                assert!(
+                    !body.contains(button),
+                    "{page} while {status:?}: unexpected {button}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn manual_badge_is_rendered() {
+    for page in PAGES {
+        let manual = job_app(ResourceStatus::Stopped, StartMode::Manual, false);
+        let automatic = job_app(ResourceStatus::Running, StartMode::Automatic, false);
+
+        let with_badge = get_body(manual, page).await;
+        let without_badge = get_body(automatic, page).await;
+
+        assert!(
+            with_badge.contains("badge-manual"),
+            "{page}: no manual badge in\n{with_badge}"
+        );
+        assert!(!without_badge.contains("badge-manual"), "{page}");
     }
 }

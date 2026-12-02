@@ -3,6 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use futures::stream::{self, Stream, StreamExt};
@@ -155,6 +156,110 @@ async fn unknown_resource_closes_with_code_1003() {
         reason.contains("nope"),
         "reason should mention resource name, got: {reason}"
     );
+
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+}
+
+/// Handle of a resource that is stopped at first and started later, the way
+/// an on-demand resource is: its logs exist only once it has started, and
+/// then replay from its first line.
+#[derive(Clone, Default)]
+struct LateStartHandle {
+    started: Arc<AtomicBool>,
+}
+
+impl LifecycleHandle for LateStartHandle {
+    async fn list(&self) -> Result<Vec<ResourceView>, LifecycleHandleError> {
+        Ok(Vec::new())
+    }
+
+    async fn get(&self, name: &str) -> Result<ResourceView, LifecycleHandleError> {
+        Err(LifecycleHandleError::UnknownResource(name.to_owned()))
+    }
+
+    async fn restart(&self, _name: &str) -> Result<(), LifecycleHandleError> {
+        Err(LifecycleHandleError::NotSupported("restart"))
+    }
+
+    async fn logs(
+        &self,
+        name: &str,
+        _follow: bool,
+    ) -> Result<LogChunkStream, LifecycleHandleError> {
+        if name != "job" {
+            return Err(LifecycleHandleError::UnknownResource(name.to_owned()));
+        }
+        if !self.started.load(Ordering::SeqCst) {
+            return Err(LifecycleHandleError::Runtime(RuntimeError::InvalidSpec(
+                "resource `job` is not running".to_owned(),
+            )));
+        }
+        let chunks = vec![
+            make_chunk(LogStream::Stdout, b"first line\n"),
+            make_chunk(LogStream::Stdout, b"second line\n"),
+        ];
+        let stream: Pin<Box<dyn Stream<Item = Result<LogChunk, RuntimeError>> + Send>> =
+            Box::pin(stream::iter(chunks).map(Ok));
+        Ok(stream)
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<LifecycleEvent> {
+        let (_tx, rx) = broadcast::channel(1);
+        rx
+    }
+}
+
+#[tokio::test]
+async fn ws_logs_of_on_demand_resource_shows_first_line() {
+    let handle = LateStartHandle::default();
+    let listener = bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let server = ControlServer::new(ControlState::new("demo", handle.clone()));
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _ = server
+            .serve(listener, async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+    let url = format!("ws://{addr}/ws/logs/job");
+
+    // While the resource is stopped the stream has nothing to show.
+    let (mut early, _resp) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect while stopped");
+    let mut early_texts = 0;
+    while let Some(msg) = early.next().await {
+        match msg.expect("recv") {
+            Message::Text(_) => early_texts += 1,
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(early_texts, 0, "a stopped resource has no logs");
+
+    // Started after the server booted: the stream replays from line one.
+    handle.started.store(true, Ordering::SeqCst);
+    let (mut socket, _resp) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(&url),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("connect");
+    let first = loop {
+        match socket.next().await.expect("a frame arrives").expect("recv") {
+            Message::Text(text) => break text.to_string(),
+            Message::Close(_) => panic!("closed before the first line"),
+            _ => {}
+        }
+    };
+    let frame: serde_json::Value = serde_json::from_str(&first).expect("frame is valid JSON");
+    assert_eq!(frame["data"], "first line\n");
 
     let _ = shutdown_tx.send(());
     let _ = task.await;
