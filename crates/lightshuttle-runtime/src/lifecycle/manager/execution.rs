@@ -113,6 +113,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             dep_outputs_rxs,
             self.event_tx.clone(),
             Arc::clone(&self.extra_env),
+            node.start_mode,
         )
         .await
     }

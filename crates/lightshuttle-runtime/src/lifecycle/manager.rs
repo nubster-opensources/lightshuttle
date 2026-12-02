@@ -41,13 +41,14 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 mod admission;
 mod execution;
+mod exit_watch;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
 use crate::lifecycle::operation::Operation;
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
-use crate::runtime::{ResourceId, ResourceRuntime};
+use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
     outputs_for_consumer, published_addresses,
@@ -112,6 +113,15 @@ impl NodeHandle {
         if let Some(watcher) = watcher {
             watcher.abort();
         }
+    }
+
+    /// Whether the node still holds the run behind `id`.
+    fn holds_run(&self, id: &ResourceId) -> bool {
+        self.container_id
+            .lock()
+            .expect("container_id mutex poisoned")
+            .as_ref()
+            == Some(id)
     }
 
     /// Forget everything the current run published: its container, start
@@ -344,6 +354,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             let resource = node.resource.clone();
             let project = node.project.clone();
             let name = node.name.clone();
+            let start_mode = node.start_mode;
             let runtime = Arc::clone(&self.runtime);
             let event_tx = self.event_tx.clone();
             let extra_env = Arc::clone(&self.extra_env);
@@ -359,6 +370,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     dep_outputs_rxs,
                     event_tx,
                     extra_env,
+                    start_mode,
                 )
                 .await
             });
@@ -623,6 +635,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     mut dep_outputs_rxs: HashMap<String, watch::Receiver<Option<ResolvedDependency>>>,
     event_tx: broadcast::Sender<LifecycleEvent>,
     extra_env: Arc<HashMap<String, String>>,
+    start_mode: StartMode,
 ) -> Result<(), LifecycleError> {
     // 1. Wait for every dependency to become ready.
     for (dep_name, mut rx) in dep_status_rxs {
@@ -807,6 +820,14 @@ async fn start_one<R: ResourceRuntime + 'static>(
             }));
             let _ = handle.status_tx.send(NodeStatus::Healthy);
             let _ = event_tx.send(LifecycleEvent::ResourceHealthy { name: name.clone() });
+            exit_watch::watch_exit(
+                Arc::clone(&runtime),
+                &handle,
+                event_tx.clone(),
+                name,
+                start_mode,
+                id,
+            );
             Ok(())
         }
         Err(RuntimeError::Timeout { .. }) => {
@@ -824,6 +845,15 @@ async fn start_one<R: ResourceRuntime + 'static>(
             })
         }
         Err(source) => {
+            // A resource that ended while its health was awaited: a manual
+            // one that returned status zero is finished, not broken.
+            if let Ok(ContainerStatus::Stopped { exit_code }) = runtime.inspect(&id).await {
+                if start_mode == StartMode::Manual && exit_code == Some(0) {
+                    exit_watch::settle_after_exit(&handle, &event_tx, &name, start_mode, exit_code);
+                    return Ok(());
+                }
+                *handle.exit_code.lock().expect("exit_code mutex poisoned") = exit_code;
+            }
             let _ = handle.status_tx.send(NodeStatus::Failed {
                 reason: source.to_string(),
             });
