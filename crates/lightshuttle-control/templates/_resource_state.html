@@ -1,0 +1,18 @@
+<div class="resource-state" data-status="{{ resource.status }}">
+  <dl class="metadata">
+    <dt>Kind</dt><dd>{{ resource.kind }}</dd>
+    <dt>Status</dt>
+    <dd>
+      <span class="status status-{{ resource.status_class }}">{{ resource.status }}</span>
+    </dd>
+    <dt>Healthy</dt><dd>{% if resource.healthy %}yes{% else %}no{% endif %}</dd>
+    <dt>Image</dt><dd class="image">{{ resource.image }}</dd>
+    {% if !resource.addresses.is_empty() %}
+    <dt>Addresses</dt><dd>{% include "_addresses.html" %}</dd>
+    {% endif %}
+    {% if let Some(error) = resource.last_error.as_ref() %}
+    <dt>Last error</dt><dd class="error">{{ error }}</dd>
+    {% endif %}
+  </dl>
+  <div class="actions">{% include "_actions.html" %}</div>
+</div>

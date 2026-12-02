@@ -69,7 +69,12 @@ where
         .route("/style.css", axum::routing::get(assets::style_css))
         .route("/htmx.min.js", axum::routing::get(assets::htmx_js));
 
-    let partials = Router::new().route("/resources", axum::routing::get(dashboard::status_table));
+    let partials = Router::new()
+        .route("/resources", axum::routing::get(dashboard::status_table))
+        .route(
+            "/resources/{name}",
+            axum::routing::get(dashboard::resource_state),
+        );
 
     Router::new()
         .route("/", axum::routing::get(dashboard::index))

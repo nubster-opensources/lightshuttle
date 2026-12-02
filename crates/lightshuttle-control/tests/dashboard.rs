@@ -509,3 +509,66 @@ async fn manual_badge_is_rendered() {
         assert!(!without_badge.contains("badge-manual"), "{page}");
     }
 }
+
+#[tokio::test]
+async fn resource_state_partial_serves_status_and_buttons_without_layout() {
+    let app = job_app(ResourceStatus::Stopped, StartMode::Manual, false);
+
+    let body = get_body(app, "/_partials/resources/job").await;
+
+    assert!(!body.contains("<html"), "{body}");
+    assert!(!body.contains("log-pane"), "{body}");
+    assert!(body.contains("data-status=\"stopped\""), "{body}");
+    assert!(body.contains("status-stopped"), "{body}");
+    assert!(body.contains(START), "{body}");
+    assert!(!body.contains(RESTART), "{body}");
+}
+
+#[tokio::test]
+async fn resource_state_partial_follows_the_status() {
+    let app = job_app(ResourceStatus::Running, StartMode::Manual, false);
+
+    let body = get_body(app, "/_partials/resources/job").await;
+
+    assert!(body.contains("data-status=\"running\""), "{body}");
+    assert!(body.contains(STOP), "{body}");
+    assert!(body.contains(RESTART), "{body}");
+    assert!(!body.contains(START), "{body}");
+}
+
+#[tokio::test]
+async fn resource_state_partial_returns_404_for_unknown() {
+    let app = job_app(ResourceStatus::Stopped, StartMode::Manual, false);
+
+    let response = app
+        .oneshot(
+            Request::get("/_partials/resources/nope")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn detail_page_swaps_the_state_instead_of_reloading() {
+    let app = job_app(ResourceStatus::Running, StartMode::Manual, false);
+
+    let body = get_body(app, "/resources/job").await;
+
+    assert!(
+        body.contains("hx-get=\"/_partials/resources/job\""),
+        "{body}"
+    );
+    assert!(body.contains("hx-trigger=\"every 2s\""), "{body}");
+    assert!(body.contains("htmx:afterSwap"), "{body}");
+    assert!(!body.contains("location.reload"), "{body}");
+    assert!(!body.contains("reload()"), "{body}");
+    assert!(
+        !body.contains("(\"
+"),
+        "a string literal of the script must not break across lines: {body}"
+    );
+}

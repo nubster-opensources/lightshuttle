@@ -6,22 +6,12 @@
 <section class="resource-detail">
   <p><a class="back" href="/">← back to resources</a></p>
   <h1>{{ resource.name }}{% if resource.is_manual %} <span class="badge-manual">manual</span>{% endif %}</h1>
-  <dl class="metadata">
-    <dt>Kind</dt><dd>{{ resource.kind }}</dd>
-    <dt>Status</dt>
-    <dd>
-      <span class="status status-{{ resource.status_class }}">{{ resource.status }}</span>
-    </dd>
-    <dt>Healthy</dt><dd>{% if resource.healthy %}yes{% else %}no{% endif %}</dd>
-    <dt>Image</dt><dd class="image">{{ resource.image }}</dd>
-    {% if !resource.addresses.is_empty() %}
-    <dt>Addresses</dt><dd>{% include "_addresses.html" %}</dd>
-    {% endif %}
-    {% if let Some(error) = resource.last_error.as_ref() %}
-    <dt>Last error</dt><dd class="error">{{ error }}</dd>
-    {% endif %}
-  </dl>
-  <div class="actions">{% include "_actions.html" %}</div>
+  <div
+    id="resource-state"
+    hx-get="/_partials/resources/{{ resource.name }}"
+    hx-trigger="every 2s"
+    hx-swap="innerHTML"
+  >{% include "_resource_state.html" %}</div>
 
   <h2>Logs</h2>
   <pre id="log-pane" class="log-pane" data-resource="{{ resource.name }}">Connecting to log stream…</pre>
@@ -31,7 +21,7 @@
       var name = pane.dataset.resource;
       var protocol = location.protocol === "https:" ? "wss:" : "ws:";
       var socket = null;
-      var lastStatus = null;
+      var lineBreak = String.fromCharCode(10);
       function note(text) {
         pane.appendChild(document.createTextNode(text));
       }
@@ -51,39 +41,32 @@
           pane.scrollTop = pane.scrollHeight;
         };
         socket.onerror = function () {
-          note("
-[log stream error]
-");
+          note(lineBreak + "[log stream error]" + lineBreak);
         };
         socket.onclose = function () {
-          note("
-[log stream closed]
-");
+          note(lineBreak + "[log stream closed]" + lineBreak);
         };
       }
       pane.textContent = "";
       open();
       // A resource started on demand has no log stream until it runs, and a
-      // restart ends the old one: follow the status, reopen the stream when
-      // the resource comes up, and reload so the buttons match the status.
-      function follow() {
-        fetch("/api/resources/" + encodeURIComponent(name))
-          .then(function (response) { return response.json(); })
-          .then(function (view) {
-            if (lastStatus !== null && view.status !== lastStatus) {
-              if (view.status === "running") {
-                pane.textContent = "";
-                open();
-              }
-              location.reload();
-              return;
-            }
-            lastStatus = view.status;
-          })
-          .catch(function () {});
+      // restart ends the old one: the state block above is swapped by HTMX
+      // every two seconds, and the log stream is reopened when the status
+      // turns to running, without reloading the page.
+      var state = document.getElementById("resource-state");
+      function currentStatus() {
+        var body = state.querySelector("[data-status]");
+        return body ? body.dataset.status : null;
       }
-      setInterval(follow, 2000);
-      follow();
+      var lastStatus = currentStatus();
+      state.addEventListener("htmx:afterSwap", function () {
+        var status = currentStatus();
+        if (status !== null && status !== lastStatus && status === "running") {
+          pane.textContent = "";
+          open();
+        }
+        lastStatus = status;
+      });
     })();
   </script>
 </section>

@@ -103,6 +103,12 @@ struct StatusTableTemplate<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "_resource_state.html")]
+struct ResourceStateTemplate<'a> {
+    resource: &'a ResourceCard,
+}
+
+#[derive(Template)]
 #[template(path = "resource.html")]
 struct ResourceTemplate<'a> {
     project: &'a str,
@@ -130,6 +136,29 @@ where
     let cards = collect_cards(&state).await;
     let template = StatusTableTemplate { resources: &cards };
     render(&template)
+}
+
+/// `GET /_partials/resources/{name}`: HTMX partial holding the status, the
+/// metadata and the buttons of one resource, swapped by polling on the detail
+/// page.
+pub(crate) async fn resource_state<H>(
+    State(state): State<ControlState<H>>,
+    Path(name): Path<String>,
+) -> Response
+where
+    H: LifecycleHandle + Clone + Send + Sync + 'static,
+{
+    match state.handle.get(&name).await {
+        Ok(view) => {
+            let card = ResourceCard::from(view);
+            render(&ResourceStateTemplate { resource: &card })
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            format!("resource `{name}` not found"),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /resources/{name}`: detail page for a single resource.
