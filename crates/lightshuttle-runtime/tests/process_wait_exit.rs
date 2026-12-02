@@ -115,8 +115,11 @@ resources:
       start: manual
 ";
 
+/// The process may end inside the health wait (straight to `Stopped`) or just
+/// after it (`Running`, then `Stopped` by the exit watcher), depending on the
+/// speed of the machine: the test waits for the settled status either way.
 #[tokio::test]
-async fn manual_process_exiting_zero_during_health_wait_is_finished() {
+async fn manual_process_exiting_zero_ends_stopped_not_failed() {
     let manifest = Manifest::parse(MANUAL_PROCESS).expect("manifest parses");
     let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
     let root = tempfile::tempdir().expect("temp state root is created");
@@ -134,7 +137,10 @@ async fn manual_process_exiting_zero_during_health_wait_is_finished() {
     let view = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let view = handle.get("job").await.expect("the job exists");
-            if view.status != ResourceStatus::Starting {
+            if matches!(
+                view.status,
+                ResourceStatus::Stopped | ResourceStatus::Failed
+            ) {
                 return view;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -119,7 +119,7 @@ impl ApiError {
     /// the resource is stopped or failed.
     ///
     /// The serialised body is
-    /// `{"error":"dependency `<dependency>` is not running","resource":"<name>"}`.
+    /// ``{"error":"dependency `<dependency>` is not running","resource":"<name>"}``.
     #[must_use]
     pub fn dependency_not_ready(name: impl Into<String>, dependency: &str) -> Self {
         Self {
