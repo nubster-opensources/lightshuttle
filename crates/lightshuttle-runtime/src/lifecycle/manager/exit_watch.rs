@@ -127,3 +127,59 @@ pub(super) fn settle_after_exit(
         error: reason,
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use lightshuttle_manifest::Manifest;
+
+    use crate::lifecycle::manager::LifecycleManager;
+    use crate::lifecycle::operation::{Operation, StartScope};
+    use crate::lifecycle::plan::LifecyclePlan;
+    use crate::lifecycle::status::NodeStatus;
+    use crate::runtime::ResourceId;
+    use crate::testkit::MockRuntime;
+
+    const SINGLE_MANUAL_RESOURCE: &str = r"
+project:
+  name: app
+resources:
+  job:
+    container:
+      image: alpine
+      start: manual
+";
+
+    #[tokio::test]
+    async fn end_of_an_earlier_run_does_not_settle_a_node_holding_a_newer_run() {
+        let manifest = Manifest::parse(SINGLE_MANUAL_RESOURCE).expect("manifest parses");
+        let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+        let runtime = MockRuntime::new();
+        let observer = runtime.clone();
+        let (manager, _events) = LifecycleManager::new(plan, runtime);
+        let permit = manager
+            .try_begin("job", Operation::Start(StartScope::ResourceOnly))
+            .expect("the start is admitted");
+        manager.run_locked(&permit).await.expect("the job starts");
+        drop(permit);
+        let handle = manager.nodes.get("job").expect("node exists").clone();
+        assert_eq!(handle.status_rx.borrow().clone(), NodeStatus::Healthy);
+
+        // The node now holds a newer run, while the watcher started for the
+        // earlier one is still waiting on it.
+        *handle
+            .container_id
+            .lock()
+            .expect("container_id mutex poisoned") = Some(ResourceId::new("newer-run"));
+
+        observer.exit_with("app_job", Some(0));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert_eq!(
+            handle.status_rx.borrow().clone(),
+            NodeStatus::Healthy,
+            "the end of an earlier run must leave the newer run alone"
+        );
+    }
+}
