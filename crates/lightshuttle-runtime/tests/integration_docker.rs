@@ -210,3 +210,25 @@ async fn builds_a_dockerfile_that_copies_symlinks() {
         .await
         .expect("container stops cleanly");
 }
+
+#[tokio::test]
+#[ignore = "requires a running Docker daemon"]
+async fn docker_wait_exit_reports_code() {
+    let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
+    let mut container = small_image_spec("lightshuttle_it_wait_exit");
+    container.command = Some(vec![
+        Argument::literal("sh"),
+        Argument::literal("-c"),
+        Argument::literal("exit 3"),
+    ]);
+    let spec = ResourceSpec::Container(container);
+
+    let id = runtime.start(&spec).await.expect("container starts");
+    let code = tokio::time::timeout(Duration::from_secs(30), runtime.wait_exit(&id))
+        .await
+        .expect("the container ends")
+        .expect("the exit is reported");
+
+    assert_eq!(code, Some(3));
+    runtime.remove("lightshuttle_it_wait_exit").await.ok();
+}
