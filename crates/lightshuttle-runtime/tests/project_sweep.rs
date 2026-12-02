@@ -233,6 +233,10 @@ impl ResourceRuntime for ScriptedRuntime {
         Ok(())
     }
 
+    async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
+        std::future::pending().await
+    }
+
     async fn remove(&self, name: &str) -> Result<()> {
         let mut state = self.lock();
         let Some(position) = state

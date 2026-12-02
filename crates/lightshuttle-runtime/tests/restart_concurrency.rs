@@ -1,13 +1,13 @@
 //! Concurrency tests for per-resource restart serialization.
 //!
 //! Two restart requests for the same resource must never run at the same
-//! time: the loser is rejected with [`LifecycleError::RestartInProgress`]
+//! time: the loser is rejected with [`LifecycleError::OperationInProgress`]
 //! so no freshly created container is torn down by a competing restart.
 //! Restarts of distinct resources stay independent.
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::testkit::MockRuntime;
-use lightshuttle_runtime::{LifecycleError, LifecycleManager, LifecyclePlan};
+use lightshuttle_runtime::{LifecycleError, LifecycleManager, LifecyclePlan, Operation};
 
 fn build_plan(yaml: &str) -> LifecyclePlan {
     let manifest = Manifest::parse(yaml).expect("manifest parses");
@@ -28,27 +28,27 @@ resources:
 ";
 
 #[tokio::test]
-async fn try_begin_restart_is_exclusive_per_resource() {
+async fn try_begin_is_exclusive_per_resource() {
     let plan = build_plan(STACK);
     let (manager, _events) = LifecycleManager::new(plan, MockRuntime::new());
     manager.start_all().await.expect("initial start");
 
     let permit = manager
-        .try_begin_restart("cache")
+        .try_begin("cache", Operation::Restart)
         .expect("first admission succeeds");
 
-    let contended = manager.try_begin_restart("cache");
+    let contended = manager.try_begin("cache", Operation::Restart);
     assert!(
         matches!(
             &contended,
-            Err(LifecycleError::RestartInProgress { resource }) if resource == "cache"
+            Err(LifecycleError::OperationInProgress { resource }) if resource == "cache"
         ),
         "a second admission while one is held must be rejected, got {contended:?}"
     );
 
     drop(permit);
     manager
-        .try_begin_restart("cache")
+        .try_begin("cache", Operation::Restart)
         .expect("admission succeeds again once the permit is released");
 }
 
@@ -59,10 +59,10 @@ async fn different_resources_are_admitted_concurrently() {
     manager.start_all().await.expect("initial start");
 
     let _cache = manager
-        .try_begin_restart("cache")
+        .try_begin("cache", Operation::Restart)
         .expect("cache admission succeeds");
     manager
-        .try_begin_restart("api")
+        .try_begin("api", Operation::Restart)
         .expect("api admission is independent of cache");
 }
 
@@ -83,8 +83,8 @@ async fn concurrent_restart_one_rejects_the_loser_and_preserves_the_container() 
     assert_eq!(winners, 1, "exactly one restart may win, got {outcomes:?}");
     assert_eq!(losers.len(), 1, "exactly one restart must be rejected");
     assert!(
-        matches!(losers[0], LifecycleError::RestartInProgress { resource } if resource == "cache"),
-        "the loser must be rejected with RestartInProgress, got {:?}",
+        matches!(losers[0], LifecycleError::OperationInProgress { resource } if resource == "cache"),
+        "the loser must be rejected with OperationInProgress, got {:?}",
         losers[0]
     );
 

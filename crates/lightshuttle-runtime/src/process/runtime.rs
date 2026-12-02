@@ -269,6 +269,21 @@ impl ProcessRuntime {
         })
     }
 
+    /// Wait until the process behind `id` ends on its own, then report how.
+    ///
+    /// Resolves with the exit code, or `None` when a signal ended it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime.
+    #[allow(
+        clippy::unused_async,
+        reason = "mirrors the async shape of `ResourceRuntime`; the body arrives with the building phase"
+    )]
+    pub async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
+        unimplemented!("on-demand-resources")
+    }
+
     /// Logs of the process behind `id`, replayed and then followed.
     ///
     /// # Errors

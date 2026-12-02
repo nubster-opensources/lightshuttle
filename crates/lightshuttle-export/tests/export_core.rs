@@ -6,7 +6,7 @@ use lightshuttle_export::resolve::{
     replicas_for,
 };
 use lightshuttle_export::{Emitter, ExportArtifacts, ExportModel, Target, lower};
-use lightshuttle_manifest::{ImagePullPolicy, Manifest};
+use lightshuttle_manifest::{ImagePullPolicy, Manifest, StartMode};
 use lightshuttle_spec::ImageSource;
 
 const STACK: &str = r"
@@ -100,7 +100,10 @@ fn resolve_applies_defaults_without_export_section() {
     let export = model.export.as_ref();
 
     assert!(enabled_for(Target::Kubernetes, "api", export));
-    assert_eq!(replicas_for(Target::Kubernetes, "api", export), 1);
+    assert_eq!(
+        replicas_for(Target::Kubernetes, "api", StartMode::Automatic, export),
+        1
+    );
     assert_eq!(namespace_for(&model.project.name, export), "shop");
     assert_eq!(
         image_pull_policy_for("api", export),
@@ -120,9 +123,15 @@ fn resolve_honours_export_overrides() {
     let export = model.export.as_ref();
 
     // Per-resource override wins over the per-target default.
-    assert_eq!(replicas_for(Target::Kubernetes, "api", export), 5);
+    assert_eq!(
+        replicas_for(Target::Kubernetes, "api", StartMode::Automatic, export),
+        5
+    );
     // A resource without its own override inherits the target default.
-    assert_eq!(replicas_for(Target::Kubernetes, "worker", export), 2);
+    assert_eq!(
+        replicas_for(Target::Kubernetes, "worker", StartMode::Automatic, export),
+        2
+    );
     assert_eq!(namespace_for(&model.project.name, export), "prod");
     assert_eq!(
         image_pull_policy_for("api", export),

@@ -179,6 +179,10 @@ impl ResourceRuntime for HostRuntime {
         self.docker()?.wait_healthy(id, timeout).await
     }
 
+    async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
+        unimplemented!("on-demand-resources")
+    }
+
     async fn logs(&self, id: &ResourceId, follow: bool) -> Result<LogChunkStream> {
         if self.processes.supervises(id) {
             return self.processes.logs(id, follow).await;

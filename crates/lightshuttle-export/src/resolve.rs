@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use lightshuttle_manifest::{DnsName, ExportConfig, ImagePullPolicy};
+use lightshuttle_manifest::{DnsName, ExportConfig, ImagePullPolicy, StartMode};
 use lightshuttle_spec::{Argument, ContainerSpec};
 
 use crate::error::Result;
@@ -215,15 +215,24 @@ pub fn enabled_for(target: Target, resource: &str, export: Option<&ExportConfig>
 /// Compose has no replica concept and always returns `1` regardless of any
 /// override.
 ///
+/// `start` is the start mode of the resource. It does not change the result
+/// yet.
+///
 /// ```rust
 /// use lightshuttle_export::{Target, resolve::replicas_for};
+/// use lightshuttle_manifest::StartMode;
 ///
 /// // Defaults to 1 when no export config is provided.
-/// assert_eq!(replicas_for(Target::Kubernetes, "api", None), 1);
-/// assert_eq!(replicas_for(Target::Compose, "api", None), 1);
+/// assert_eq!(replicas_for(Target::Kubernetes, "api", StartMode::Automatic, None), 1);
+/// assert_eq!(replicas_for(Target::Compose, "api", StartMode::Automatic, None), 1);
 /// ```
 #[must_use]
-pub fn replicas_for(target: Target, resource: &str, export: Option<&ExportConfig>) -> u32 {
+pub fn replicas_for(
+    target: Target,
+    resource: &str,
+    _start: StartMode,
+    export: Option<&ExportConfig>,
+) -> u32 {
     let Some(export) = export else {
         return DEFAULT_REPLICAS;
     };

@@ -635,6 +635,10 @@ impl ResourceRuntime for DockerRuntime {
         }
     }
 
+    async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
+        unimplemented!("on-demand-resources")
+    }
+
     async fn logs(&self, id: &ResourceId, follow: bool) -> Result<LogChunkStream> {
         let options = LogsOptionsBuilder::default()
             .follow(follow)

@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use lightshuttle_manifest::{ExportConfig, Manifest};
+use lightshuttle_manifest::{ExportConfig, Manifest, StartMode};
 use lightshuttle_spec::ContainerSpec;
 
 /// Target-agnostic model of a stack ready to be emitted.
@@ -52,6 +52,9 @@ pub struct ExportService {
     pub spec: ContainerSpec,
     /// Names of the resources this service depends on.
     pub depends_on: Vec<String>,
+    /// When `up` starts the resource, carried so each target can translate
+    /// it: a service left stopped by default stays stopped once deployed.
+    pub start: StartMode,
 }
 
 /// Supported export targets.

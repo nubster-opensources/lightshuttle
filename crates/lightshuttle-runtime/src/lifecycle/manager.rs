@@ -41,6 +41,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::operation::{Operation, OperationPermit};
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ResourceId, ResourceRuntime};
@@ -87,47 +88,12 @@ struct NodeHandle {
     /// Addresses the resource is reachable at, computed from the lowered spec
     /// once it has started and emptied once it stops.
     addresses: Arc<Mutex<Vec<PublishedAddress>>>,
-    /// Held for the full duration of a restart so concurrent restarts of
-    /// the same resource are serialized. Distinct resources own distinct
-    /// locks and restart independently.
-    restart_lock: Arc<tokio::sync::Mutex<()>>,
-}
-
-/// Proof that the caller holds exclusive restart access for one resource.
-///
-/// Acquired with [`LifecycleManager::try_begin_restart`] and must be kept
-/// alive for the whole restart: dropping it releases the resource for the
-/// next restart. While a permit exists, [`LifecycleManager::try_begin_restart`]
-/// for the same resource returns [`LifecycleError::RestartInProgress`].
-///
-/// A permit created with [`RestartPermit::unguarded`] carries no lock; it
-/// exists so control-plane test doubles and the default
-/// [`crate::LifecycleHandle`] implementation can satisfy the permit-passing
-/// API without real serialization.
-#[derive(Debug)]
-pub struct RestartPermit {
-    resource: String,
-    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-}
-
-impl RestartPermit {
-    /// Name of the resource this permit admits.
-    #[must_use]
-    pub fn resource(&self) -> &str {
-        &self.resource
-    }
-
-    /// Build a permit that carries no lock.
-    ///
-    /// Used by callers that do not serialize restarts themselves (the
-    /// default [`crate::LifecycleHandle`] methods and test doubles).
-    #[must_use]
-    pub fn unguarded(resource: impl Into<String>) -> Self {
-        Self {
-            resource: resource.into(),
-            _guard: None,
-        }
-    }
+    /// Held for the full duration of an operation so concurrent operations
+    /// on the same resource are serialized. Distinct resources own distinct
+    /// locks and run independently.
+    operation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Exit code of the last run that ended on its own.
+    exit_code: Arc<Mutex<Option<i32>>>,
 }
 
 /// Point-in-time snapshot of one managed resource, consumed by the
@@ -141,6 +107,8 @@ pub(super) struct NodeSnapshot {
     pub(super) addresses: Vec<PublishedAddress>,
     /// Container identifier returned by the runtime, when known.
     pub(super) container_id: Option<ResourceId>,
+    /// Exit code of the last run that ended on its own.
+    pub(super) exit_code: Option<i32>,
 }
 
 /// Coordinates the startup, supervision, and shutdown of every resource
@@ -205,7 +173,8 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     container_id: Arc::new(Mutex::new(None)),
                     started_at: Arc::new(Mutex::new(None)),
                     addresses: Arc::new(Mutex::new(Vec::new())),
-                    restart_lock: Arc::new(tokio::sync::Mutex::new(())),
+                    operation_lock: Arc::new(tokio::sync::Mutex::new(())),
+                    exit_code: Arc::new(Mutex::new(None)),
                 },
             );
         }
@@ -538,44 +507,57 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// [`crate::LifecycleError::Stop`] variant on runtime failure.
     #[instrument(skip(self), fields(resource = %resource))]
     pub async fn restart_one(&self, resource: &str) -> Result<(), LifecycleError> {
-        let permit = self.try_begin_restart(resource)?;
-        let outcome = self.restart_locked(&permit).await;
+        let permit = self.try_begin(resource, Operation::Restart)?;
+        let outcome = self.run_locked(&permit).await;
         drop(permit);
         outcome
     }
 
-    /// Acquire the exclusive restart permit for `resource`.
+    /// Admit `operation` on `resource`, taking every lock it needs.
     ///
-    /// The returned [`RestartPermit`] serializes restarts per resource: it
-    /// must be handed to [`Self::restart_locked`] and kept alive for the whole
-    /// operation. Dropping it releases the resource for the next restart.
+    /// The returned [`OperationPermit`] must be handed to [`Self::run_locked`]
+    /// and kept alive for the whole operation. Dropping it releases the
+    /// resources for the next operation. Admission never waits: the locks are
+    /// taken all or nothing, in alphabetical order, so two operations can
+    /// never deadlock.
     ///
     /// # Errors
     ///
     /// Returns [`LifecycleError::ResourceNotFound`] when `resource` is not
-    /// part of the plan, or [`LifecycleError::RestartInProgress`] when a
-    /// restart of the same resource is already running.
-    pub fn try_begin_restart(&self, resource: &str) -> Result<RestartPermit, LifecycleError> {
+    /// part of the plan, [`LifecycleError::OperationInProgress`] when a
+    /// resource the operation needs is held by another operation, and
+    /// [`LifecycleError::InvalidTransition`] when the status of the resource
+    /// refuses the operation.
+    pub fn try_begin(
+        &self,
+        resource: &str,
+        operation: Operation,
+    ) -> Result<OperationPermit, LifecycleError> {
+        match operation {
+            Operation::Restart => {}
+            Operation::Start(_) | Operation::Stop => unimplemented!("on-demand-resources"),
+        }
         let handle = self
             .nodes
             .get(resource)
             .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
-        let guard = Arc::clone(&handle.restart_lock)
+        let guard = Arc::clone(&handle.operation_lock)
             .try_lock_owned()
-            .map_err(|_| LifecycleError::RestartInProgress {
+            .map_err(|_| LifecycleError::OperationInProgress {
                 resource: resource.to_owned(),
             })?;
-        Ok(RestartPermit {
-            resource: resource.to_owned(),
-            _guard: Some(guard),
-        })
+        Ok(OperationPermit::guarded(
+            resource.to_owned(),
+            operation,
+            vec![guard],
+        ))
     }
 
-    /// Run the stop-then-start restart cycle for the resource named by
-    /// `permit`, holding its admission for the full operation.
+    /// Run the operation admitted by `permit`, holding its locks for the full
+    /// duration.
     ///
-    /// Callers obtain `permit` from [`Self::try_begin_restart`]; the
-    /// convenience wrapper [`Self::restart_one`] does both in one call.
+    /// Callers obtain `permit` from [`Self::try_begin`]; the convenience
+    /// wrapper [`Self::restart_one`] does both in one call for a restart.
     ///
     /// # Errors
     ///
@@ -584,7 +566,15 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// [`LifecycleError::Start`] / [`LifecycleError::Stop`] variant on runtime
     /// failure.
     #[instrument(skip(self, permit), fields(resource = %permit.resource()))]
-    pub async fn restart_locked(&self, permit: &RestartPermit) -> Result<(), LifecycleError> {
+    pub async fn run_locked(&self, permit: &OperationPermit) -> Result<(), LifecycleError> {
+        match permit.operation() {
+            Operation::Restart => self.restart_locked(permit).await,
+            Operation::Start(_) | Operation::Stop => unimplemented!("on-demand-resources"),
+        }
+    }
+
+    /// Stop-then-start cycle of a single resource, the body of a restart.
+    async fn restart_locked(&self, permit: &OperationPermit) -> Result<(), LifecycleError> {
         let resource = permit.resource();
         let node = self
             .plan
@@ -696,11 +686,13 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .lock()
             .expect("addresses mutex poisoned")
             .clone();
+        let exit_code = *handle.exit_code.lock().expect("exit_code mutex poisoned");
         Some(NodeSnapshot {
             status,
             started_at,
             addresses,
             container_id,
+            exit_code,
         })
     }
 }

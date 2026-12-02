@@ -115,7 +115,7 @@ fn values_yaml(model: &ExportModel, rendered: &RenderedModel) -> Result<String> 
         services.insert(
             name,
             ServiceValues {
-                replicas: replicas_for(Target::Helm, &service.spec.resource, export),
+                replicas: replicas_for(Target::Helm, &service.spec.resource, service.start, export),
                 image: image_values(service, pull_policy)?,
                 env,
                 secrets,

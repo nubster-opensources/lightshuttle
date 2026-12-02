@@ -229,8 +229,8 @@ mod follow_tests {
 
     use lightshuttle_control::{ControlServer, ControlState, bind};
     use lightshuttle_runtime::{
-        LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, ResourceStatus,
-        ResourceView, RestartPermit,
+        LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, Operation,
+        OperationPermit, ResourceStatus, ResourceView,
     };
     use tokio::sync::broadcast;
 
@@ -298,11 +298,15 @@ mod follow_tests {
             Ok(())
         }
 
-        fn try_admit_restart(&self, name: &str) -> Result<RestartPermit, LifecycleHandleError> {
+        fn try_admit(
+            &self,
+            name: &str,
+            operation: Operation,
+        ) -> Result<OperationPermit, LifecycleHandleError> {
             if self.conflict {
-                Err(LifecycleHandleError::RestartInProgress(name.to_owned()))
+                Err(LifecycleHandleError::OperationInProgress(name.to_owned()))
             } else {
-                Ok(RestartPermit::unguarded(name))
+                Ok(OperationPermit::unguarded(name, operation))
             }
         }
 

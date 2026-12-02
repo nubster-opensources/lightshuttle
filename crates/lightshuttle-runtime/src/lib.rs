@@ -89,7 +89,7 @@ pub use crate::host_runtime::HostRuntime;
 pub use crate::lifecycle::{
     EnvReport, EnvSource, EnvVarReport, EnvVarStatus, LifecycleError, LifecycleEvent,
     LifecycleHandle, LifecycleHandleError, LifecycleManager, LifecyclePlan, ManagerHandle,
-    NodeStatus, PlanNode, ResourceStatus, ResourceView, RestartPermit,
+    NodeStatus, Operation, OperationPermit, PlanNode, ResourceStatus, ResourceView, StartScope,
 };
 pub use crate::process::{
     BIND_ADDRESS_VARIABLE, ProcessExit, ProcessLogBuffer, ProcessRecord, ProcessRegistry,

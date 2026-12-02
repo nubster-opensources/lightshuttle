@@ -51,6 +51,14 @@ where
         .route(
             "/resources/{name}/restart",
             axum::routing::post(resources::restart_resource),
+        )
+        .route(
+            "/resources/{name}/start",
+            axum::routing::post(resources::start_resource),
+        )
+        .route(
+            "/resources/{name}/stop",
+            axum::routing::post(resources::stop_resource),
         );
 
     let ws = Router::new()

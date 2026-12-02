@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use lightshuttle_manifest::{Manifest, ResourceKind};
+use lightshuttle_manifest::{Manifest, ResourceKind, StartMode};
 
 use crate::lifecycle::error::LifecycleError;
 use lightshuttle_spec::image_label;
@@ -42,6 +42,8 @@ pub struct PlanNode {
     pub resource: ResourceKind,
     /// Names of resources this one depends on.
     pub depends_on: Vec<String>,
+    /// When `up` starts this resource, mirrored from the manifest.
+    pub start_mode: StartMode,
 }
 
 impl PlanNode {
@@ -221,6 +223,7 @@ impl LifecyclePlan {
                     kind,
                     project: project.to_owned(),
                     image_label,
+                    start_mode: resource.start_mode(),
                     resource,
                     depends_on: dependencies,
                 }
@@ -255,5 +258,25 @@ impl LifecyclePlan {
         }
         out.sort_unstable();
         out
+    }
+
+    /// Transitive dependencies of `name`, in topological order.
+    ///
+    /// The result never contains `name` itself. A dependency always precedes
+    /// the resources that need it.
+    #[must_use]
+    #[allow(clippy::unused_self)]
+    pub fn dependencies_closure(&self, _name: &str) -> Vec<&str> {
+        unimplemented!("on-demand-resources")
+    }
+
+    /// Transitive dependents of `name`, in topological order.
+    ///
+    /// The result never contains `name` itself. A dependent always follows
+    /// the resources it needs.
+    #[must_use]
+    #[allow(clippy::unused_self)]
+    pub fn dependents_closure(&self, _name: &str) -> Vec<&str> {
+        unimplemented!("on-demand-resources")
     }
 }

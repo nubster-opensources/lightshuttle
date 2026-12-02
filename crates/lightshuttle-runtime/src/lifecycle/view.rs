@@ -11,6 +11,7 @@
 
 use std::time::SystemTime;
 
+use lightshuttle_manifest::StartMode;
 use lightshuttle_spec::PublishedAddress;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,11 @@ pub struct ResourceView {
     /// machine. Empty until the resource has started, and again once it
     /// has stopped.
     pub addresses: Vec<PublishedAddress>,
+    /// When `up` starts this resource, as declared in the manifest.
+    pub start: StartMode,
+    /// Exit code of the last run that ended on its own. `None` while the
+    /// resource has not ended, or when it ended by a signal.
+    pub exit_code: Option<i32>,
 }
 
 impl ResourceView {
@@ -58,6 +64,8 @@ impl ResourceView {
             started_at: None,
             last_error: None,
             addresses: Vec::new(),
+            start: StartMode::Automatic,
+            exit_code: None,
         }
     }
 }

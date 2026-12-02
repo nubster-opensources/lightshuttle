@@ -35,7 +35,8 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 use crate::error::RuntimeError;
-use crate::lifecycle::manager::{LifecycleManager, RestartPermit};
+use crate::lifecycle::manager::LifecycleManager;
+use crate::lifecycle::operation::{Operation, OperationPermit};
 use crate::lifecycle::status::LifecycleEvent;
 use crate::lifecycle::view::{ResourceStatus, ResourceView, last_error_from};
 use crate::runtime::{LogChunkStream, ResourceRuntime};
@@ -50,10 +51,19 @@ pub enum LifecycleHandleError {
     /// before the `restart_one` primitive lands in the manager).
     #[error("operation `{0}` is not supported by this handle yet")]
     NotSupported(&'static str),
-    /// A restart of the resource is already running. Restarts are
-    /// serialized per resource.
-    #[error("a restart of resource `{0}` is already in progress")]
-    RestartInProgress(String),
+    /// An operation holds the resource, or a resource the requested
+    /// operation needs. Operations never wait: the caller retries later.
+    #[error("an operation on resource `{0}` is already in progress")]
+    OperationInProgress(String),
+    /// The status of the resource refuses the requested operation, such as
+    /// a start on a running resource.
+    #[error("resource `{resource}` is {status}")]
+    InvalidTransition {
+        /// Resource the operation was requested on.
+        resource: String,
+        /// Status that refuses the operation, in lowercase.
+        status: String,
+    },
     /// Underlying runtime error.
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
@@ -94,28 +104,42 @@ pub trait LifecycleHandle: Send + Sync {
         name: &str,
     ) -> impl std::future::Future<Output = Result<(), LifecycleHandleError>> + Send;
 
-    /// Admit a restart for `name`, returning a permit that must be held for
-    /// the whole operation and passed to [`Self::restart_with_permit`].
+    /// Admit `operation` on `name`, returning a permit that must be held for
+    /// the whole operation and passed to [`Self::run_with_permit`].
     ///
-    /// Returns [`LifecycleHandleError::RestartInProgress`] when a restart of
-    /// the same resource is already running. The default implementation
-    /// admits unconditionally, without serialization; [`ManagerHandle`]
-    /// overrides it with a real per-resource lock so the REST layer can
-    /// answer a duplicate in-flight restart with `409 Conflict`.
-    fn try_admit_restart(&self, name: &str) -> Result<RestartPermit, LifecycleHandleError> {
-        Ok(RestartPermit::unguarded(name))
+    /// Returns [`LifecycleHandleError::OperationInProgress`] when the
+    /// resource, or one the operation needs, is held by another operation,
+    /// and [`LifecycleHandleError::InvalidTransition`] when the status of the
+    /// resource refuses the operation. The default implementation admits
+    /// unconditionally, without serialization; [`ManagerHandle`] overrides it
+    /// with real per-resource locks so the REST layer can answer a duplicate
+    /// or overlapping operation with `409 Conflict`.
+    fn try_admit(
+        &self,
+        name: &str,
+        operation: Operation,
+    ) -> Result<OperationPermit, LifecycleHandleError> {
+        Ok(OperationPermit::unguarded(name, operation))
     }
 
-    /// Run a restart to completion while holding an admission `permit`.
+    /// Run the operation admitted by `permit` to completion while holding it.
     ///
-    /// The default implementation ignores the permit and delegates to
-    /// [`Self::restart`]; [`ManagerHandle`] runs the serialized restart under
-    /// the permit's lock and releases it when the future resolves.
-    fn restart_with_permit(
+    /// The default implementation ignores the permit's locks and supports a
+    /// restart only, delegating to [`Self::restart`]; any other operation
+    /// yields [`LifecycleHandleError::NotSupported`]. [`ManagerHandle`] runs
+    /// every operation under the permit's locks and releases them when the
+    /// future resolves.
+    fn run_with_permit(
         &self,
-        permit: RestartPermit,
+        permit: OperationPermit,
     ) -> impl std::future::Future<Output = Result<(), LifecycleHandleError>> + Send {
-        async move { self.restart(permit.resource()).await }
+        async move {
+            match permit.operation() {
+                Operation::Restart => self.restart(permit.resource()).await,
+                Operation::Start(_) => Err(LifecycleHandleError::NotSupported("start")),
+                Operation::Stop => Err(LifecycleHandleError::NotSupported("stop")),
+            }
+        }
     }
 
     /// Stream logs for a single resource by its manifest-declared name.
@@ -141,15 +165,18 @@ pub trait LifecycleHandle: Send + Sync {
 }
 
 /// Map a [`crate::LifecycleError`] from the manager onto the control-plane
-/// facing [`LifecycleHandleError`], shared by every restart entry point so
+/// facing [`LifecycleHandleError`], shared by every operation entry point so
 /// the status mapping stays consistent.
-fn map_restart_error(err: crate::LifecycleError) -> LifecycleHandleError {
+fn map_operation_error(err: crate::LifecycleError) -> LifecycleHandleError {
     match err {
         crate::LifecycleError::ResourceNotFound(name) => {
             LifecycleHandleError::UnknownResource(name)
         }
-        crate::LifecycleError::RestartInProgress { resource } => {
-            LifecycleHandleError::RestartInProgress(resource)
+        crate::LifecycleError::OperationInProgress { resource } => {
+            LifecycleHandleError::OperationInProgress(resource)
+        }
+        crate::LifecycleError::InvalidTransition { resource, status } => {
+            LifecycleHandleError::InvalidTransition { resource, status }
         }
         crate::LifecycleError::Start { source, .. }
         | crate::LifecycleError::Stop { source, .. } => LifecycleHandleError::Runtime(source),
@@ -215,6 +242,8 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
                 started_at: snapshot.started_at,
                 last_error: last_error_from(&snapshot.status),
                 addresses: snapshot.addresses,
+                start: node.start_mode,
+                exit_code: snapshot.exit_code,
             });
         }
         Ok(out)
@@ -243,6 +272,8 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
             started_at: snapshot.started_at,
             last_error: last_error_from(&snapshot.status),
             addresses: snapshot.addresses,
+            start: node.start_mode,
+            exit_code: snapshot.exit_code,
         })
     }
 
@@ -250,20 +281,24 @@ impl<R: ResourceRuntime + 'static> LifecycleHandle for ManagerHandle<R> {
         self.inner
             .restart_one(name)
             .await
-            .map_err(map_restart_error)
+            .map_err(map_operation_error)
     }
 
-    fn try_admit_restart(&self, name: &str) -> Result<RestartPermit, LifecycleHandleError> {
+    fn try_admit(
+        &self,
+        name: &str,
+        operation: Operation,
+    ) -> Result<OperationPermit, LifecycleHandleError> {
         self.inner
-            .try_begin_restart(name)
-            .map_err(map_restart_error)
+            .try_begin(name, operation)
+            .map_err(map_operation_error)
     }
 
-    async fn restart_with_permit(&self, permit: RestartPermit) -> Result<(), LifecycleHandleError> {
+    async fn run_with_permit(&self, permit: OperationPermit) -> Result<(), LifecycleHandleError> {
         self.inner
-            .restart_locked(&permit)
+            .run_locked(&permit)
             .await
-            .map_err(map_restart_error)
+            .map_err(map_operation_error)
     }
 
     async fn logs(&self, name: &str, follow: bool) -> Result<LogChunkStream, LifecycleHandleError> {

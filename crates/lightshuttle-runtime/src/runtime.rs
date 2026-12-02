@@ -147,6 +147,17 @@ pub trait ResourceRuntime: Send + Sync {
         timeout: Duration,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
 
+    /// Wait until the resource ends on its own, then report how.
+    ///
+    /// Resolves with the exit code, or `None` when the resource was ended by
+    /// a signal. Never resolves while the resource keeps running. A stop
+    /// requested through [`ResourceRuntime::stop`] also ends the resource, so
+    /// the caller decides whether an exit it observes was asked for.
+    fn wait_exit(
+        &self,
+        id: &ResourceId,
+    ) -> impl std::future::Future<Output = Result<Option<i32>>> + Send;
+
     /// Stream logs from a container. When `follow` is true the stream
     /// stays open and emits new chunks as they arrive; when false the
     /// stream completes after the existing logs are drained.
