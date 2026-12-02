@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use lightshuttle_manifest::{InterpolationContext, Interpolator, ResourceKind};
+use lightshuttle_manifest::{InterpolationContext, Interpolator, ResourceKind, StartMode};
 use tokio::sync::{broadcast, watch};
 use tracing::{Instrument, debug, info, info_span, instrument, warn};
 
@@ -38,6 +38,8 @@ use tracing::{Instrument, debug, info, info_span, instrument, warn};
 /// fall behind by more than this number of events will see lagged
 /// messages and have to resynchronise.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+mod admission;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
@@ -161,7 +163,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         let (event_tx, event_rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let mut nodes: HashMap<String, NodeHandle> = HashMap::new();
         for node in plan.nodes() {
-            let (status_tx, status_rx) = watch::channel(NodeStatus::Pending);
+            let initial = if node.start_mode == StartMode::Manual {
+                NodeStatus::Stopped
+            } else {
+                NodeStatus::Pending
+            };
+            let (status_tx, status_rx) = watch::channel(initial);
             let (outputs_tx, outputs_rx) = watch::channel(None);
             nodes.insert(
                 node.name.clone(),
@@ -281,7 +288,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         let mut handles: Vec<tokio::task::JoinHandle<Result<(), LifecycleError>>> =
             Vec::with_capacity(self.plan.nodes().len());
 
-        for node in self.plan.nodes() {
+        for node in self
+            .plan
+            .nodes()
+            .iter()
+            .filter(|node| node.start_mode == StartMode::Automatic)
+        {
             let mut dep_status_rxs: HashMap<String, watch::Receiver<NodeStatus>> = HashMap::new();
             let mut dep_outputs_rxs: HashMap<String, watch::Receiver<Option<ResolvedDependency>>> =
                 HashMap::new();
@@ -511,46 +523,6 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         let outcome = self.run_locked(&permit).await;
         drop(permit);
         outcome
-    }
-
-    /// Admit `operation` on `resource`, taking every lock it needs.
-    ///
-    /// The returned [`OperationPermit`] must be handed to [`Self::run_locked`]
-    /// and kept alive for the whole operation. Dropping it releases the
-    /// resources for the next operation. Admission never waits: the locks are
-    /// taken all or nothing, in alphabetical order, so two operations can
-    /// never deadlock.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LifecycleError::ResourceNotFound`] when `resource` is not
-    /// part of the plan, [`LifecycleError::OperationInProgress`] when a
-    /// resource the operation needs is held by another operation, and
-    /// [`LifecycleError::InvalidTransition`] when the status of the resource
-    /// refuses the operation.
-    pub fn try_begin(
-        &self,
-        resource: &str,
-        operation: Operation,
-    ) -> Result<OperationPermit, LifecycleError> {
-        match operation {
-            Operation::Restart => {}
-            Operation::Start(_) | Operation::Stop => unimplemented!("on-demand-resources"),
-        }
-        let handle = self
-            .nodes
-            .get(resource)
-            .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
-        let guard = Arc::clone(&handle.operation_lock)
-            .try_lock_owned()
-            .map_err(|_| LifecycleError::OperationInProgress {
-                resource: resource.to_owned(),
-            })?;
-        Ok(OperationPermit::guarded(
-            resource.to_owned(),
-            operation,
-            vec![guard],
-        ))
     }
 
     /// Run the operation admitted by `permit`, holding its locks for the full
