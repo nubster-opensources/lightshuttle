@@ -5,7 +5,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use lightshuttle_runtime::{LifecycleHandle, Operation, ResourceView};
+use lightshuttle_runtime::{LifecycleHandle, Operation, ResourceView, StartScope};
 use serde::Deserialize;
 
 use crate::error::ApiError;
@@ -47,26 +47,9 @@ pub(crate) async fn restart_resource<H>(
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,
 {
-    // Surface 404 immediately when the resource is unknown.
-    let _ = state.handle.get(&name).await?;
-
-    // Admit the restart synchronously so a duplicate restart already in
-    // flight is rejected with `409 Conflict` before any work is scheduled.
-    // The permit is moved into the detached task, which holds it for the
-    // whole operation and releases it when the restart finishes.
-    let permit = state.handle.try_admit(&name, Operation::Restart)?;
-
+    let status = schedule(&state, &name, Operation::Restart, "restart").await?;
     crate::metrics::record_restart();
-
-    let handle = state.handle.clone();
-    let resource = name.clone();
-    tokio::spawn(async move {
-        if let Err(err) = handle.run_with_permit(permit).await {
-            tracing::error!(error = %err, resource = %resource, "restart failed");
-        }
-    });
-
-    Ok(StatusCode::ACCEPTED)
+    Ok(status)
 }
 
 /// Query string of `POST /api/resources/:name/start`.
@@ -75,10 +58,6 @@ pub(crate) struct StartQuery {
     /// Whether the start reaches the stopped dependents of the resource.
     /// Defaults to `true`; `false` starts the resource and the dependencies
     /// it needs, nothing below it.
-    #[allow(
-        dead_code,
-        reason = "read by the start handler once the building phase lands"
-    )]
     pub(crate) cascade: Option<bool>,
 }
 
@@ -89,14 +68,19 @@ pub(crate) struct StartQuery {
 /// resource, or one the start needs, is held by another operation or is not
 /// stopped, then `202` once the detached task owns the permit.
 pub(crate) async fn start_resource<H>(
-    State(_state): State<ControlState<H>>,
-    Path(_name): Path<String>,
-    Query(_query): Query<StartQuery>,
+    State(state): State<ControlState<H>>,
+    Path(name): Path<String>,
+    Query(query): Query<StartQuery>,
 ) -> Result<StatusCode, ApiError>
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,
 {
-    unimplemented!("on-demand-resources")
+    let scope = if query.cascade.unwrap_or(true) {
+        StartScope::WithDependents
+    } else {
+        StartScope::ResourceOnly
+    };
+    schedule(&state, &name, Operation::Start(scope), "start").await
 }
 
 /// `POST /api/resources/:name/stop`: schedule a stop of the resource and of
@@ -107,11 +91,42 @@ where
 /// operation holds the resource or its dependents, or when it is already
 /// stopped, then `202` once the detached task owns the permit.
 pub(crate) async fn stop_resource<H>(
-    State(_state): State<ControlState<H>>,
-    Path(_name): Path<String>,
+    State(state): State<ControlState<H>>,
+    Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError>
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,
 {
-    unimplemented!("on-demand-resources")
+    schedule(&state, &name, Operation::Stop, "stop").await
+}
+
+/// Admit `operation` on `name` synchronously, then run it in a detached task.
+///
+/// The existence of the resource is checked first so an unknown name is a
+/// `404`. Admission then answers `409 Conflict` for an operation that
+/// overlaps one in flight or that the status of the resource refuses, before
+/// any work is scheduled. The permit moves into the detached task, which
+/// holds it for the whole operation and releases it when the operation ends;
+/// a failure there is logged, the caller having been answered already.
+async fn schedule<H>(
+    state: &ControlState<H>,
+    name: &str,
+    operation: Operation,
+    label: &'static str,
+) -> Result<StatusCode, ApiError>
+where
+    H: LifecycleHandle + Clone + Send + Sync + 'static,
+{
+    let _ = state.handle.get(name).await?;
+    let permit = state.handle.try_admit(name, operation)?;
+
+    let handle = state.handle.clone();
+    let resource = name.to_owned();
+    tokio::spawn(async move {
+        if let Err(err) = handle.run_with_permit(permit).await {
+            tracing::error!(error = %err, resource = %resource, "{label} failed");
+        }
+    });
+
+    Ok(StatusCode::ACCEPTED)
 }
