@@ -171,3 +171,84 @@ resources:
     );
     assert!(out.contains("command:\n    - echo hi\n"), "got:\n{out}");
 }
+
+const MANUAL_STACK: &str = r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+  api:
+    container:
+      image: alpine:3.20
+      depends_on: [db]
+  job:
+    container:
+      image: alpine:3.20
+      start: manual
+      depends_on: [db]
+";
+
+fn compose_service(yaml: &str, service: &str) -> serde_norway::Value {
+    let document: serde_norway::Value =
+        serde_norway::from_str(&emit(yaml)).expect("compose output is valid YAML");
+    document["services"][service].clone()
+}
+
+#[test]
+fn manual_compose_service_has_manual_profile() {
+    let job = compose_service(MANUAL_STACK, "job");
+
+    let profiles: Vec<&str> = job["profiles"]
+        .as_sequence()
+        .expect("a manual service carries a profiles list")
+        .iter()
+        .filter_map(serde_norway::Value::as_str)
+        .collect();
+    assert_eq!(profiles, vec!["manual"]);
+}
+
+#[test]
+fn automatic_compose_service_has_no_profiles() {
+    for service in ["db", "api"] {
+        let value = compose_service(MANUAL_STACK, service);
+
+        assert!(
+            value.get("profiles").is_none(),
+            "{service}: an automatic service must not be gated, got {value:?}"
+        );
+    }
+}
+
+/// Validates a stack holding a manual service with the real `docker compose`
+/// CLI. Ignored by default: it needs Docker Compose on the host.
+#[test]
+#[ignore = "requires docker compose on the host"]
+fn manual_output_passes_docker_compose_config() {
+    use std::io::Write;
+
+    if !common::tool_available("docker") {
+        eprintln!("skipping: docker not found on PATH");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("docker-compose.yml");
+    let mut file = std::fs::File::create(&path).expect("write compose");
+    file.write_all(emit(MANUAL_STACK).as_bytes())
+        .expect("write bytes");
+
+    let output = std::process::Command::new("docker")
+        .args(["compose", "--profile", "manual", "-f"])
+        .arg(&path)
+        .arg("config")
+        .output()
+        .expect("docker compose runs");
+
+    assert!(
+        output.status.success(),
+        "docker compose config rejected the manual output:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -9,6 +9,7 @@ Available guides:
 - [Manage secrets and environment variables](secrets-and-env.md)
 - [Wire dependencies and gate on readiness](dependencies-and-health.md)
 - [Reach one resource from another](networking-and-discovery.md)
+- [Start a resource on demand](on-demand-resources.md)
 - [Collect traces and metrics locally](observability.md)
 - [Troubleshooting and FAQ](troubleshooting.md)
 

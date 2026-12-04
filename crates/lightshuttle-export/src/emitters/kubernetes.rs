@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use lightshuttle_manifest::ImagePullPolicy;
 use lightshuttle_manifest::canonical::to_whole_seconds;
+use lightshuttle_manifest::{ImagePullPolicy, StartMode};
 use lightshuttle_spec::{
     ContainerSpec, HealthcheckSpec, ImageSource, PortBinding, VolumeBinding, VolumeSource,
 };
@@ -98,7 +98,12 @@ fn resource_docs(
     let mut docs: Vec<String> = Vec::new();
 
     docs.push(to_yaml(&deployment(
-        spec, model, namespace, &name, &labels,
+        spec,
+        service.start,
+        model,
+        namespace,
+        &name,
+        &labels,
     )?)?);
     if !spec.ports.is_empty() {
         docs.push(to_yaml(&service_object(spec, namespace, &name, &labels))?);
@@ -131,12 +136,18 @@ fn resource_docs(
 
 fn deployment(
     spec: &ContainerSpec,
+    start: StartMode,
     model: &ExportModel,
     namespace: &str,
     name: &str,
     labels: &BTreeMap<String, String>,
 ) -> Result<Deployment> {
-    let replicas = replicas_for(Target::Kubernetes, &spec.resource, model.export.as_ref());
+    let replicas = replicas_for(
+        Target::Kubernetes,
+        &spec.resource,
+        start,
+        model.export.as_ref(),
+    );
     let pull_policy = image_pull_policy_for(&spec.resource, model.export.as_ref());
 
     let mut env_from: Vec<EnvFromSource> = Vec::new();

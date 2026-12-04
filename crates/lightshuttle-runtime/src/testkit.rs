@@ -12,6 +12,11 @@
 //! - Calling [`MockRuntime::fail_on`](crate::testkit::MockRuntime::fail_on) configures one resource name as a failure
 //!   target: `start` returns [`crate::RuntimeError::InvalidSpec`] for that
 //!   name and leaves the mock state unmodified.
+//! - [`MockRuntime::exit_with`](crate::testkit::MockRuntime::exit_with) ends a
+//!   started resource on its own, and
+//!   [`MockRuntime::exit_on_stop`](crate::testkit::MockRuntime::exit_on_stop)
+//!   makes a requested stop end it too; both are observed through
+//!   [`crate::ResourceRuntime::wait_exit`].
 //! - `MockRuntime` is cheap to clone: every internal field is an
 //!   `Arc<Mutex<_>>`, so a test can hold an observer clone for introspection
 //!   after the manager has consumed the original instance.
@@ -61,13 +66,19 @@ use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
 pub struct MockRuntime {
     state: Arc<Mutex<HashMap<String, MockContainer>>>,
     fail_on: Arc<Mutex<Option<String>>>,
+    fail_stop_on: Arc<Mutex<Option<String>>>,
     start_order: Arc<Mutex<Vec<String>>>,
     stop_order: Arc<Mutex<Vec<String>>>,
     remove_order: Arc<Mutex<Vec<String>>>,
+    call_journal: Arc<Mutex<Vec<String>>>,
     started_specs: Arc<Mutex<Vec<ContainerSpec>>>,
     started_processes: Arc<Mutex<Vec<ProcessSpec>>>,
     ensured_networks: Arc<Mutex<Vec<String>>>,
     daemon: Arc<Mutex<DaemonKind>>,
+    exits: Arc<Mutex<HashMap<String, Option<i32>>>>,
+    exit_on_stop: Arc<Mutex<bool>>,
+    start_delays: Arc<Mutex<HashMap<String, Duration>>>,
+    fail_wait_exit_on: Arc<Mutex<Option<String>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -102,13 +113,19 @@ impl MockRuntime {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
             fail_on: Arc::new(Mutex::new(None)),
+            fail_stop_on: Arc::new(Mutex::new(None)),
             start_order: Arc::new(Mutex::new(Vec::new())),
             stop_order: Arc::new(Mutex::new(Vec::new())),
             remove_order: Arc::new(Mutex::new(Vec::new())),
+            call_journal: Arc::new(Mutex::new(Vec::new())),
             started_specs: Arc::new(Mutex::new(Vec::new())),
             started_processes: Arc::new(Mutex::new(Vec::new())),
             ensured_networks: Arc::new(Mutex::new(Vec::new())),
             daemon: Arc::new(Mutex::new(DaemonKind::DockerDesktop)),
+            exits: Arc::new(Mutex::new(HashMap::new())),
+            exit_on_stop: Arc::new(Mutex::new(false)),
+            start_delays: Arc::new(Mutex::new(HashMap::new())),
+            fail_wait_exit_on: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -133,6 +150,75 @@ impl MockRuntime {
     /// again overwrites the previous value.
     pub fn fail_on(&self, name: &str) {
         *self.fail_on.lock().expect("fail_on mutex poisoned") = Some(name.to_owned());
+    }
+
+    /// Configure the runtime to reject `stop` for the resource whose
+    /// container name equals `name`, the value [`Self::fail_on`] takes.
+    ///
+    /// Only one target can be active at a time; calling this method again
+    /// overwrites the previous value. The container keeps running.
+    pub fn fail_stop_on(&self, name: &str) {
+        *self
+            .fail_stop_on
+            .lock()
+            .expect("fail_stop_on mutex poisoned") = Some(name.to_owned());
+    }
+
+    /// End the simulated resource named `name` on its own, as if it had
+    /// returned `code`, or had been ended by a signal when `code` is `None`.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes
+    /// and [`Self::started_resources`] lists. The resource must have been
+    /// started; a name that never started is ignored. The end is observed by
+    /// [`ResourceRuntime::wait_exit`], and a resource still waiting for its
+    /// health then sees it exited instead of becoming healthy. Starting the
+    /// same name again clears the recorded end.
+    pub fn exit_with(&self, name: &str, code: Option<i32>) {
+        let mut state = self.state.lock().expect("state mutex poisoned");
+        let Some(container) = state.values_mut().find(|container| container.name == name) else {
+            return;
+        };
+        container.status = ContainerStatus::Stopped { exit_code: code };
+        self.exits
+            .lock()
+            .expect("exits mutex poisoned")
+            .insert(name.to_owned(), code);
+    }
+
+    /// Make every later [`ResourceRuntime::stop`] also end the resource, so
+    /// that [`ResourceRuntime::wait_exit`] resolves with code `0`, as a real
+    /// daemon does when a container is stopped. Off by default.
+    pub fn exit_on_stop(&self, enabled: bool) {
+        *self
+            .exit_on_stop
+            .lock()
+            .expect("exit_on_stop mutex poisoned") = enabled;
+    }
+
+    /// Make [`ResourceRuntime::wait_exit`] fail for the container named
+    /// `name`, as a daemon that cannot be reached for a moment does.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// Only one target can be active at a time; calling this method again
+    /// overwrites the previous value. The container itself is untouched.
+    pub fn fail_wait_exit_on(&self, name: &str) {
+        *self
+            .fail_wait_exit_on
+            .lock()
+            .expect("fail_wait_exit_on mutex poisoned") = Some(name.to_owned());
+    }
+
+    /// Make [`ResourceRuntime::start`] of the container named `name` take
+    /// `delay` to return, so a test can hold a resource in
+    /// [`crate::ResourceStatus::Starting`] for as long as it needs.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// The delay applies to every later start of that name.
+    pub fn delay_start_of(&self, name: &str, delay: Duration) {
+        self.start_delays
+            .lock()
+            .expect("start_delays mutex poisoned")
+            .insert(name.to_owned(), delay);
     }
 
     /// Snapshot of the resource names in start order.
@@ -165,6 +251,27 @@ impl MockRuntime {
             .lock()
             .expect("remove_order mutex poisoned")
             .clone()
+    }
+
+    /// Effective container starts and removals in the order they happened,
+    /// each entry `start <name>` or `remove <name>`.
+    ///
+    /// The per-kind observers ([`Self::started_resources`] and
+    /// [`Self::removed_resources`]) cannot say which came first; this one
+    /// can. Only calls that took effect are recorded, as for those observers.
+    #[must_use]
+    pub fn call_journal(&self) -> Vec<String> {
+        self.call_journal
+            .lock()
+            .expect("call_journal mutex poisoned")
+            .clone()
+    }
+
+    fn record_call(&self, kind: &str, name: &str) {
+        self.call_journal
+            .lock()
+            .expect("call_journal mutex poisoned")
+            .push(format!("{kind} {name}"));
     }
 
     /// Snapshot of every container spec the runtime has accepted.
@@ -209,6 +316,10 @@ impl MockRuntime {
     /// probe, which is also true of the real thing in this lot.
     fn start_process(&self, spec: &ProcessSpec) -> ResourceId {
         let id = ResourceId::new(spec.name.clone());
+        self.exits
+            .lock()
+            .expect("exits mutex poisoned")
+            .remove(&spec.name);
         self.start_order
             .lock()
             .expect("start_order mutex poisoned")
@@ -270,7 +381,20 @@ impl ResourceRuntime for MockRuntime {
                 spec.name
             )));
         }
+        let delay = self
+            .start_delays
+            .lock()
+            .expect("start_delays mutex poisoned")
+            .get(&spec.name)
+            .copied();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let id = ResourceId::new(format!("mock-{}", spec.name));
+        self.exits
+            .lock()
+            .expect("exits mutex poisoned")
+            .remove(&spec.name);
         if self
             .state
             .lock()
@@ -286,6 +410,7 @@ impl ResourceRuntime for MockRuntime {
             .lock()
             .expect("start_order mutex poisoned")
             .push(spec.name.clone());
+        self.record_call("start", &spec.name);
         self.started_specs
             .lock()
             .expect("started_specs mutex poisoned")
@@ -305,11 +430,33 @@ impl ResourceRuntime for MockRuntime {
     async fn stop(&self, id: &ResourceId, _grace: Duration) -> Result<(), RuntimeError> {
         let mut state = self.state.lock().expect("state mutex poisoned");
         if let Some(c) = state.get_mut(id.as_str()) {
+            if self
+                .fail_stop_on
+                .lock()
+                .expect("fail_stop_on mutex poisoned")
+                .as_deref()
+                == Some(c.name.as_str())
+            {
+                return Err(RuntimeError::InvalidSpec(format!(
+                    "mock stop failure for `{}`",
+                    c.name
+                )));
+            }
             c.status = ContainerStatus::Stopped { exit_code: Some(0) };
             self.stop_order
                 .lock()
                 .expect("stop_order mutex poisoned")
                 .push(c.name.clone());
+            if *self
+                .exit_on_stop
+                .lock()
+                .expect("exit_on_stop mutex poisoned")
+            {
+                self.exits
+                    .lock()
+                    .expect("exits mutex poisoned")
+                    .insert(c.name.clone(), Some(0));
+            }
         }
         Ok(())
     }
@@ -326,6 +473,7 @@ impl ResourceRuntime for MockRuntime {
                 .lock()
                 .expect("remove_order mutex poisoned")
                 .push(name.to_owned());
+            self.record_call("remove", name);
         }
         Ok(())
     }
@@ -343,11 +491,16 @@ impl ResourceRuntime for MockRuntime {
         while start.elapsed() < timeout {
             {
                 let mut state = self.state.lock().expect("state mutex poisoned");
-                if let Some(c) = state.get_mut(id.as_str())
-                    && c.started_at.elapsed() >= c.healthy_after
-                {
-                    c.status = ContainerStatus::Healthy;
-                    return Ok(());
+                if let Some(c) = state.get_mut(id.as_str()) {
+                    if let ContainerStatus::Stopped { exit_code } = c.status {
+                        return Err(RuntimeError::InvalidSpec(format!(
+                            "container `{id}` exited with code {exit_code:?} before becoming healthy"
+                        )));
+                    }
+                    if c.started_at.elapsed() >= c.healthy_after {
+                        c.status = ContainerStatus::Healthy;
+                        return Ok(());
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -356,6 +509,39 @@ impl ResourceRuntime for MockRuntime {
             operation: "wait_healthy",
             after: timeout,
         })
+    }
+
+    async fn wait_exit(&self, id: &ResourceId) -> Result<Option<i32>, RuntimeError> {
+        let name = {
+            let state = self.state.lock().expect("state mutex poisoned");
+            state
+                .get(id.as_str())
+                .map(|container| container.name.clone())
+                .ok_or_else(|| RuntimeError::NotFound(id.as_str().to_owned()))?
+        };
+        if self
+            .fail_wait_exit_on
+            .lock()
+            .expect("fail_wait_exit_on mutex poisoned")
+            .as_deref()
+            == Some(name.as_str())
+        {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "mock wait_exit failure for `{name}`"
+            )));
+        }
+        loop {
+            if let Some(code) = self
+                .exits
+                .lock()
+                .expect("exits mutex poisoned")
+                .get(&name)
+                .copied()
+            {
+                return Ok(code);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn logs(&self, _id: &ResourceId, _follow: bool) -> Result<LogChunkStream, RuntimeError> {

@@ -30,6 +30,7 @@ use tokio::time::Instant;
 struct Container {
     id: ResourceId,
     resource: String,
+    status: ContainerStatus,
 }
 
 /// A scripted supervisor reaction: removing a container for `trigger`
@@ -114,6 +115,21 @@ impl ScriptedRuntime {
         self.lock().containers.push(Container {
             id,
             resource: resource.to_owned(),
+            status: ContainerStatus::Running,
+        });
+        self
+    }
+
+    /// Seeds the daemon with an exited container for `resource`, as a manual
+    /// resource leaves behind once it has finished.
+    fn with_exited_container(self, resource: &str, exit_code: i32) -> Self {
+        let id = ResourceId::new(format!("seed-{resource}"));
+        self.lock().containers.push(Container {
+            id,
+            resource: resource.to_owned(),
+            status: ContainerStatus::Stopped {
+                exit_code: Some(exit_code),
+            },
         });
         self
     }
@@ -204,7 +220,7 @@ impl ProjectInventory for ScriptedRuntime {
             .map(|container| ManagedContainer {
                 id: container.id.clone(),
                 resource: container.resource.clone(),
-                status: ContainerStatus::Running,
+                status: container.status.clone(),
             })
             .collect();
         containers.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -233,6 +249,10 @@ impl ResourceRuntime for ScriptedRuntime {
         Ok(())
     }
 
+    async fn wait_exit(&self, _id: &ResourceId) -> Result<Option<i32>> {
+        std::future::pending().await
+    }
+
     async fn remove(&self, name: &str) -> Result<()> {
         let mut state = self.lock();
         let Some(position) = state
@@ -251,6 +271,7 @@ impl ResourceRuntime for ScriptedRuntime {
             state.containers.push(Container {
                 id: spawned_id,
                 resource: rule.spawns.clone(),
+                status: ContainerStatus::Running,
             });
             if !rule.repeats {
                 state.spawn_rules.remove(&removed.resource);
@@ -533,5 +554,32 @@ async fn sweep_recovers_from_a_transient_listing_failure() {
     assert!(
         report.is_clean(),
         "a recovered listing failure must not be reported: {report:?}"
+    );
+}
+
+/// A manual resource that finished, or failed, leaves an exited container
+/// behind. `down` discovers containers by label and must remove it like any
+/// other, whatever its status, or the project network would never go away.
+#[tokio::test(start_paused = true)]
+async fn down_sweeps_manual_resources_whatever_their_status() {
+    let runtime = ScriptedRuntime::new()
+        .with_initial_container("api")
+        .with_exited_container("job_done", 0)
+        .with_exited_container("job_failed", 3);
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+
+    let report = sweep_project(&runtime, "demo", policy).await;
+
+    let mut removed = report.removed_resources.clone();
+    removed.sort();
+    assert_eq!(removed, vec!["api", "job_done", "job_failed"], "{report:?}");
+    assert!(report.is_clean(), "report should be clean: {report:?}");
+    assert!(
+        runtime
+            .list_managed("demo")
+            .await
+            .expect("listing succeeds")
+            .is_empty(),
+        "no container should remain on the daemon"
     );
 }

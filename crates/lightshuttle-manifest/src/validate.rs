@@ -23,7 +23,7 @@ use indexmap::IndexMap;
 
 use crate::error::{ManifestError, Result};
 use crate::interpolate::{InterpolationContext, Interpolator, Reference};
-use crate::model::{Command, Healthcheck, Manifest, ResourceKind};
+use crate::model::{Command, Healthcheck, Manifest, ResourceKind, StartMode};
 
 const NAME_PATTERN: &str = "^[a-z][a-z0-9_-]{0,31}$";
 const DATABASE_PATTERN: &str = "^[a-z][a-z0-9_]{0,62}$";
@@ -66,6 +66,7 @@ impl Manifest {
 
         check_volumes_are_literal(self)?;
         validate_dependency_graph(&self.resources)?;
+        validate_automatic_does_not_depend_on_manual(self)?;
         validate_process_dependencies(&self.resources)?;
         validate_references(self)?;
         validate_dashboard(self)?;
@@ -98,6 +99,33 @@ fn check_volumes_are_literal(manifest: &Manifest) -> Result<()> {
                 resource: name.clone(),
                 mapping: mapping.clone(),
             });
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an automatic resource that depends, directly or through a
+/// `${resources.x.*}` reference, on a manual one.
+///
+/// Only direct edges of the merged graph are checked: any chain from an
+/// automatic resource down to a manual one contains a direct
+/// automatic-to-manual edge, which is the one named in the error.
+fn validate_automatic_does_not_depend_on_manual(manifest: &Manifest) -> Result<()> {
+    for (name, kind) in &manifest.resources {
+        if kind.start_mode() != StartMode::Automatic {
+            continue;
+        }
+        for dependency in kind.merged_dependencies(name) {
+            let is_manual = manifest
+                .resources
+                .get(dependency.as_str())
+                .is_some_and(|target| target.start_mode() == StartMode::Manual);
+            if is_manual {
+                return Err(ManifestError::AutomaticDependsOnManual {
+                    resource: name.clone(),
+                    dependency,
+                });
+            }
         }
     }
     Ok(())

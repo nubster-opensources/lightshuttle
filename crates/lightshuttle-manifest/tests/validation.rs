@@ -286,3 +286,97 @@ resources:
         "got: {err:?}"
     );
 }
+
+fn api_and_job(api_start: &str, job_start: &str, api_extra: &str) -> String {
+    format!(
+        r"
+project:
+  name: app
+resources:
+  job:
+    container:
+      image: alpine
+      start: {job_start}
+  api:
+    container:
+      image: alpine
+      start: {api_start}
+{api_extra}"
+    )
+}
+
+#[test]
+fn automatic_depending_on_manual_is_refused() {
+    let yaml = api_and_job("automatic", "manual", "      depends_on: [job]\n");
+    let err = Manifest::parse(&yaml).expect_err("automatic -> manual must be refused");
+    assert!(
+        matches!(
+            &err,
+            ManifestError::AutomaticDependsOnManual { resource, dependency }
+                if resource == "api" && dependency == "job"
+        ),
+        "got: {err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("`api`") && message.contains("`job`") && message.contains("start: manual"),
+        "the message must name both resources and the fix, got: {message}"
+    );
+}
+
+#[test]
+fn automatic_depending_on_manual_through_placeholder_is_refused() {
+    let yaml = r#"
+project:
+  name: app
+resources:
+  job:
+    process:
+      command: [node, job.js]
+      start: manual
+      port: 7000
+  api:
+    container:
+      image: alpine
+      env:
+        JOB_HOST: "${resources.job.host}"
+"#;
+    let err = Manifest::parse(yaml)
+        .expect_err("an implicit automatic -> manual dependency must be refused");
+    assert!(
+        matches!(
+            &err,
+            ManifestError::AutomaticDependsOnManual { resource, dependency }
+                if resource == "api" && dependency == "job"
+        ),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn manual_depending_on_automatic_is_accepted() {
+    let yaml = api_and_job("manual", "automatic", "      depends_on: [job]\n");
+    Manifest::parse(&yaml).expect("manual -> automatic is the normal on-demand shape");
+}
+
+#[test]
+fn manual_chain_is_accepted() {
+    let yaml = r"
+project:
+  name: app
+resources:
+  base:
+    postgres: {}
+  first:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [base]
+  second:
+    container:
+      image: alpine
+      start: manual
+      depends_on: [first]
+";
+    Manifest::parse(yaml).expect("a chain of manual resources over an automatic one is valid");
+}

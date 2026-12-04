@@ -69,6 +69,7 @@ pub fn lower(manifest: &Manifest) -> Result<ExportModel> {
         services.push(ExportService {
             spec,
             depends_on: kind.depends_on().to_vec(),
+            start: kind.start_mode(),
         });
     }
 

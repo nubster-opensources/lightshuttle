@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{command::Command, healthcheck::Healthcheck, port::PortMapping};
+use super::{command::Command, healthcheck::Healthcheck, port::PortMapping, start_mode::StartMode};
 
 /// Configuration of a `dockerfile` resource built locally before being run.
 ///
@@ -101,6 +101,12 @@ pub struct DockerfileConfig {
     /// Validated by [`crate::Manifest::validate`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+
+    /// When `lightshuttle up` starts this resource: `automatic` (the
+    /// default) or `manual`, in which case the resource is registered but
+    /// left stopped until started on request.
+    #[serde(default, skip_serializing_if = "StartMode::is_automatic")]
+    pub start: StartMode,
 }
 
 fn default_dockerfile() -> String {
@@ -131,6 +137,7 @@ impl DockerfileConfig {
             working_dir: None,
             healthcheck: None,
             depends_on: Vec::new(),
+            start: StartMode::default(),
         }
     }
 }

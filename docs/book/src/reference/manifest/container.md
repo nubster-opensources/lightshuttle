@@ -20,6 +20,7 @@ See [`crate::DockerfileConfig`] for the locally-built equivalent.
 | `image` | string | yes |  | Full image reference including the tag, e.g. `"nginx:1.25-alpine"`. |
 | `ports` | array of [PortMapping](common-types.md#portmapping) | no |  | Port mappings between the host and the container. Each element is a [`PortMapping`]: either a bare container port (mirrored on the host), a full `"host:container"` string, or an object `{ mapping, scheme }` stating how the published address is presented. The address is shown on the dashboard and by `lightshuttle up`. |
 | `secrets` | map of string | no |  | Sensitive environment variables injected at runtime. These values behave like `env` during local execution, but production exporters replace them with placeholders instead of writing their contents to Compose, Kubernetes or Helm artifacts. |
+| `start` | [StartMode](common-types.md#startmode) | no |  | When `lightshuttle up` starts this resource: `automatic` (the default) or `manual`, in which case the resource is registered but left stopped until started on request. |
 | `volumes` | array of string | no |  | Volume mappings in `"host:container"` or `"named:container"` form. Relative host paths (starting with `.`) are resolved against the manifest directory by [`crate::Manifest::resolve_host_paths`] before they reach the runtime. Mappings are taken literally and never interpolated: a mapping containing `${` is refused at load time. |
 | `working_dir` | string | no |  | Optional working directory override inside the container. |
 

@@ -8,9 +8,9 @@
 //! dependencies, which allows the [`crate::LifecycleManager`] to start
 //! independent branches in parallel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use lightshuttle_manifest::{Manifest, ResourceKind};
+use lightshuttle_manifest::{Manifest, ResourceKind, StartMode};
 
 use crate::lifecycle::error::LifecycleError;
 use lightshuttle_spec::image_label;
@@ -42,6 +42,8 @@ pub struct PlanNode {
     pub resource: ResourceKind,
     /// Names of resources this one depends on.
     pub depends_on: Vec<String>,
+    /// When `up` starts this resource, mirrored from the manifest.
+    pub start_mode: StartMode,
 }
 
 impl PlanNode {
@@ -221,6 +223,7 @@ impl LifecyclePlan {
                     kind,
                     project: project.to_owned(),
                     image_label,
+                    start_mode: resource.start_mode(),
                     resource,
                     depends_on: dependencies,
                 }
@@ -255,5 +258,55 @@ impl LifecyclePlan {
         }
         out.sort_unstable();
         out
+    }
+
+    /// Transitive dependencies of `name`, in topological order.
+    ///
+    /// The result never contains `name` itself. A dependency always precedes
+    /// the resources that need it.
+    #[must_use]
+    pub fn dependencies_closure(&self, name: &str) -> Vec<&str> {
+        let reached = Self::reach(name, |resource| {
+            self.edges
+                .get(resource)
+                .map(|dependencies| dependencies.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        });
+        self.in_topological_order(&reached)
+    }
+
+    /// Transitive dependents of `name`, in topological order.
+    ///
+    /// The result never contains `name` itself. A dependent always follows
+    /// the resources it needs.
+    #[must_use]
+    pub fn dependents_closure(&self, name: &str) -> Vec<&str> {
+        let reached = Self::reach(name, |resource| self.dependents_of(resource));
+        self.in_topological_order(&reached)
+    }
+
+    /// Every resource reachable from `start` by repeatedly following
+    /// `neighbours`, `start` itself excluded.
+    fn reach<'plan>(
+        start: &str,
+        neighbours: impl Fn(&str) -> Vec<&'plan str>,
+    ) -> HashSet<&'plan str> {
+        let mut reached: HashSet<&str> = HashSet::new();
+        let mut pending: Vec<&str> = neighbours(start);
+        while let Some(resource) = pending.pop() {
+            if resource != start && reached.insert(resource) {
+                pending.extend(neighbours(resource));
+            }
+        }
+        reached
+    }
+
+    /// The members of `selected`, in the plan's topological order.
+    fn in_topological_order(&self, selected: &HashSet<&str>) -> Vec<&str> {
+        self.nodes
+            .iter()
+            .map(|node| node.name.as_str())
+            .filter(|name| selected.contains(name))
+            .collect()
     }
 }

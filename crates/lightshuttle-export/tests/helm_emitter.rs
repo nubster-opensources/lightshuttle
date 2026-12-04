@@ -545,3 +545,74 @@ resources:
         args[0]
     );
 }
+
+const MANUAL_STACK: &str = r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+  api:
+    container:
+      image: alpine:3.20
+      depends_on: [db]
+  job:
+    container:
+      image: alpine:3.20
+      start: manual
+      depends_on: [db]
+";
+
+#[test]
+fn manual_values_have_zero_replicas() {
+    let a = artifacts(MANUAL_STACK);
+    let values: serde_norway::Value =
+        serde_norway::from_str(file(&a, "values.yaml")).expect("values are valid YAML");
+
+    assert_eq!(
+        values["services"]["job"]["replicas"].as_u64(),
+        Some(0),
+        "{values:?}"
+    );
+    assert_eq!(
+        values["services"]["api"]["replicas"].as_u64(),
+        Some(1),
+        "{values:?}"
+    );
+}
+
+/// Lints a chart holding a manual service with the real `helm` CLI. Ignored
+/// by default: it needs Helm on the host.
+#[test]
+#[ignore = "requires helm on the host"]
+fn manual_output_passes_helm_lint() {
+    use std::io::Write;
+
+    if !common::tool_available("helm") {
+        eprintln!("skipping: helm not found on PATH");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let chart = dir.path().join("chart");
+    for f in &artifacts(MANUAL_STACK).files {
+        let path = chart.join(&f.path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::File::create(&path)
+            .and_then(|mut file| file.write_all(f.contents.as_bytes()))
+            .expect("write chart file");
+    }
+
+    let output = std::process::Command::new("helm")
+        .arg("lint")
+        .arg(&chart)
+        .output()
+        .expect("helm runs");
+    assert!(
+        output.status.success(),
+        "helm lint rejected the manual chart:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

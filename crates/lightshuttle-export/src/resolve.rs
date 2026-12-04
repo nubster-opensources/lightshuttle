@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use lightshuttle_manifest::{DnsName, ExportConfig, ImagePullPolicy};
+use lightshuttle_manifest::{DnsName, ExportConfig, ImagePullPolicy, StartMode};
 use lightshuttle_spec::{Argument, ContainerSpec};
 
 use crate::error::Result;
@@ -211,38 +211,64 @@ pub fn enabled_for(target: Target, resource: &str, export: Option<&ExportConfig>
 
 /// Returns the replica count for `resource` on `target`.
 ///
-/// Resolution order: per-resource override -> per-target default -> `1`.
-/// Compose has no replica concept and always returns `1` regardless of any
-/// override.
+/// Resolution order: per-resource override -> `0` for a manual resource ->
+/// per-target default -> `1`. A manual resource is not meant to run until
+/// someone asks, so the target-wide default never wakes it; only an explicit
+/// per-resource count does. Compose has no replica concept and always
+/// returns `1` regardless of any override: a manual service stays down
+/// through its `manual` profile instead.
 ///
 /// ```rust
 /// use lightshuttle_export::{Target, resolve::replicas_for};
+/// use lightshuttle_manifest::StartMode;
 ///
 /// // Defaults to 1 when no export config is provided.
-/// assert_eq!(replicas_for(Target::Kubernetes, "api", None), 1);
-/// assert_eq!(replicas_for(Target::Compose, "api", None), 1);
+/// assert_eq!(replicas_for(Target::Kubernetes, "api", StartMode::Automatic, None), 1);
+/// assert_eq!(replicas_for(Target::Compose, "api", StartMode::Automatic, None), 1);
+/// // A manual resource stays down until someone asks.
+/// assert_eq!(replicas_for(Target::Kubernetes, "job", StartMode::Manual, None), 0);
 /// ```
 #[must_use]
-pub fn replicas_for(target: Target, resource: &str, export: Option<&ExportConfig>) -> u32 {
+pub fn replicas_for(
+    target: Target,
+    resource: &str,
+    start: StartMode,
+    export: Option<&ExportConfig>,
+) -> u32 {
+    let fallback = match start {
+        StartMode::Automatic => None,
+        StartMode::Manual => Some(0),
+    };
+    let default_for = |target_default: Option<u32>| match fallback {
+        Some(count) => count,
+        None => target_default.unwrap_or(DEFAULT_REPLICAS),
+    };
     let Some(export) = export else {
-        return DEFAULT_REPLICAS;
+        return match target {
+            Target::Compose => DEFAULT_REPLICAS,
+            Target::Kubernetes | Target::Helm => default_for(None),
+        };
     };
     match target {
         Target::Compose => DEFAULT_REPLICAS,
-        Target::Kubernetes => export.kubernetes.as_ref().map_or(DEFAULT_REPLICAS, |t| {
-            t.resources
-                .get(resource)
-                .and_then(|r| r.replicas)
-                .or(t.replicas)
-                .unwrap_or(DEFAULT_REPLICAS)
-        }),
-        Target::Helm => export.helm.as_ref().map_or(DEFAULT_REPLICAS, |t| {
-            t.resources
-                .get(resource)
-                .and_then(|r| r.replicas)
-                .or(t.replicas)
-                .unwrap_or(DEFAULT_REPLICAS)
-        }),
+        Target::Kubernetes => export.kubernetes.as_ref().map_or_else(
+            || default_for(None),
+            |t| {
+                t.resources
+                    .get(resource)
+                    .and_then(|r| r.replicas)
+                    .unwrap_or_else(|| default_for(t.replicas))
+            },
+        ),
+        Target::Helm => export.helm.as_ref().map_or_else(
+            || default_for(None),
+            |t| {
+                t.resources
+                    .get(resource)
+                    .and_then(|r| r.replicas)
+                    .unwrap_or_else(|| default_for(t.replicas))
+            },
+        ),
     }
 }
 

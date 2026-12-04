@@ -92,6 +92,9 @@ const REPLACED_GROUP_GRACE: Duration = Duration::from_secs(10);
 /// down cleanly, and the caller is waiting on the failure.
 const ABANDONED_START_GRACE: Duration = Duration::ZERO;
 
+/// How often [`ProcessRuntime::wait_exit`] looks at the process.
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Stops the group behind `process`, allowing `grace`.
 ///
 /// With sole ownership the child is stopped and reaped, which is the only
@@ -267,6 +270,30 @@ impl ProcessRuntime {
             // an observation.
             None => ContainerStatus::Running,
         })
+    }
+
+    /// Wait until the process behind `id` ends on its own, then report how.
+    ///
+    /// Resolves with the exit code, or `None` when a signal ended it. The
+    /// process handle is held only for the length of one poll, never across
+    /// the sleep: a [`ProcessRuntime::stop`] arriving meanwhile then owns the
+    /// handle alone and reaps the child, and this wait fails with
+    /// [`RuntimeError::ProcessNotSupervised`] on its next poll, since a
+    /// stopped process is no longer supervised.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime, or stops
+    /// being supervised while this wait is in flight.
+    pub async fn wait_exit(&self, id: &ResourceId) -> Result<Option<i32>> {
+        loop {
+            let exit = self.process_of(id)?.exit();
+            match exit {
+                Some(ProcessExit::Code(code)) => return Ok(Some(code)),
+                Some(ProcessExit::Signal(_)) => return Ok(None),
+                None => tokio::time::sleep(EXIT_POLL_INTERVAL).await,
+            }
+        }
     }
 
     /// Logs of the process behind `id`, replayed and then followed.

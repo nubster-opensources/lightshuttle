@@ -83,17 +83,49 @@ impl ApiError {
         }
     }
 
-    /// Build a 409 response for a restart that conflicts with one already
-    /// in flight for the same resource.
+    /// Build a 409 response for an operation that conflicts with one already
+    /// in flight on the same resource, or on one it needs.
     ///
     /// The serialised body is
-    /// `{"error":"restart already in progress","resource":"<name>"}`.
+    /// `{"error":"operation already in progress","resource":"<name>"}`.
     #[must_use]
-    pub fn restart_in_progress(name: impl Into<String>) -> Self {
+    pub fn operation_in_progress(name: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
             body: ApiErrorBody {
-                error: "restart already in progress".to_owned(),
+                error: "operation already in progress".to_owned(),
+                resource: Some(name.into()),
+            },
+        }
+    }
+
+    /// Build a 409 response for an operation the current status of the
+    /// resource refuses, such as a start on a running resource.
+    ///
+    /// The serialised body is
+    /// `{"error":"resource is <status>","resource":"<name>"}`.
+    #[must_use]
+    pub fn invalid_transition(name: impl Into<String>, status: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            body: ApiErrorBody {
+                error: format!("resource is {status}"),
+                resource: Some(name.into()),
+            },
+        }
+    }
+
+    /// Build a 409 response for an operation refused because a dependency of
+    /// the resource is stopped or failed.
+    ///
+    /// The serialised body is
+    /// ``{"error":"dependency `<dependency>` is not running","resource":"<name>"}``.
+    #[must_use]
+    pub fn dependency_not_ready(name: impl Into<String>, dependency: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            body: ApiErrorBody {
+                error: format!("dependency `{dependency}` is not running"),
                 resource: Some(name.into()),
             },
         }
@@ -119,7 +151,14 @@ impl From<LifecycleHandleError> for ApiError {
         match err {
             LifecycleHandleError::UnknownResource(name) => Self::unknown_resource(name),
             LifecycleHandleError::NotSupported(op) => Self::not_supported(op),
-            LifecycleHandleError::RestartInProgress(name) => Self::restart_in_progress(name),
+            LifecycleHandleError::OperationInProgress(name) => Self::operation_in_progress(name),
+            LifecycleHandleError::InvalidTransition { resource, status } => {
+                Self::invalid_transition(resource, &status)
+            }
+            LifecycleHandleError::DependencyNotReady {
+                resource,
+                dependency,
+            } => Self::dependency_not_ready(resource, &dependency),
             LifecycleHandleError::Runtime(e) => Self::runtime(e.to_string()),
         }
     }

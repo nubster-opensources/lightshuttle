@@ -73,13 +73,36 @@ pub enum LifecycleError {
     #[error("resource `{0}` not found in the current plan")]
     ResourceNotFound(String),
 
-    /// A restart was requested while another restart of the same resource
-    /// is still running. Restarts are serialized per resource so a fresh
-    /// container is never removed by a competing restart.
-    #[error("a restart of resource `{resource}` is already in progress")]
-    RestartInProgress {
-        /// Resource whose restart is already in flight.
+    /// An operation was requested on a resource while another operation
+    /// holds it, or one of the resources the operation needs. Operations are
+    /// admitted all or nothing and never wait, so a fresh container is never
+    /// removed by a competing operation and two operations never deadlock.
+    #[error("an operation on resource `{resource}` is already in progress")]
+    OperationInProgress {
+        /// Resource that is held by an operation in flight.
         resource: String,
+    },
+
+    /// The requested operation does not apply to the current status of the
+    /// resource, such as a start on a running resource or a stop on a
+    /// stopped one.
+    #[error("resource `{resource}` is {status}")]
+    InvalidTransition {
+        /// Resource the operation was requested on.
+        resource: String,
+        /// Status that refuses the operation, in lowercase.
+        status: String,
+    },
+
+    /// A dependency of the resource is stopped, so waiting for it would never
+    /// end. Raised instead of waiting for a dependency that cannot become
+    /// ready by itself.
+    #[error("dependency `{dependency}` of `{resource}` is stopped")]
+    DependencyStopped {
+        /// Resource whose start was blocked.
+        resource: String,
+        /// Dependency that is stopped.
+        dependency: String,
     },
 
     /// One or more `${env.VAR}` references in the manifest cannot be

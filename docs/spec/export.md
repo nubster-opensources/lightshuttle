@@ -59,7 +59,10 @@ export:
 ```
 
 A per-resource value wins over the per-target value, which falls back to
-the documented default. Exclusion is expressed once, with
+the documented default. A resource declared `start: manual` is the
+exception: it is exported down. Without a per-resource `replicas`, a manual
+resource has `0` replicas on Kubernetes and Helm whatever the per-target
+`replicas` says, and only an explicit per-resource count wakes it. Exclusion is expressed once, with
 `resources.<name>.enabled: false`; there is no separate exclude list.
 
 ## Target matrix
@@ -158,6 +161,9 @@ One service per enabled resource, keyed by the resource name.
 - Published ports default to a `127.0.0.1` host bind, preserving the
   not-exposed-by-default posture of `lightshuttle up`. A manifest port
   with an explicit `address:host:container` form keeps that address.
+- A resource declared `start: manual` carries `profiles: ["manual"]`, so
+  `docker compose up` leaves it down until it is asked for by name or with
+  `--profile manual`.
 - `depends_on` uses the long form with `condition: service_healthy`.
 - Named volumes are declared in the top-level `volumes:` block.
 - Sensitive environment keys use `${KEY}` references and must be supplied to
@@ -175,7 +181,8 @@ Per enabled resource: a `Deployment`, a `ClusterIP` `Service`, a
 `PersistentVolumeClaim` per named volume. A `Namespace` is emitted once.
 
 - `replicas` and `imagePullPolicy` come from the resolved `export:`
-  values.
+  values. A manual resource gets `replicas: 0` unless its own `replicas`
+  says otherwise.
 - Environment is referenced with `envFrom` against the `ConfigMap` and
   `Secret`.
 - The manifest healthcheck maps to a `readinessProbe` and a

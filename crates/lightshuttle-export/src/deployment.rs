@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lightshuttle_manifest::StartMode;
 use lightshuttle_spec::{Argument, ContainerSpec, ImageSource};
 
 use crate::error::{ExportError, Result};
@@ -42,6 +43,8 @@ pub(crate) struct RenderedService {
     /// Names of the resources this service depends on, carried through from
     /// the lowered model.
     pub(crate) depends_on: Vec<String>,
+    /// When `up` starts the resource, carried through from the lowered model.
+    pub(crate) start: StartMode,
     /// Whether the rendered image reference carries a deployment variable.
     ///
     /// Helm reads it to decide between publishing `repository`/`tag` and
@@ -118,6 +121,7 @@ pub(crate) fn render_for_target(model: &ExportModel, target: Target) -> Result<R
         services.push(RenderedService {
             spec,
             depends_on: service.depends_on.clone(),
+            start: service.start,
             image_has_variables,
             env_with_variables,
             template_actions,

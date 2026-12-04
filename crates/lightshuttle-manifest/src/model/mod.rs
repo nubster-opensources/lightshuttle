@@ -32,6 +32,8 @@ pub mod process;
 pub mod redis;
 /// Resource kind enumeration.
 pub mod resource;
+/// When a resource is started by `up`.
+pub mod start_mode;
 /// Volume persistence specification.
 pub mod volume;
 
@@ -52,4 +54,5 @@ pub use postgres::PostgresConfig;
 pub use process::{ProcessConfig, ProcessPort};
 pub use redis::RedisConfig;
 pub use resource::ResourceKind;
+pub use start_mode::StartMode;
 pub use volume::Volume;

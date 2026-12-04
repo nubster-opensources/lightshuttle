@@ -320,3 +320,71 @@ resources:
         "the Kubernetes emitter must never apply the Helm escape, got:\n{svc}"
     );
 }
+
+const MANUAL_STACK: &str = r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+  api:
+    container:
+      image: alpine:3.20
+      depends_on: [db]
+  job:
+    container:
+      image: alpine:3.20
+      start: manual
+      depends_on: [db]
+";
+
+#[test]
+fn manual_deployment_has_zero_replicas() {
+    let a = artifacts(MANUAL_STACK);
+
+    assert!(
+        file(&a, "job.yaml").contains("replicas: 0"),
+        "got:\n{}",
+        file(&a, "job.yaml")
+    );
+    assert!(file(&a, "api.yaml").contains("replicas: 1"));
+}
+
+/// Validates the manual stack with `kubeconform`. Ignored by default: it
+/// needs the tool on the host.
+#[test]
+#[ignore = "requires kubeconform on the host"]
+fn manual_output_passes_kubeconform() {
+    if !common::tool_available("kubeconform") {
+        eprintln!("skipping: kubeconform not found on PATH");
+        return;
+    }
+
+    let a = artifacts(MANUAL_STACK);
+    for f in &a.files {
+        let output = std::process::Command::new("kubeconform")
+            .args(["-strict", "-summary", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .expect("stdin")
+                    .write_all(f.contents.as_bytes())?;
+                child.wait_with_output()
+            })
+            .expect("kubeconform runs");
+        assert!(
+            output.status.success(),
+            "kubeconform rejected {}:\n{}\n{}",
+            f.path.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

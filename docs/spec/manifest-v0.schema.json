@@ -179,6 +179,10 @@
             "type": "string"
           }
         },
+        "start": {
+          "description": "When `lightshuttle up` starts this resource: `automatic` (the\ndefault) or `manual`, in which case the resource is registered but\nleft stopped until started on request.",
+          "$ref": "#/$defs/StartMode"
+        },
         "volumes": {
           "description": "Volume mappings in `\"host:container\"` or `\"named:container\"` form.\n\nRelative host paths (starting with `.`) are resolved against the\nmanifest directory by [`crate::Manifest::resolve_host_paths`] before\nthey reach the runtime.\n\nMappings are taken literally and never interpolated: a mapping\ncontaining `${` is refused at load time.",
           "type": "array",
@@ -315,6 +319,10 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "start": {
+          "description": "When `lightshuttle up` starts this resource: `automatic` (the\ndefault) or `manual`, in which case the resource is registered but\nleft stopped until started on request.",
+          "$ref": "#/$defs/StartMode"
         },
         "target": {
           "description": "Multi-stage build target passed to `docker build --target`.",
@@ -782,6 +790,10 @@
             }
           ]
         },
+        "start": {
+          "description": "When `lightshuttle up` starts this resource: `automatic` (the\ndefault) or `manual`, in which case the resource is registered but\nleft stopped until started on request.",
+          "$ref": "#/$defs/StartMode"
+        },
         "working_dir": {
           "description": "Working directory the process starts in.\n\nA relative path is resolved against the manifest directory, not\nagainst the directory the command was invoked from, so the same\nmanifest behaves identically wherever it is run from.",
           "type": [
@@ -990,6 +1002,21 @@
           "required": [
             "process"
           ]
+        }
+      ]
+    },
+    "StartMode": {
+      "description": "When a resource is started by `lightshuttle up`.\n\nCorresponds to the `start:` key of a `container`, `dockerfile` or\n`process` resource. The default is [`StartMode::Automatic`].",
+      "oneOf": [
+        {
+          "description": "Started by `up`, in dependency order. The default.",
+          "type": "string",
+          "const": "automatic"
+        },
+        {
+          "description": "Registered by `up` but left stopped until started on request.",
+          "type": "string",
+          "const": "manual"
         }
       ]
     },

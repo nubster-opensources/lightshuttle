@@ -193,6 +193,13 @@ Two forms are accepted: a bare integer, or an object
 presented. A reference such as `${resources.name.port}` always renders the
 number, whatever the form.
 
+## StartMode
+
+When a resource is started by `lightshuttle up`.
+
+Corresponds to the `start:` key of a `container`, `dockerfile` or
+`process` resource. The default is [`StartMode::Automatic`].
+
 ## Volume
 
 Volume persistence specification for a managed resource.
