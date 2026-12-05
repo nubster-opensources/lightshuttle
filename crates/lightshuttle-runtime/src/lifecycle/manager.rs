@@ -51,7 +51,7 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
-    outputs_for_consumer, published_addresses,
+    outputs_for_consumer, pin_generated_secrets, published_addresses,
 };
 
 /// Default healthcheck timeout, applied when the manifest does not
@@ -69,7 +69,8 @@ const DEFAULT_HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// know, and a process depending on a database would receive a Docker DNS name
 /// it cannot resolve, with no error to show for it.
 ///
-/// The resource carried here is the one that survived its own interpolation, so
+/// The resource carried here is the one that survived its own interpolation,
+/// with any generated password already pinned, so
 /// rendering it again for each consumer cannot lose a value resolved from the
 /// environment.
 #[derive(Debug, Clone)]
@@ -886,6 +887,11 @@ async fn start_one<R: ResourceRuntime + 'static>(
 /// `${` in them, so they reach their parser exactly as written. The same
 /// field walk drives scanning and this substitution, so the two cannot drift.
 ///
+/// A password the manifest does not declare is drawn here, right after
+/// interpolation and before lowering, and the returned resource carries it.
+/// The database container and every consumer rendering that resource later
+/// therefore read the same value (#395).
+///
 /// Returns the resolved resource or a human-readable diagnostic when an
 /// interpolation references an unknown resource, property or environment
 /// variable, or when lowering the resolved resource fails.
@@ -923,6 +929,10 @@ fn interpolate_lower_and_inject(
     resolved_resource
         .interpolate_in_place(&interpolator)
         .map_err(|e| e.to_string())?;
+
+    // Draw the generated password now, once for this run: the lowering below
+    // and every consumer rendering the stored resource then read the same one.
+    pin_generated_secrets(&mut resolved_resource);
 
     // Lower the fully resolved resource to its spec and outputs.
     let mut resolved =

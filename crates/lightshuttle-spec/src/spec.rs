@@ -1106,7 +1106,7 @@ fn parse_duration(input: &str) -> Result<Duration> {
 /// `I`, `l`). The password is for local development and is surfaced
 /// through `lightshuttle ps`; production export still requires an
 /// explicit password.
-fn generate_random_password() -> String {
+pub(crate) fn generate_random_password() -> String {
     use rand::RngExt;
 
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
