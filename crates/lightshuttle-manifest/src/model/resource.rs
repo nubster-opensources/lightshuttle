@@ -226,9 +226,9 @@ impl ResourceKind {
                 // here.
                 out.extend(c.command.iter_mut());
                 out.extend(c.env.values_mut());
-                if let Some(working_dir) = c.working_dir.as_mut() {
-                    out.push(working_dir);
-                }
+                // `working_dir` is deliberately absent: a process working
+                // directory is taken literally and refused at validation when
+                // it contains `${`.
             }
         }
         out

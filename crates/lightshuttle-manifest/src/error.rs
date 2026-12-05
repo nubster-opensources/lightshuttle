@@ -197,8 +197,42 @@ pub enum ManifestError {
         consumer: String,
         /// Referenced `process` resource.
         target: String,
-        /// Property the reference asked for (`host`, `url` or `port`).
+        /// Property the reference asked for (`host` or `port`).
         property: String,
+    },
+
+    /// A resource references `url` of a `process`.
+    ///
+    /// A process declares a port, not a protocol, so it exposes no `url`
+    /// output. The reference is refused whether or not the process declares a
+    /// `port`, and before the portless check, so the message names the real
+    /// problem.
+    #[error(
+        "resource `{consumer}` references `url` of process `{target}`: a process declares a port, not a protocol; build the address from `${{resources.{target}.host}}` and `${{resources.{target}.port}}`"
+    )]
+    ProcessUrlReference {
+        /// Resource making the reference.
+        consumer: String,
+        /// Referenced `process` resource.
+        target: String,
+    },
+
+    /// A `process` `working_dir` carries a `${...}` expression, the escaped
+    /// `${{ }}` form included.
+    ///
+    /// A process working directory is a host path, anchored on the manifest
+    /// directory and checked for `..` by `resolve_host_paths` before
+    /// interpolation runs, so a value resolved afterwards would bypass that
+    /// check. The escape is refused too: the value never reaches the
+    /// interpolator, so it has no meaning there.
+    #[error(
+        "working_dir `{working_dir}` on process `{resource}` contains `${{`: a process working directory is not interpolated, write the path literally"
+    )]
+    InterpolatedWorkingDir {
+        /// Process resource whose `working_dir` is in error.
+        resource: String,
+        /// The offending `working_dir`, verbatim.
+        working_dir: String,
     },
 
     /// A `process` resource depends on a container that publishes no port.

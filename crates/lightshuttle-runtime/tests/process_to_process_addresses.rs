@@ -148,7 +148,7 @@ resources:
 /// anything starts, and names the process that has no port.
 #[test]
 fn a_reference_to_the_address_of_a_process_without_a_port_is_refused_naming_it() {
-    for property in ["port", "url", "host"] {
+    for property in ["port", "host"] {
         let yaml = format!(
             r#"
 project:
