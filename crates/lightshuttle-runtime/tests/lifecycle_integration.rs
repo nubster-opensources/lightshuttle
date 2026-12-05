@@ -113,3 +113,87 @@ async fn manual_resource_ends_on_its_own_and_starts_again_on_a_real_daemon() {
     second.expect("second start succeeds: no name conflict with the exited container");
     cleanup.expect("the stack is cleaned up");
 }
+
+const GENERATED_PASSWORD_STACK: &str = r#"
+project:
+  name: lightshuttle_it_genpw
+resources:
+  db:
+    postgres:
+      version: "16"
+  probe:
+    container:
+      image: postgres:16-alpine
+      depends_on: [db]
+      command: ["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do psql \"$DATABASE_URL\" -c 'select 1' >/dev/null 2>&1 && echo AUTH_OK && sleep 3600; sleep 1; done; echo AUTH_FAIL; sleep 3600"]
+      env:
+        DATABASE_URL: "${resources.db.url}"
+"#;
+
+/// Stops the stack when dropped, so a failed assertion never leaves
+/// containers behind.
+struct StackGuard {
+    manager: Arc<LifecycleManager<DockerRuntime>>,
+}
+
+impl Drop for StackGuard {
+    fn drop(&mut self) {
+        let manager = Arc::clone(&self.manager);
+        let _ = std::thread::spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = runtime.block_on(manager.stop_all(Duration::from_secs(3)));
+            }
+        })
+        .join();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a running Docker daemon"]
+async fn generated_postgres_password_authenticates_its_dependent_on_a_real_daemon() {
+    use futures::StreamExt;
+    use lightshuttle_runtime::ResourceId;
+
+    let manifest = Manifest::parse(GENERATED_PASSWORD_STACK).expect("manifest parses");
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
+    for leftover in ["lightshuttle_it_genpw_probe", "lightshuttle_it_genpw_db"] {
+        runtime
+            .remove(leftover)
+            .await
+            .expect("a leftover container of an earlier run is removed");
+    }
+    let observer = DockerRuntime::connect().expect("Docker daemon reachable");
+
+    let (manager, _events) = LifecycleManager::new(plan, runtime);
+    let manager = Arc::new(manager);
+    let _guard = StackGuard {
+        manager: Arc::clone(&manager),
+    };
+    manager.start_all().await.expect("the stack must start");
+
+    let probe = ResourceId::new("lightshuttle_it_genpw_probe");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let mut text = String::new();
+            if let Ok(mut stream) = observer.logs(&probe, false).await {
+                while let Some(Ok(chunk)) = stream.next().await {
+                    text.push_str(&String::from_utf8_lossy(&chunk.bytes));
+                }
+            }
+            if text.contains("AUTH_OK") {
+                return;
+            }
+            assert!(
+                !text.contains("AUTH_FAIL"),
+                "the dependent could not authenticate against the database"
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the dependent never authenticated before the deadline");
+}
