@@ -11,6 +11,10 @@ use tracing::{info, warn};
 
 use super::{ExitOutcome, load_manifest};
 
+/// Printed when no container daemon answers: the containers of the project, if
+/// any, could not be looked at, which is not the same as there being none.
+const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, no container to stop";
+
 /// Stop and remove every container that carries the project's label, then
 /// tear down the project network.
 ///
@@ -35,14 +39,16 @@ pub(crate) async fn run_with(
     project: &str,
     grace: Duration,
 ) -> Result<ExitOutcome> {
-    // With no daemon answering there is no container this command could stop,
-    // so the container half is skipped instead of reported as a failure. It
-    // also avoids the sweep's retries against a daemon that is not there.
-    // The processes below are reclaimed either way.
+    // With no daemon answering this command cannot stop any container, so the
+    // container half is skipped instead of reported as a failure. The note says
+    // the containers were not checked, not that there are none: on a mixed
+    // project they may well be running. Skipping also avoids the sweep's
+    // retries against a daemon that is not there. The processes below are
+    // reclaimed either way.
     let is_container_sweep_clean = match runtime.list_managed(project).await {
         Err(error) if error.is_daemon_unreachable() => {
             warn!(project, %error, "no container daemon reachable; skipping containers");
-            println!("note: no container daemon reachable, no container to stop");
+            println!("{NO_DAEMON_NOTE}");
             true
         }
         _ => {
@@ -154,7 +160,7 @@ mod tests {
     use lightshuttle_runtime::ProcessSpec;
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
 
-    use super::{ExitOutcome, run_with};
+    use super::{ExitOutcome, NO_DAEMON_NOTE, run_with};
 
     #[cfg(unix)]
     fn long_running_command() -> Vec<String> {
@@ -194,6 +200,38 @@ mod tests {
         assert!(
             matches!(outcome, ExitOutcome::Success),
             "got {outcome:?} instead of success"
+        );
+    }
+
+    /// On a project that also holds a process, "no container to stop" would be
+    /// a claim nobody checked: the note must say the containers were not
+    /// looked at. Standard output is not capturable here, so the text is a
+    /// constant the command prints, and the outcome is asserted next to it.
+    #[tokio::test]
+    async fn down_on_mixed_project_without_daemon_says_containers_were_not_checked() {
+        let tmp = tempfile::tempdir().expect("temp state root is created");
+        let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
+        let spec = ProcessSpec::new(
+            "downmixed_worker".to_owned(),
+            "downmixed".to_owned(),
+            "worker".to_owned(),
+            long_running_command(),
+        );
+        runtime
+            .processes()
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let outcome = run_with(&runtime, "downmixed", Duration::from_millis(200)).await;
+
+        assert!(matches!(
+            outcome.expect("down does not fail on an unreachable daemon"),
+            ExitOutcome::Success
+        ));
+        assert_eq!(
+            NO_DAEMON_NOTE,
+            "note: no container daemon reachable, containers of this project were not checked (check DOCKER_HOST if it should be running)"
         );
     }
 }

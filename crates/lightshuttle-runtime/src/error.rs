@@ -11,6 +11,14 @@ use std::time::Duration;
 /// error type on every return position.
 pub type Result<T> = std::result::Result<T, RuntimeError>;
 
+/// How a process that was expected to stay up ended, for an error message.
+fn describe_unexpected_end(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("exited with status {code} instead of staying up"),
+        None => "was ended by a signal instead of staying up".to_owned(),
+    }
+}
+
 /// Errors raised by a [`crate::ResourceRuntime`] implementation.
 ///
 /// The enum is `#[non_exhaustive]`: it now covers native processes as well as
@@ -137,6 +145,17 @@ pub enum RuntimeError {
         /// Underlying operating system error.
         #[source]
         source: std::io::Error,
+    },
+
+    /// A supervised process ended while it was expected to stay up.
+    ///
+    /// `exit_code` is `None` when the process was ended by a signal.
+    #[error("process `{resource}` {}", describe_unexpected_end(*exit_code))]
+    ProcessExited {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Exit status, or `None` when a signal ended the process.
+        exit_code: Option<i32>,
     },
 
     /// A process group could not be signalled, or did not end.
