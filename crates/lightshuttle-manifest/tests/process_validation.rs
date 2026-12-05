@@ -188,10 +188,16 @@ resources:
         );
         let err =
             Manifest::parse(&yaml).expect_err(&format!("process port `{port}` must be refused"));
+        let mut text = err.to_string();
+        let mut source = std::error::Error::source(&err);
+        while let Some(cause) = source {
+            text.push_str(" | ");
+            text.push_str(&cause.to_string());
+            source = cause.source();
+        }
         assert!(
-            err.to_string()
-                .contains("port `0` cannot be listened on; use 1 to 65535"),
-            "unexpected message for `{port}`: {err}"
+            text.contains("port `0` cannot be listened on; use 1 to 65535"),
+            "unexpected message for `{port}`: {text}"
         );
     }
 }

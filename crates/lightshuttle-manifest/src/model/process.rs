@@ -27,12 +27,13 @@ use super::start_mode::StartMode;
 #[derive(Debug, Clone, Copy, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum ProcessPort {
-    /// Just the port number.
-    Number(u16),
+    /// Just the port number, from 1 to 65535.
+    Number(#[schemars(range(min = 1))] u16),
 
     /// The port number and the scheme of its address.
     Detailed {
-        /// The port number.
+        /// The port number, from 1 to 65535.
+        #[schemars(range(min = 1))]
         port: u16,
         /// Scheme under which the address is presented.
         scheme: PortScheme,
@@ -63,6 +64,15 @@ struct DetailedProcessPort {
 /// an untagged enum.
 struct ProcessPortVisitor;
 
+/// Convert a decoded port number, refusing `0` and anything above 65535.
+fn checked_port<E: de::Error>(value: u64) -> Result<u16, E> {
+    match u16::try_from(value) {
+        Ok(0) => Err(E::custom("port `0` cannot be listened on; use 1 to 65535")),
+        Ok(port) => Ok(port),
+        Err(_) => Err(E::custom(format!("port `{value}` is out of range"))),
+    }
+}
+
 impl<'de> Visitor<'de> for ProcessPortVisitor {
     type Value = ProcessPort;
 
@@ -71,23 +81,22 @@ impl<'de> Visitor<'de> for ProcessPortVisitor {
     }
 
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        u16::try_from(value)
-            .map(ProcessPort::Number)
-            .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+        checked_port(value).map(ProcessPort::Number)
     }
 
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        u16::try_from(value)
-            .map(ProcessPort::Number)
+        u64::try_from(value)
             .map_err(|_| E::custom(format!("port `{value}` is out of range")))
+            .and_then(checked_port)
+            .map(ProcessPort::Number)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        DetailedProcessPort::deserialize(MapAccessDeserializer::new(map)).map(|detailed| {
-            ProcessPort::Detailed {
-                port: detailed.port,
-                scheme: detailed.scheme,
-            }
+        let detailed = DetailedProcessPort::deserialize(MapAccessDeserializer::new(map))?;
+        let port = checked_port(u64::from(detailed.port))?;
+        Ok(ProcessPort::Detailed {
+            port,
+            scheme: detailed.scheme,
         })
     }
 }
@@ -130,6 +139,10 @@ pub struct ProcessConfig {
     /// A relative path is resolved against the manifest directory, not
     /// against the directory the command was invoked from, so the same
     /// manifest behaves identically wherever it is run from.
+    ///
+    /// Taken literally, never interpolated: a value containing `${` is
+    /// refused by [`crate::Manifest::validate`], because the `..` check on a
+    /// host path runs before interpolation and would not see a resolved value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
 
@@ -148,8 +161,8 @@ pub struct ProcessConfig {
     ///
     /// Optional, because a companion that listens on nothing is a legitimate
     /// resource. Omitting it costs one thing only: another resource cannot
-    /// reference this one through `${resources.<name>.host}`, `.url` or
-    /// `.port`, and such a reference is refused by
+    /// reference this one through `${resources.<name>.host}` or
+    /// `${resources.<name>.port}`, and such a reference is refused by
     /// [`crate::Manifest::validate`] rather than guessed at runtime.
     ///
     /// The port is also shown as an address on the dashboard and by

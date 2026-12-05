@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `lightshuttle export compose` writes an IPv6 host address between brackets in a port mapping.
 
 ### Fixed
+- A manifest is now refused at load when it references `${resources.<name>.url}` of a `process` (a process declares a port, not a protocol, and never exposes a `url`), declares `port: 0` on a `process` in either form (the generated schema now states a minimum of 1), or writes a `${` expression in a `process` `working_dir` (taken literally, so the `..` check on host paths cannot be bypassed by a resolved value). New `ManifestError` variants `ProcessUrlReference` and `InterpolatedWorkingDir`.
 - A `postgres` resource declaring no `password` handed its dependents a different password from the one its own container was started with, so `${resources.db.password}`, `${resources.db.url}` and `LSH_DB_*` never authenticated (#395). The password is now drawn once per run and shared by the database and every consumer; a restart draws a new one for the whole run.
 - A `ports` entry with an empty host address, such as `":8080:80"`, published the port on every interface of the machine instead of the loopback default, since the container daemon reads an empty host IP as "all interfaces". It is now refused when the resource is lowered (#386).
 - A resource name declared twice under `resources` silently kept the last declaration and dropped the first. It is now refused, naming the resource (#386).

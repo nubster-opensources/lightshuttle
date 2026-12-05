@@ -7,8 +7,9 @@
 //! 1. Name pattern check for the project name and every resource name.
 //! 2. Kind-specific checks (required fields, database name pattern,
 //!    healthcheck duration syntax).
-//! 3. Volume literal check (a `container` or `dockerfile` volume mapping
-//!    containing `${` is refused: volumes are never interpolated).
+//! 3. Literal checks (a `container` or `dockerfile` volume mapping, or a
+//!    `process` `working_dir`, containing `${` is refused: they are never
+//!    interpolated).
 //! 4. Dependency graph check (unknown references, cycle detection via
 //!    depth-first search with three-colour marking).
 //! 5. Interpolation reference check (unknown `${resources.name.property}`
@@ -48,10 +49,12 @@ impl Manifest {
     ///   healthcheck durations for all kinds.
     /// - No `container` or `dockerfile` volume mapping contains `${`: volumes
     ///   are taken literally and never interpolated.
+    /// - No `process` `working_dir` contains `${`: it is taken literally too.
     /// - No cycles in the `depends_on` graph.
     /// - No `process` depends on a container that publishes no port.
     /// - All `${resources.name.*}` interpolations reference existing resources,
-    ///   and none asks an address of a `process` that declares no `port`.
+    ///   none asks `url` of a `process`, and none asks an address (`host` or
+    ///   `port`) of a `process` that declares no `port`.
     /// - `dashboard.port` is not `0`.
     /// - All resource keys inside `export.*.resources` exist in the manifest.
     ///
@@ -65,6 +68,7 @@ impl Manifest {
         }
 
         check_volumes_are_literal(self)?;
+        check_working_dir_is_literal(self)?;
         validate_dependency_graph(&self.resources)?;
         validate_automatic_does_not_depend_on_manual(self)?;
         validate_process_dependencies(&self.resources)?;
@@ -98,6 +102,32 @@ fn check_volumes_are_literal(manifest: &Manifest) -> Result<()> {
             return Err(ManifestError::InterpolatedVolume {
                 resource: name.clone(),
                 mapping: mapping.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuse any `process` `working_dir` containing `${`.
+///
+/// A process working directory is a host path, anchored on the manifest
+/// directory and checked for `..` by `resolve_host_paths` before interpolation
+/// runs, so a value resolved afterwards would bypass that check. The escaped
+/// `${{` form is refused too: the value never reaches the interpolator. The
+/// first offending process, in manifest order, is reported.
+fn check_working_dir_is_literal(manifest: &Manifest) -> Result<()> {
+    for (name, kind) in &manifest.resources {
+        let ResourceKind::Process(process) = kind else {
+            continue;
+        };
+        if let Some(working_dir) = process
+            .working_dir
+            .as_ref()
+            .filter(|working_dir| working_dir.contains("${"))
+        {
+            return Err(ManifestError::InterpolatedWorkingDir {
+                resource: name.clone(),
+                working_dir: working_dir.clone(),
             });
         }
     }
@@ -400,9 +430,11 @@ fn visit<'a>(
 ///
 /// Listed rather than treated as "any property" so that a property added
 /// later gets a deliberate decision instead of silently inheriting this
-/// refusal. Today a portless process exposes none of the three, so the list
-/// happens to cover everything a reference could ask of it.
-const ADDRESS_PROPERTIES: [&str; 3] = ["host", "url", "port"];
+/// refusal. `url` is absent on purpose: a process never exposes one, and
+/// [`ManifestError::ProcessUrlReference`] refuses it first, with or without a
+/// `port`. Today a portless process exposes none of the two, so the list
+/// happens to cover everything else a reference could ask of it.
+const ADDRESS_PROPERTIES: [&str; 2] = ["host", "port"];
 
 fn validate_references(manifest: &Manifest) -> Result<()> {
     let ctx = InterpolationContext::new();
@@ -423,6 +455,17 @@ fn validate_references(manifest: &Manifest) -> Result<()> {
                     return Err(ManifestError::UnknownResource(format!(
                         "`{target}` (referenced from `{name}`)"
                     )));
+                }
+                if property == "url"
+                    && matches!(
+                        manifest.resources.get(target.as_str()),
+                        Some(ResourceKind::Process(_))
+                    )
+                {
+                    return Err(ManifestError::ProcessUrlReference {
+                        consumer: name.clone(),
+                        target,
+                    });
                 }
                 if is_portless_process(manifest, &target)
                     && ADDRESS_PROPERTIES.contains(&property.as_str())

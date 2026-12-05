@@ -197,7 +197,7 @@ pub enum ManifestError {
         consumer: String,
         /// Referenced `process` resource.
         target: String,
-        /// Property the reference asked for (`host`, `url` or `port`).
+        /// Property the reference asked for (`host` or `port`).
         property: String,
     },
 
