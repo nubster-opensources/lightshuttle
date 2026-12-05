@@ -1,5 +1,6 @@
 //! Secrets the runtime draws itself, pinned once per run.
 
+use crate::spec::generate_random_password;
 use lightshuttle_manifest::ResourceKind;
 
 /// Pin every secret that lowering would otherwise draw at random.
@@ -12,7 +13,11 @@ use lightshuttle_manifest::ResourceKind;
 /// of that run read the same value. A declared password is kept, and every
 /// other kind is left untouched.
 pub fn pin_generated_secrets(kind: &mut ResourceKind) {
-    let _ = kind;
+    if let ResourceKind::Postgres(config) = kind
+        && config.password.is_none()
+    {
+        config.password = Some(generate_random_password());
+    }
 }
 
 #[cfg(test)]
