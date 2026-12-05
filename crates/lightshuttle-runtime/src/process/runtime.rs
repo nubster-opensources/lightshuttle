@@ -344,13 +344,42 @@ impl ProcessRuntime {
     /// instant it was recorded with is stale: it is skipped, and the skip is
     /// reported rather than passed over in silence.
     ///
+    /// Every record is tried, and so is every process this supervisor holds
+    /// without a record, even after a failure. A record is dropped from the
+    /// registry once its process is stopped or skipped; one whose stop failed
+    /// is kept, so a later `down` tries it again.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the registry cannot be read or a live group
-    /// cannot be stopped.
+    /// Returns the first failure, after everything else has been tried: the
+    /// registry cannot be read, or a live group cannot be stopped.
     pub async fn reclaim_project(&self, project: &str, grace: Duration) -> Result<Vec<String>> {
+        self.reclaim_with(project, grace, launcher::stop_group)
+            .await
+    }
+
+    /// The body of [`Self::reclaim_project`], over the way a group this
+    /// supervisor holds no handle for is stopped by its number.
+    ///
+    /// Taken as a parameter so a test can make that one step fail on demand:
+    /// no real group fails to stop in a way a test can provoke without
+    /// endangering a bystander.
+    async fn reclaim_with<Stop, Stopping>(
+        &self,
+        project: &str,
+        grace: Duration,
+        stop_foreign: Stop,
+    ) -> Result<Vec<String>>
+    where
+        Stop: Fn(u32, Duration) -> Stopping,
+        Stopping: std::future::Future<Output = Result<()>>,
+    {
         let registry = self.registry(project);
         let mut skipped = Vec::new();
+        // Every record is tried and every group is stopped, whatever happened
+        // to the ones before: returning on the first failure would leave the
+        // later groups running with their records still pointing at them.
+        let mut first_failure = None;
 
         for record in registry.records()? {
             // Owned first. A record this supervisor still holds a handle for
@@ -360,22 +389,36 @@ impl ProcessRuntime {
             // every later check reads as alive, so the grace window is spent
             // in full and the forced kill then reports whatever the platform
             // makes of a group holding nothing but zombies.
-            if let Some(supervised) = self.take_supervised(project, &record.resource) {
-                stop_process(supervised.process, grace).await?;
+            let outcome = if let Some(supervised) = self.take_supervised(project, &record.resource)
+            {
+                stop_process(supervised.process, grace).await
             } else if still_the_recorded_process(&record) {
                 // Nothing of ours holds this one: the inter-terminal case the
                 // registry exists for, where the number is all there is.
-                launcher::stop_group(record.pid, grace).await?;
+                stop_foreign(record.pid, grace).await
             } else {
                 // Gone, recycled, or an instant the system would not report:
                 // all three mean this record no longer designates the process
                 // it was written for. Skipped, and said, never passed over in
                 // silence.
                 skipped.push(record.resource.clone());
+                Ok(())
+            };
+
+            // A record is dropped once its process is stopped or known to be
+            // gone. One whose stop failed stays, so the next `down` tries it
+            // again instead of finding a registry that claims nothing is left.
+            match outcome {
+                Ok(()) => {
+                    if let Err(failure) = registry.forget(&record.resource) {
+                        first_failure.get_or_insert(failure);
+                    }
+                }
+                Err(failure) => {
+                    first_failure.get_or_insert(failure);
+                }
             }
         }
-
-        registry.clear()?;
 
         // A process this supervisor started without a record, because the
         // system would not report its start instant, is in the table and
@@ -394,7 +437,6 @@ impl ProcessRuntime {
         };
         // Every entry is out of the table already, so each one is stopped
         // even after a failure: returning early would drop the rest unstopped.
-        let mut first_failure = None;
         for supervised in unrecorded {
             if let Err(failure) = stop_process(supervised.process, grace).await {
                 first_failure.get_or_insert(failure);
@@ -461,6 +503,19 @@ impl ProcessRuntime {
         supervised.remove(&key)
     }
 
+    /// The resource name, as the manifest declares it, behind `id`, when this
+    /// supervisor started it.
+    ///
+    /// The identity is `<project>_<resource>` and cannot be split back, so the
+    /// name is read from what was kept at start.
+    pub(crate) fn resource_name_of(&self, id: &ResourceId) -> Option<String> {
+        self.supervised
+            .lock()
+            .expect("supervised mutex poisoned")
+            .get(id.as_str())
+            .map(|supervised| supervised.resource.clone())
+    }
+
     /// Registry of `project`, rooted under this runtime's state root.
     fn registry(&self, project: &str) -> ProcessRegistry {
         ProcessRegistry::for_project(&self.state_root, project)
@@ -501,6 +556,88 @@ mod tests {
             "/C".to_owned(),
             "ping -n 31 127.0.0.1 >nul".to_owned(),
         ]
+    }
+
+    /// Two records for this very test process, under its real start instant,
+    /// so both pass the staleness check. Nothing is ever signalled: the step
+    /// that would stop them is replaced by a counter.
+    fn record_twice_for_this_process(registry: &ProcessRegistry) {
+        let started_at_epoch_seconds = launcher::started_at_epoch_seconds(std::process::id())
+            .expect("this process reports its start instant");
+        for resource in ["first", "second"] {
+            registry
+                .record(ProcessRecord {
+                    resource: resource.to_owned(),
+                    pid: std::process::id(),
+                    started_at_epoch_seconds,
+                })
+                .expect("the record is written");
+        }
+    }
+
+    /// Runs a reclaim whose first stop by number fails, and reports how many
+    /// stops were attempted and what the reclaim returned.
+    async fn reclaim_failing_on_the_first_stop(
+        runtime: &ProcessRuntime,
+    ) -> (usize, Result<Vec<String>>) {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = runtime
+            .reclaim_with("reclaim-failure", Duration::ZERO, |pid, _| {
+                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        Err(RuntimeError::ProcessStop {
+                            pid,
+                            reason: "refused on purpose".to_owned(),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+            })
+            .await;
+        (attempts.load(std::sync::atomic::Ordering::SeqCst), outcome)
+    }
+
+    #[tokio::test]
+    async fn reclaim_stops_every_recorded_process_after_a_failure() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        record_twice_for_this_process(&runtime.registry("reclaim-failure"));
+
+        let (attempts, outcome) = reclaim_failing_on_the_first_stop(&runtime).await;
+
+        assert_eq!(
+            attempts, 2,
+            "a failure to stop the first record must not leave the second unstopped"
+        );
+        let error = outcome.expect_err("the first failure is reported");
+        assert!(
+            error.to_string().contains("led by"),
+            "the error returned is the first one, got: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reclaim_keeps_only_the_records_it_failed_to_stop() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        let registry = runtime.registry("reclaim-failure");
+        record_twice_for_this_process(&registry);
+
+        let _ = reclaim_failing_on_the_first_stop(&runtime).await;
+
+        let kept: Vec<String> = registry
+            .records()
+            .expect("the registry reads back")
+            .into_iter()
+            .map(|record| record.resource)
+            .collect();
+        assert_eq!(
+            kept,
+            vec!["first".to_owned()],
+            "only the record whose stop failed is kept for the next `down`"
+        );
     }
 
     /// A process started while the system would not report its start

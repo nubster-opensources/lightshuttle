@@ -158,20 +158,19 @@ impl ResourceRuntime for HostRuntime {
 
     async fn wait_healthy(&self, id: &ResourceId, timeout: Duration) -> Result<()> {
         if self.processes.supervises(id) {
-            // A process carries no health probe in this lot, so there is
-            // nothing to wait for. What can still be checked is that it has not
-            // already ended: for a long-running service every exit is a
-            // failure, status zero included, and declaring a dead process
-            // healthy would let its dependents start against nothing.
+            // A process carries no health probe, so `timeout` bounds nothing
+            // here and there is nothing to wait for. What can still be
+            // checked is that it has not already ended: for a long-running
+            // service every exit is a failure, status zero included, and
+            // declaring a dead process healthy would let its dependents start
+            // against nothing.
             return match self.processes.inspect(id).await? {
-                ContainerStatus::Stopped { exit_code } => Err(RuntimeError::ProcessStop {
-                    pid: 0,
-                    reason: match exit_code {
-                        Some(code) => {
-                            format!("`{id}` exited with status {code} instead of staying up")
-                        }
-                        None => format!("`{id}` was ended by a signal instead of staying up"),
-                    },
+                ContainerStatus::Stopped { exit_code } => Err(RuntimeError::ProcessExited {
+                    resource: self
+                        .processes
+                        .resource_name_of(id)
+                        .unwrap_or_else(|| id.to_string()),
+                    exit_code,
                 }),
                 _ => Ok(()),
             };
