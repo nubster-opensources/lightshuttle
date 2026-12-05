@@ -132,11 +132,15 @@ async fn a_process_that_exits_with_status_zero_is_never_reported_healthy() {
     let error = runtime
         .wait_healthy(&id, Duration::from_secs(1))
         .await
-        .expect_err(
-        "a process that returned status zero has stopped serving: it must be          reported as a failure, never as healthy",
-    );
+        .expect_err("a process that returned status zero must be reported as a failure");
     assert!(
-        format!("{error:?}").contains("status 0"),
-        "the failure must name the zero status it saw; got: {error:?}"
+        matches!(
+            &error,
+            lightshuttle_runtime::RuntimeError::ProcessExited {
+                resource,
+                exit_code: Some(0),
+            } if resource == "probe"
+        ),
+        "the failure must name the process and the zero status it saw; got: {error:?}"
     );
 }
