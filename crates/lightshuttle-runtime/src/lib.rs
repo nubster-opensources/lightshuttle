@@ -28,6 +28,14 @@
 //! `bollard` crate. Tests and downstream crates use [`testkit::MockRuntime`]
 //! as a drop-in replacement that requires no Docker daemon.
 //!
+//! ## [`HostRuntime`]
+//!
+//! The runtime the CLI drives. It routes `process` resources to
+//! [`ProcessRuntime`] (native, supervised, and recorded in a per-project
+//! registry beside the manifest) and every other resource to
+//! [`DockerRuntime`]. The container daemon is connected only when a container
+//! needs it, so a project made only of processes runs without a daemon.
+//!
 //! ## [`LifecyclePlan`]
 //!
 //! Computed from a parsed manifest by [`LifecyclePlan::from_manifest`].

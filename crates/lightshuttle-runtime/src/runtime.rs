@@ -141,6 +141,10 @@ pub trait ResourceRuntime: Send + Sync {
     /// Block until the container reports a healthy status or `timeout`
     /// elapses. Returns [`crate::RuntimeError::Timeout`] in the latter
     /// case.
+    ///
+    /// A native process carries no health probe, so for it `timeout` bounds
+    /// nothing: the call only checks that the process has not already ended,
+    /// and fails with [`crate::RuntimeError::ProcessExited`] when it has.
     fn wait_healthy(
         &self,
         id: &ResourceId,

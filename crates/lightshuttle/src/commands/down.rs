@@ -13,7 +13,7 @@ use super::{ExitOutcome, load_manifest};
 
 /// Printed when no container daemon answers: the containers of the project, if
 /// any, could not be looked at, which is not the same as there being none.
-const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, no container to stop";
+const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of this project were not checked (check DOCKER_HOST if it should be running)";
 
 /// Stop and remove every container that carries the project's label, then
 /// tear down the project network.
