@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use lightshuttle_runtime::{HostRuntime, ResourceRuntime};
 use lightshuttle_spec::{Argument, ContainerSpec, ImageSource, ProcessSpec, ResourceSpec};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 fn unique_project(prefix: &str) -> String {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -64,6 +65,71 @@ impl Drop for Cleanup {
             .args(["network", "rm", &format!("lightshuttle-{}", self.project)])
             .output();
     }
+}
+
+/// Kills the process group a test started when dropped, so a failing
+/// assertion cannot leave a `process` resource running.
+///
+/// [`Cleanup`] only removes containers and the network: it never reaches a
+/// native process, which a test that panics before its own `stop` would leave
+/// behind. It only kills when the number still names the process it was read
+/// from; a recycled number belongs to someone else and is left alone.
+struct KillOnDrop(Option<(u32, u64)>);
+
+impl KillOnDrop {
+    /// Arms the guard on the process the runtime recorded for `project`.
+    fn for_project(runtime: &HostRuntime, project: &str) -> Self {
+        let pid = runtime
+            .processes()
+            .recorded_processes(project)
+            .expect("the registry reads back")
+            .first()
+            .map(|process| process.pid)
+            .expect("starting a process must record it");
+        Self(start_time_of(pid).map(|started_at| (pid, started_at)))
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let Some((pid, started_at)) = self.0 else {
+            return;
+        };
+        if start_time_of(pid) != Some(started_at) {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .status();
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
+    }
+}
+
+/// The start time of the live process `pid`, or `None` when it is not
+/// running. A zombie does not count.
+fn start_time_of(pid: u32) -> Option<u64> {
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system
+        .process(pid)
+        .filter(|process| !matches!(process.status(), ProcessStatus::Zombie))
+        .map(sysinfo::Process::start_time)
 }
 
 /// A command that stays up long enough for the assertions below, on either
@@ -131,6 +197,7 @@ async fn a_process_only_project_creates_no_project_network() {
         .start(&ResourceSpec::Process(a_process(&project)))
         .await
         .expect("a process-only resource starts without a network");
+    let _process = KillOnDrop::for_project(&runtime, &project);
 
     assert!(
         !network_exists(&project),
@@ -158,6 +225,7 @@ async fn a_process_resource_starts_and_stops_with_an_unreachable_daemon() {
         .start(&ResourceSpec::Process(a_process(&project)))
         .await
         .expect("starting a process-only resource must not need the daemon");
+    let _process = KillOnDrop::for_project(&runtime, &project);
 
     runtime
         .stop(&id, Duration::from_millis(200))

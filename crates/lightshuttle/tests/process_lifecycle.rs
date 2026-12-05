@@ -20,9 +20,11 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::StreamExt;
+
+mod common;
 
 // `ProcessSpec` is used here as `lightshuttle_runtime::ProcessSpec`. Today
 // it is only reachable as `lightshuttle_spec::ProcessSpec`, and this crate
@@ -91,6 +93,68 @@ async fn read_all_logs(runtime: &ProcessRuntime, id: &ResourceId) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// How long an observation is given to come true before a test concludes it
+/// never will. Generous on purpose: a loaded runner may take seconds to
+/// schedule a process, and a passing run does not wait for it because every
+/// poll returns as soon as its condition holds.
+const OBSERVE_DEADLINE: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Force-kills the process groups a test started when dropped, so a failing
+/// assertion cannot leave them running.
+///
+/// It is armed before the first assertion and disarmed only after the last
+/// one: on the passing path the runtime has already stopped everything and a
+/// recycled number is never signalled, and on any failing path the processes
+/// are ended here.
+struct KillOnDrop {
+    pids: Vec<u32>,
+    is_armed: bool,
+}
+
+impl KillOnDrop {
+    fn new() -> Self {
+        Self {
+            pids: Vec::new(),
+            is_armed: true,
+        }
+    }
+
+    /// Adds `pid`, and the group it leads, to what is killed on drop.
+    fn watch(&mut self, pid: u32) {
+        self.pids.push(pid);
+    }
+
+    /// Stops the guard from killing anything.
+    fn disarm(&mut self) {
+        self.is_armed = false;
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if !self.is_armed {
+            return;
+        }
+        for pid in &self.pids {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .status();
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
+/// The pid the process-tree fixture prints for its backgrounded child, when
+/// it has printed it yet.
+fn grandchild_pid_in(logs: &str) -> Option<u32> {
+    logs.lines()
+        .find_map(|line| line.strip_prefix("GRANDCHILD_PID="))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+}
+
 fn loopback() -> IpAddr {
     IpAddr::V4(Ipv4Addr::LOCALHOST)
 }
@@ -131,8 +195,16 @@ async fn a_started_process_prints_its_logs_and_stops_with_the_operating_system_p
         .expect("the process was recorded")
         .pid;
 
-    // Give the process a moment to print before reading its logs.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut cleanup = KillOnDrop::new();
+    cleanup.watch(pid);
+
+    // Poll until the process has printed rather than sleeping a fixed time.
+    common::poll_until(OBSERVE_DEADLINE, POLL_INTERVAL, || async {
+        read_all_logs(&runtime, &id)
+            .await
+            .contains("hello-from-process")
+    })
+    .await;
     let logs = read_all_logs(&runtime, &id).await;
     assert!(
         logs.contains("hello-from-process"),
@@ -149,11 +221,16 @@ async fn a_started_process_prints_its_logs_and_stops_with_the_operating_system_p
         .await
         .expect("stop succeeds");
 
+    let has_ended = common::poll_until(OBSERVE_DEADLINE, POLL_INTERVAL, || async {
+        !process_is_alive(pid)
+    })
+    .await;
     assert!(
-        !process_is_alive(pid),
+        has_ended,
         "stopping the resource must end the real operating-system process, \
          pid {pid}"
     );
+    cleanup.disarm();
 }
 
 /// The central test of this lot: stopping a `process` resource must end the
@@ -192,20 +269,25 @@ async fn stopping_a_process_kills_its_whole_tree() {
         .await
         .expect("process starts");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut grandchild_pid = None;
-    while grandchild_pid.is_none() && Instant::now() < deadline {
-        let logs = read_all_logs(&runtime, &id).await;
-        grandchild_pid = logs
-            .lines()
-            .find_map(|line| line.strip_prefix("GRANDCHILD_PID="))
-            .and_then(|value| value.trim().parse::<u32>().ok());
-        if grandchild_pid.is_none() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-    let grandchild_pid =
-        grandchild_pid.expect("the grandchild's pid is printed to stdout within 5 seconds");
+    let registry = ProcessRegistry::for_project(tmp.path(), "proj");
+    let leader_pid = registry
+        .records()
+        .expect("registry reads back")
+        .iter()
+        .find(|r| r.resource == "tree")
+        .expect("the process was recorded")
+        .pid;
+    let mut cleanup = KillOnDrop::new();
+    cleanup.watch(leader_pid);
+
+    common::poll_until(OBSERVE_DEADLINE, POLL_INTERVAL, || {
+        let (runtime, id) = (&runtime, &id);
+        async move { grandchild_pid_in(&read_all_logs(runtime, id).await).is_some() }
+    })
+    .await;
+    let grandchild_pid = grandchild_pid_in(&read_all_logs(&runtime, &id).await)
+        .expect("the grandchild's pid is printed to stdout within the deadline");
+    cleanup.watch(grandchild_pid);
 
     assert!(
         process_is_alive(grandchild_pid),
@@ -218,12 +300,17 @@ async fn stopping_a_process_kills_its_whole_tree() {
         .await
         .expect("stop succeeds");
 
+    let has_ended = common::poll_until(OBSERVE_DEADLINE, POLL_INTERVAL, || async {
+        !process_is_alive(grandchild_pid)
+    })
+    .await;
     assert!(
-        !process_is_alive(grandchild_pid),
+        has_ended,
         "stopping the resource must kill its whole process tree, including \
          the grandchild (pid {grandchild_pid}), not only the process this \
          runtime launched directly"
     );
+    cleanup.disarm();
 }
 
 /// A `process` resource is a long-running service: a dependent does not
@@ -252,16 +339,19 @@ async fn any_exit_including_a_zero_status_is_reported_with_its_exact_code() {
         .await
         .expect("process starts");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut observed_exit_code = None;
-    while observed_exit_code.is_none() && Instant::now() < deadline {
-        match runtime.inspect(&id).await.expect("inspect succeeds") {
-            ContainerStatus::Stopped { exit_code } => observed_exit_code = Some(exit_code),
-            _ => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    let observed_exit_code =
-        observed_exit_code.expect("the process is observed to stop within 5 seconds");
+    common::poll_until(OBSERVE_DEADLINE, POLL_INTERVAL, || async {
+        matches!(
+            runtime.inspect(&id).await,
+            Ok(ContainerStatus::Stopped { .. })
+        )
+    })
+    .await;
+    let ContainerStatus::Stopped {
+        exit_code: observed_exit_code,
+    } = runtime.inspect(&id).await.expect("inspect succeeds")
+    else {
+        panic!("the process is observed to stop within {OBSERVE_DEADLINE:?}");
+    };
 
     assert_eq!(
         observed_exit_code,
