@@ -780,7 +780,7 @@
           }
         },
         "port": {
-          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}`, `.url` or\n`.port`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.\n\nThe port is also shown as an address on the dashboard and by\n`lightshuttle up`, on the address the process listens on.",
+          "description": "Port the process is expected to listen on.\n\nOptional, because a companion that listens on nothing is a legitimate\nresource. Omitting it costs one thing only: another resource cannot\nreference this one through `${resources.<name>.host}` or\n`${resources.<name>.port}`, and such a reference is refused by\n[`crate::Manifest::validate`] rather than guessed at runtime.\n\nThe port is also shown as an address on the dashboard and by\n`lightshuttle up`, on the address the process listens on.",
           "anyOf": [
             {
               "$ref": "#/$defs/ProcessPort"
@@ -795,7 +795,7 @@
           "$ref": "#/$defs/StartMode"
         },
         "working_dir": {
-          "description": "Working directory the process starts in.\n\nA relative path is resolved against the manifest directory, not\nagainst the directory the command was invoked from, so the same\nmanifest behaves identically wherever it is run from.",
+          "description": "Working directory the process starts in.\n\nA relative path is resolved against the manifest directory, not\nagainst the directory the command was invoked from, so the same\nmanifest behaves identically wherever it is run from.\n\nTaken literally, never interpolated: a value containing `${` is\nrefused by [`crate::Manifest::validate`], because the `..` check on a\nhost path runs before interpolation and would not see a resolved value.",
           "type": [
             "string",
             "null"
@@ -811,22 +811,22 @@
       "description": "Port a `process` listens on, with an optional scheme.\n\nTwo forms are accepted: a bare integer, or an object\n`{ port: 5000, scheme: tcp }` that also states how the address is\npresented. A reference such as `${resources.name.port}` always renders the\nnumber, whatever the form.",
       "anyOf": [
         {
-          "description": "Just the port number.",
+          "description": "Just the port number, from 1 to 65535.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0
+          "minimum": 1
         },
         {
           "description": "The port number and the scheme of its address.",
           "type": "object",
           "properties": {
             "port": {
-              "description": "The port number.",
+              "description": "The port number, from 1 to 65535.",
               "type": "integer",
               "format": "uint16",
               "maximum": 65535,
-              "minimum": 0
+              "minimum": 1
             },
             "scheme": {
               "description": "Scheme under which the address is presented.",

@@ -40,3 +40,25 @@ fn manual_start_matches_schema() {
         "manual-start",
     );
 }
+
+#[test]
+fn schema_refuses_process_port_zero() {
+    let schema_value = serde_json::to_value(schema()).expect("schema serialisable to JSON value");
+    let validator = jsonschema::validator_for(&schema_value).expect("schema compiles");
+
+    for port in [
+        serde_json::json!(0),
+        serde_json::json!({ "port": 0, "scheme": "tcp" }),
+    ] {
+        let manifest_value = serde_json::json!({
+            "project": { "name": "app" },
+            "resources": {
+                "worker": { "process": { "command": ["node"], "port": port } }
+            }
+        });
+        assert!(
+            !validator.is_valid(&manifest_value),
+            "the schema must refuse process port 0, got a pass for {manifest_value}"
+        );
+    }
+}
