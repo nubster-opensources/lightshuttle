@@ -24,6 +24,13 @@ use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::testkit::MockRuntime;
 use lightshuttle_runtime::{LifecycleManager, LifecyclePlan};
 
+mod common;
+
+/// How long the dependents are given to go through their own start. A passing
+/// run returns as soon as they have; a loaded runner gets the whole budget.
+const START_DEADLINE: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 /// A database, a container that consumes it, and a native process that
 /// consumes it too. The same reference, read from both sides.
 const MIXED_PROJECT: &str = r#"
@@ -59,9 +66,18 @@ async fn started_environments(yaml: &str) -> HashMap<String, HashMap<String, Str
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     manager.start_all().await.expect("the stack must start");
 
-    // Give the mock's healthcheck window time to elapse so every dependent has
-    // been through its own start, which is where the rendering happens.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Every dependent goes through its own start after its antecedents are
+    // healthy, and that is where the rendering happens: wait until every
+    // resource of the manifest has been started, not for a fixed delay.
+    let expected = manifest.resources.len();
+    let every_resource_started = common::poll_until(START_DEADLINE, POLL_INTERVAL, || async {
+        observer.started_specs().len() + observer.started_processes().len() >= expected
+    })
+    .await;
+    assert!(
+        every_resource_started,
+        "all {expected} resources must have been started within {START_DEADLINE:?}"
+    );
 
     let mut environments = HashMap::new();
     for spec in observer.started_specs() {
@@ -167,6 +183,14 @@ async fn the_automatic_variables_agree_with_the_interpolated_ones() {
     let environments = started_environments(MIXED_PROJECT).await;
     let worker = environment_of(&environments, "worker");
 
+    assert!(
+        worker.contains_key("DB_HOST"),
+        "the interpolated `DB_HOST` must be present; got env: {worker:?}"
+    );
+    assert!(
+        worker.contains_key("LSH_DB_HOST"),
+        "the automatic `LSH_DB_HOST` must be present; got env: {worker:?}"
+    );
     assert_eq!(
         worker.get("DB_HOST"),
         worker.get("LSH_DB_HOST"),

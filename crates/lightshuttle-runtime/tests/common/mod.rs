@@ -145,3 +145,67 @@ impl Drop for ProjectCleanup {
             .output();
     }
 }
+
+/// Polls `condition` every `interval` until it holds or `deadline` elapses,
+/// and returns whether it held.
+///
+/// A deadline replaces a fixed sleep: a passing run returns as soon as the
+/// condition is true, and a loaded runner gets the whole budget before the
+/// test concludes it never held. The condition is evaluated one last time at
+/// the deadline, so a condition that became true during the final sleep is
+/// not missed.
+pub(crate) async fn poll_until<F, Fut>(
+    deadline: Duration,
+    interval: Duration,
+    mut condition: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let give_up_at = tokio::time::Instant::now() + deadline;
+    loop {
+        if condition().await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= give_up_at {
+            return false;
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+/// RAII removal of one container by name.
+///
+/// Creating the guard removes a leftover container of that name first, so a
+/// previous run that failed or was interrupted cannot cause a name conflict.
+/// Dropping it removes the container again, shelling out to the Docker CLI,
+/// so the removal runs after an assertion panic and after the async runtime
+/// is gone.
+pub(crate) struct NamedContainerCleanup {
+    name: String,
+}
+
+impl NamedContainerCleanup {
+    /// Removes any container called `name` now, and again on drop.
+    #[must_use]
+    pub(crate) fn new(name: impl Into<String>) -> Self {
+        let guard = Self { name: name.into() };
+        guard.remove();
+        guard
+    }
+
+    fn remove(&self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+impl Drop for NamedContainerCleanup {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
