@@ -79,6 +79,7 @@ pub struct MockRuntime {
     exit_on_stop: Arc<Mutex<bool>>,
     start_delays: Arc<Mutex<HashMap<String, Duration>>>,
     fail_wait_exit_on: Arc<Mutex<Option<String>>>,
+    health_holds: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -126,6 +127,7 @@ impl MockRuntime {
             exit_on_stop: Arc::new(Mutex::new(false)),
             start_delays: Arc::new(Mutex::new(HashMap::new())),
             fail_wait_exit_on: Arc::new(Mutex::new(None)),
+            health_holds: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -218,6 +220,19 @@ impl MockRuntime {
         self.start_delays
             .lock()
             .expect("start_delays mutex poisoned")
+            .insert(name.to_owned(), delay);
+    }
+
+    /// Keeps `name` from becoming healthy: `wait_healthy` returns `Timeout`
+    /// after `delay` while the resource keeps running, unless it ends first.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// The hold applies to every later start of that name, so it survives a
+    /// restart.
+    pub fn hold_health_of(&self, name: &str, delay: Duration) {
+        self.health_holds
+            .lock()
+            .expect("health_holds mutex poisoned")
             .insert(name.to_owned(), delay);
     }
 
@@ -488,7 +503,11 @@ impl ResourceRuntime for MockRuntime {
 
     async fn wait_healthy(&self, id: &ResourceId, timeout: Duration) -> Result<(), RuntimeError> {
         let start = Instant::now();
+        let mut hold: Option<Duration> = None;
         while start.elapsed() < timeout {
+            if hold.is_some_and(|delay| start.elapsed() >= delay) {
+                break;
+            }
             {
                 let mut state = self.state.lock().expect("state mutex poisoned");
                 if let Some(c) = state.get_mut(id.as_str()) {
@@ -497,7 +516,13 @@ impl ResourceRuntime for MockRuntime {
                             "container `{id}` exited with code {exit_code:?} before becoming healthy"
                         )));
                     }
-                    if c.started_at.elapsed() >= c.healthy_after {
+                    hold = self
+                        .health_holds
+                        .lock()
+                        .expect("health_holds mutex poisoned")
+                        .get(&c.name)
+                        .copied();
+                    if hold.is_none() && c.started_at.elapsed() >= c.healthy_after {
                         c.status = ContainerStatus::Healthy;
                         return Ok(());
                     }

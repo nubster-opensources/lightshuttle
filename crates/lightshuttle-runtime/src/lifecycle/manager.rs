@@ -116,6 +116,17 @@ impl NodeHandle {
         }
     }
 
+    /// Withdraws what the current run published (start instant, addresses,
+    /// outputs), keeping its container so its logs stay readable.
+    fn withdraw_published(&self) {
+        *self.started_at.lock().expect("started_at mutex poisoned") = None;
+        self.addresses
+            .lock()
+            .expect("addresses mutex poisoned")
+            .clear();
+        let _ = self.outputs_tx.send(None);
+    }
+
     /// Whether the node still holds the run behind `id`.
     fn holds_run(&self, id: &ResourceId) -> bool {
         self.container_id
@@ -630,6 +641,55 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     }
 }
 
+/// Waits until `dependency` is ready and has published its outputs, and fails
+/// as soon as it turns failed or stopped at any point of the wait.
+///
+/// A dependency publishes its outputs only once it is healthy, so a dependency
+/// that fails while running never does. Watching the status alongside the
+/// outputs is what keeps the consumer from waiting for them forever.
+async fn await_dependency(
+    consumer: &str,
+    dependency: &str,
+    status: &mut watch::Receiver<NodeStatus>,
+    outputs: &mut watch::Receiver<Option<ResolvedDependency>>,
+) -> Result<ResolvedDependency, LifecycleError> {
+    let failed = |reason: String| LifecycleError::DependencyFailed {
+        resource: consumer.to_owned(),
+        dependency: dependency.to_owned(),
+        reason,
+    };
+    loop {
+        let current = status.borrow_and_update().clone();
+        match current {
+            NodeStatus::Failed { reason } => return Err(failed(reason)),
+            NodeStatus::Stopped => {
+                return Err(LifecycleError::DependencyStopped {
+                    resource: consumer.to_owned(),
+                    dependency: dependency.to_owned(),
+                });
+            }
+            ready if ready.is_ready() => {
+                if let Some(resolved) = outputs.borrow_and_update().clone() {
+                    return Ok(resolved);
+                }
+            }
+            _ => {}
+        }
+        tokio::select! {
+            changed = status.changed() => {
+                if changed.is_err() {
+                    return Err(failed("watch channel closed".to_owned()));
+                }
+            }
+            changed = outputs.changed() => {
+                if changed.is_err() {
+                    return Err(failed("outputs channel closed".to_owned()));
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 #[instrument(name = "start", skip_all, fields(resource = %name))]
 async fn start_one<R: ResourceRuntime + 'static>(
@@ -644,66 +704,42 @@ async fn start_one<R: ResourceRuntime + 'static>(
     extra_env: Arc<HashMap<String, String>>,
     start_mode: StartMode,
 ) -> Result<(), LifecycleError> {
-    // 1. Wait for every dependency to become ready.
-    for (dep_name, mut rx) in dep_status_rxs {
-        loop {
-            let status = rx.borrow_and_update().clone();
-            if status.is_ready() {
-                debug!(node = %name, dep = %dep_name, "dependency ready");
-                break;
-            }
-            if let NodeStatus::Failed { reason } = status {
-                let _ = handle.status_tx.send(NodeStatus::Failed {
-                    reason: format!("dependency `{dep_name}` failed: {reason}"),
-                });
-                return Err(LifecycleError::DependencyFailed {
-                    resource: name,
-                    dependency: dep_name,
-                    reason,
-                });
-            }
-            if matches!(status, NodeStatus::Stopped) {
-                let _ = handle.status_tx.send(NodeStatus::Failed {
-                    reason: format!("dependency `{dep_name}` is stopped"),
-                });
-                return Err(LifecycleError::DependencyStopped {
-                    resource: name,
-                    dependency: dep_name,
-                });
-            }
-            if rx.changed().await.is_err() {
-                let reason = format!("dependency `{dep_name}` watch channel closed");
-                let _ = handle.status_tx.send(NodeStatus::Failed {
-                    reason: reason.clone(),
-                });
-                return Err(LifecycleError::DependencyFailed {
-                    resource: name,
-                    dependency: dep_name,
-                    reason,
-                });
-            }
-        }
-    }
-
-    // 2. Collect the resolved dependencies. Rendering happens later, once,
-    //    from the point of view of the resource being started.
+    // 1. Wait for every dependency to be ready and to have published its
+    //    outputs, failing as soon as one fails or stops. Rendering happens
+    //    later, once, from the point of view of the resource being started.
     let mut dep_resources: HashMap<String, ResolvedDependency> = HashMap::new();
-    for (dep_name, rx) in &mut dep_outputs_rxs {
-        loop {
-            if let Some(out) = rx.borrow_and_update().clone() {
-                dep_resources.insert(dep_name.clone(), out);
-                break;
+    for (dep_name, mut status_rx) in dep_status_rxs {
+        let Some(mut outputs_rx) = dep_outputs_rxs.remove(&dep_name) else {
+            // Both maps are built from the same dependency list, so this
+            // cannot happen; if it ever did, starting without the outputs
+            // would render the dependency's references wrong in silence.
+            let reason = format!("dependency `{dep_name}` has no outputs channel");
+            let _ = handle.status_tx.send(NodeStatus::Failed {
+                reason: reason.clone(),
+            });
+            return Err(LifecycleError::DependencyFailed {
+                resource: name,
+                dependency: dep_name,
+                reason,
+            });
+        };
+        match await_dependency(&name, &dep_name, &mut status_rx, &mut outputs_rx).await {
+            Ok(resolved) => {
+                debug!(node = %name, dep = %dep_name, "dependency ready");
+                dep_resources.insert(dep_name, resolved);
             }
-            if rx.changed().await.is_err() {
-                let reason = format!("dependency `{dep_name}` outputs channel closed");
-                let _ = handle.status_tx.send(NodeStatus::Failed {
-                    reason: reason.clone(),
-                });
-                return Err(LifecycleError::DependencyFailed {
-                    resource: name,
-                    dependency: dep_name.clone(),
-                    reason,
-                });
+            Err(error) => {
+                let reason = match &error {
+                    LifecycleError::DependencyFailed {
+                        dependency, reason, ..
+                    } => format!("dependency `{dependency}` failed: {reason}"),
+                    LifecycleError::DependencyStopped { dependency, .. } => {
+                        format!("dependency `{dependency}` is stopped")
+                    }
+                    other => other.to_string(),
+                };
+                let _ = handle.status_tx.send(NodeStatus::Failed { reason });
+                return Err(error);
             }
         }
     }
@@ -852,14 +888,19 @@ async fn start_one<R: ResourceRuntime + 'static>(
             })
         }
         Err(source) => {
-            // A resource that ended while its health was awaited: a manual
-            // one that returned status zero is finished, not broken.
+            // Any error other than a timeout leaves two cases apart. A run
+            // that has ended publishes nothing any more, so its addresses are
+            // withdrawn (a manual one that returned status zero is finished,
+            // not broken). When the inspection cannot say the run ended, it
+            // is kept as it is, as it is after a timeout: a service that
+            // still runs stays reachable for debugging.
             if let Ok(ContainerStatus::Stopped { exit_code }) = runtime.inspect(&id).await {
                 if start_mode == StartMode::Manual && exit_code == Some(0) {
                     exit_watch::settle_after_exit(&handle, &event_tx, &name, start_mode, exit_code);
                     return Ok(());
                 }
                 *handle.exit_code.lock().expect("exit_code mutex poisoned") = exit_code;
+                handle.withdraw_published();
             }
             let _ = handle.status_tx.send(NodeStatus::Failed {
                 reason: source.to_string(),
