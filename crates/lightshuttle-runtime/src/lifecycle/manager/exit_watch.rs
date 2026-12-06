@@ -94,13 +94,7 @@ pub(super) fn settle_after_exit(
     start_mode: StartMode,
     exit_code: Option<i32>,
 ) {
-    *handle.started_at.lock().expect("started_at mutex poisoned") = None;
-    handle
-        .addresses
-        .lock()
-        .expect("addresses mutex poisoned")
-        .clear();
-    let _ = handle.outputs_tx.send(None);
+    handle.withdraw_published();
     *handle.exit_code.lock().expect("exit_code mutex poisoned") = exit_code;
 
     if start_mode == StartMode::Manual && exit_code == Some(0) {
