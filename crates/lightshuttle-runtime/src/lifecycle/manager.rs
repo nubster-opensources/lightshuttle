@@ -710,7 +710,18 @@ async fn start_one<R: ResourceRuntime + 'static>(
     let mut dep_resources: HashMap<String, ResolvedDependency> = HashMap::new();
     for (dep_name, mut status_rx) in dep_status_rxs {
         let Some(mut outputs_rx) = dep_outputs_rxs.remove(&dep_name) else {
-            continue;
+            // Both maps are built from the same dependency list, so this
+            // cannot happen; if it ever did, starting without the outputs
+            // would render the dependency's references wrong in silence.
+            let reason = format!("dependency `{dep_name}` has no outputs channel");
+            let _ = handle.status_tx.send(NodeStatus::Failed {
+                reason: reason.clone(),
+            });
+            return Err(LifecycleError::DependencyFailed {
+                resource: name,
+                dependency: dep_name,
+                reason,
+            });
         };
         match await_dependency(&name, &dep_name, &mut status_rx, &mut outputs_rx).await {
             Ok(resolved) => {
