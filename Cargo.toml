@@ -51,7 +51,7 @@ sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # Starting a native process in its own group and stopping that whole group.
 # Confines the `unsafe` a Windows Job Object needs, which this workspace
 # denies outright.
-process-wrap = { version = "10.0.1", features = [
+process-wrap = { version = "11.0.0", features = [
     "tokio1",
     "process-group",
     "job-object",
