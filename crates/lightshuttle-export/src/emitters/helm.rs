@@ -604,6 +604,17 @@ fn yaml_scalar(value: &str) -> String {
     reindent_block_scalar(&escaped, ARGV_SCALAR_COLUMN)
 }
 
+/// Render `value` as a YAML scalar whose block-scalar body is indented
+/// to `column`.
+#[allow(dead_code)]
+fn yaml_scalar_at(_value: &str, _column: usize) -> String {
+    unimplemented!("helm-escaping")
+}
+
+/// Column of a probe `exec.command` list item's scalar.
+#[allow(dead_code)]
+const PROBE_ARGV_COLUMN: usize = 14;
+
 /// Shift the body of a literal or folded block scalar (`serde_norway`'s
 /// `|`, `|-`, `|2-`, ... forms) from its default two-column indentation
 /// to `column`. A plain or quoted single-line scalar has no body to
@@ -676,4 +687,49 @@ struct ImageValues {
     reference: Option<String>,
     #[serde(rename = "pullPolicy")]
     pull_policy: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PROBE_ARGV_COLUMN, yaml_scalar_at};
+
+    #[test]
+    fn a_plain_value_stays_plain() {
+        assert_eq!(yaml_scalar_at("/data", PROBE_ARGV_COLUMN), "/data");
+    }
+
+    #[test]
+    fn a_value_with_a_colon_and_space_is_quoted() {
+        assert_eq!(yaml_scalar_at("a: b", PROBE_ARGV_COLUMN), "'a: b'");
+    }
+
+    #[test]
+    fn a_value_with_a_comment_marker_is_quoted() {
+        assert_eq!(yaml_scalar_at("a #b", PROBE_ARGV_COLUMN), "'a #b'");
+    }
+
+    #[test]
+    fn a_value_starting_with_an_alias_marker_is_quoted() {
+        assert_eq!(yaml_scalar_at("*x", PROBE_ARGV_COLUMN), "'*x'");
+    }
+
+    #[test]
+    fn template_braces_are_escaped() {
+        assert_eq!(
+            yaml_scalar_at("a {{ .V }}", PROBE_ARGV_COLUMN),
+            r#"'a {{ "{{" }} .V }}'"#
+        );
+    }
+
+    #[test]
+    fn a_multiline_value_is_reindented_to_the_requested_column() {
+        let expected = format!("|-\n{pad}a\n{pad}b", pad = " ".repeat(14));
+        assert_eq!(yaml_scalar_at("a\nb", 14), expected);
+    }
+
+    #[test]
+    fn the_column_changes_the_block_scalar_body_indentation() {
+        let expected = format!("|-\n{pad}a\n{pad}b", pad = " ".repeat(10));
+        assert_eq!(yaml_scalar_at("a\nb", 10), expected);
+    }
 }
