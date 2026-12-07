@@ -39,6 +39,19 @@ pub enum ManifestError {
     #[error("dependency cycle detected: {0}")]
     Cycle(String),
 
+    /// Two resources declare the same host port.
+    #[error(
+        "resources `{first}` and `{second}` both publish host port {port}; give one of them another `port`"
+    )]
+    DuplicateHostPort {
+        /// The contested host port.
+        port: u16,
+        /// The resource declared first.
+        first: String,
+        /// The resource declared second.
+        second: String,
+    },
+
     /// A resource that starts automatically depends on one that starts
     /// manually, so `up` could never bring it up.
     #[error(
