@@ -13,7 +13,7 @@
 //!   `otel/opentelemetry-collector` container. Offers sensible defaults
 //!   (official upstream image, OTLP gRPC on port 4317, OTLP HTTP on 4318).
 //!   Materialised to a [`lightshuttle_runtime::ContainerSpec`] via
-//!   [`CollectorConfig.to_container_spec`].
+//!   [`CollectorConfig::to_container_spec`].
 //!
 //! - [`augment_manifest`]: injects the collector into a manifest as a new
 //!   `container` resource, then instruments all `container` and `dockerfile`

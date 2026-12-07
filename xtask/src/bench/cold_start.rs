@@ -91,7 +91,7 @@ pub(crate) fn summarize(samples: &[Duration]) -> ColdStartStats {
     };
     let median_seconds = if seconds.is_empty() {
         0.0
-    } else if seconds.len() % 2 == 0 {
+    } else if seconds.len().is_multiple_of(2) {
         let mid = seconds.len() / 2;
         f64::midpoint(seconds[mid - 1], seconds[mid])
     } else {
