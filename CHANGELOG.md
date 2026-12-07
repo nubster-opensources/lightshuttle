@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Added
 - _Items in flight will be listed here until the next release._
 
+### Changed
+- MSRV raised to 1.94 (previously 1.89) to align the fleet baseline, required by sqlx 0.9.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
