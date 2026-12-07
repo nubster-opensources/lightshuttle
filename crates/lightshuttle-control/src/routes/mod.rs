@@ -14,11 +14,11 @@ use crate::state::ControlState;
 
 /// Content Security Policy for the dashboard.
 ///
-/// Everything loads from the same origin. `script-src` allows the inline
-/// bootstrap script in the resource detail page; `connect-src 'self'`
-/// covers the same-origin log and event web sockets.
+/// Everything loads from the same origin. `script-src` allows no inline
+/// script: the resource detail page loads its script from `/_assets/`.
+/// `connect-src 'self'` covers the same-origin log and event web sockets.
 const CONTENT_SECURITY_POLICY_VALUE: &str = "default-src 'self'; \
-     script-src 'self' 'unsafe-inline'; \
+     script-src 'self'; \
      style-src 'self'; \
      connect-src 'self'; \
      img-src 'self' data:; \
@@ -67,7 +67,8 @@ where
 
     let assets = Router::new()
         .route("/style.css", axum::routing::get(assets::style_css))
-        .route("/htmx.min.js", axum::routing::get(assets::htmx_js));
+        .route("/htmx.min.js", axum::routing::get(assets::htmx_js))
+        .route("/resource.js", axum::routing::get(assets::resource_js));
 
     let partials = Router::new()
         .route("/resources", axum::routing::get(dashboard::status_table))
