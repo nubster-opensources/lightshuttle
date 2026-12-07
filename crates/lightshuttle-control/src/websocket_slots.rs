@@ -27,7 +27,6 @@ impl WebSocketSlots {
     ///
     /// The slot is released when the returned permit is dropped.
     pub(crate) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
-        let _ = &self.0;
-        unimplemented!("control-plane-hardening")
+        Arc::clone(&self.0).try_acquire_owned().ok()
     }
 }

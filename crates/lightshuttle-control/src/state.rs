@@ -71,8 +71,10 @@ where
     /// A `limit` of zero refuses every websocket. The default is 64.
     #[must_use]
     pub fn with_websocket_limit(self, limit: usize) -> Self {
-        let _ = limit;
-        self
+        Self {
+            websocket_slots: WebSocketSlots::new(limit),
+            ..self
+        }
     }
 
     /// Build state bound to an existing [`crate::Metrics`] renderer.

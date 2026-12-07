@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use lightshuttle_runtime::{
     LifecycleHandle, LifecycleHandleError, LogChunk, LogChunkStream, LogStream,
@@ -12,6 +12,7 @@ use lightshuttle_runtime::{
 use serde::Serialize;
 use tracing::warn;
 
+use crate::error::ApiError;
 use crate::state::ControlState;
 
 /// Wire shape of a single log frame.
@@ -36,7 +37,13 @@ pub(crate) async fn logs_ws<H>(
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,
 {
-    ws.on_upgrade(move |socket| handle_socket(socket, state.handle, name))
+    let Some(permit) = state.websocket_slots.try_acquire() else {
+        return ApiError::too_many_websockets().into_response();
+    };
+    ws.on_upgrade(move |socket| async move {
+        let _permit = permit;
+        handle_socket(socket, state.handle, name).await;
+    })
 }
 
 /// Drive the WebSocket lifecycle: open upstream stream, forward chunks

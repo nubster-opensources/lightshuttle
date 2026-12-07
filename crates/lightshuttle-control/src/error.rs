@@ -137,7 +137,13 @@ impl ApiError {
     /// The serialised body is `{"error":"too many websocket connections"}`.
     #[must_use]
     pub fn too_many_websockets() -> Self {
-        unimplemented!("control-plane-hardening")
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorBody {
+                error: "too many websocket connections".to_owned(),
+                resource: None,
+            },
+        }
     }
 
     /// Build a 500 response for an unexpected runtime failure.
