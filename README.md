@@ -13,6 +13,8 @@ LightShuttle (binary: `lightshuttle`) is a developer-time orchestrator written i
 
 LightShuttle is sponsored by [Nubster](https://nubster.com).
 
+![The LightShuttle dashboard listing a stack: a Postgres database, a Redis cache and an API running and healthy with their published addresses, and an on-demand ingest job left stopped until it is started](https://raw.githubusercontent.com/nubster-opensources/lightshuttle/main/docs/images/dashboard-resources.png)
+
 ## Status
 
 LightShuttle is published on crates.io and under active development. The
@@ -29,6 +31,8 @@ the [SemVer policy](docs/SEMVER_POLICY.md).
   to `docker-compose.yml`, Kubernetes manifests or a Helm chart.
 - **v0.4.0** Secrets and env management: `.env` sources, `secrets check`,
   fail-fast injection at boot, and a per-project Docker network.
+- **v0.5.0** Polish and stability: an `entrypoint` field for containers
+  and Dockerfiles, and fixes to the Kubernetes and Helm exports.
 
 See the [roadmap](docs/explanation/roadmap.md) for what comes next.
 
@@ -66,6 +70,12 @@ The orchestrator validates the manifest, pulls the image, starts Postgres, waits
 
 For a complete walkthrough see the [getting started tutorial](https://nubster-opensources.github.io/lightshuttle/tutorials/getting-started.html). Runnable manifests live in [`examples/`](examples/).
 
+## Dashboard
+
+`lightshuttle up` serves a local dashboard listing every resource with its status, health and the addresses it is published at. A resource declared `start: manual`, such as a migration or an ingestion job, is registered but left stopped: start it from the dashboard, follow its logs live, and read its exit code once it ends. See [on-demand resources](https://nubster-opensources.github.io/lightshuttle/how-to/on-demand-resources.html).
+
+![The detail page of an on-demand ingest job after its run: status stopped, exit code 0, and the log lines it printed, from connecting to the database to the 7500 rows imported](https://raw.githubusercontent.com/nubster-opensources/lightshuttle/main/docs/images/dashboard-on-demand-job.png)
+
 ## Why LightShuttle
 
 `docker-compose` is the de facto local stack runner for polyglot teams, but it suffers from real ergonomic gaps that LightShuttle aims to close:
@@ -89,7 +99,7 @@ To stay focused, the following are explicitly out of scope:
 
 ## Configuration model
 
-Everything lives in a single `lightshuttle.yml`, a typed declarative manifest readable by every developer regardless of their primary language. It declares a `project`, a set of `resources` (`postgres`, `redis`, `container`, `dockerfile`), their dependencies and `${...}` interpolations, and optional `dashboard`, `observability` and `export` sections. Environment references resolve from `.env` files and the system environment, with fail-fast diagnostics at boot when a value is missing. The full schema is in the [manifest specification](docs/spec/manifest-v0.md); a JSON Schema for editor autocompletion ships at [`docs/spec/manifest-v0.schema.json`](docs/spec/manifest-v0.schema.json). Custom lifecycle hooks through a Cargo-style `xtask/` crate are on the [roadmap](docs/explanation/roadmap.md), not yet implemented.
+Everything lives in a single `lightshuttle.yml`, a typed declarative manifest readable by every developer regardless of their primary language. It declares a `project`, a set of `resources` (`postgres`, `redis`, `container`, `dockerfile`, and `process` for a native program running next to the containers), their dependencies and `${...}` interpolations, and optional `dashboard`, `observability` and `export` sections. Environment references resolve from `.env` files and the system environment, with fail-fast diagnostics at boot when a value is missing. The full schema is in the [manifest specification](docs/spec/manifest-v0.md); a JSON Schema for editor autocompletion ships at [`docs/spec/manifest-v0.schema.json`](docs/spec/manifest-v0.schema.json). Custom lifecycle hooks through a Cargo-style `xtask/` crate are on the [roadmap](docs/explanation/roadmap.md), not yet implemented.
 
 ## Commands
 
