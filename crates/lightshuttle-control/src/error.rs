@@ -131,6 +131,15 @@ impl ApiError {
         }
     }
 
+    /// Build a 503 response for a websocket refused because the cap on open
+    /// websockets is reached.
+    ///
+    /// The serialised body is `{"error":"too many websocket connections"}`.
+    #[must_use]
+    pub fn too_many_websockets() -> Self {
+        unimplemented!("control-plane-hardening")
+    }
+
     /// Build a 500 response for an unexpected runtime failure.
     ///
     /// The serialised body is `{"error":"<message>"}`.

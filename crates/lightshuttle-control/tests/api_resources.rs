@@ -12,7 +12,7 @@ use lightshuttle_control::{ControlServer, ControlState};
 use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, Operation,
-    OperationPermit, PublishedAddress, ResourceStatus, ResourceView, StartScope,
+    OperationPermit, PublishedAddress, ResourceStatus, ResourceView, RuntimeError, StartScope,
 };
 use tokio::sync::broadcast;
 use tower::ServiceExt;
@@ -25,7 +25,21 @@ struct StubHandle {
     restart_conflicts: bool,
     refused_status: Option<&'static str>,
     operations: Arc<Mutex<Vec<(String, Operation)>>>,
+    runtime_failure: Option<RuntimeFailure>,
 }
+
+/// Runtime failure a stub reports from `get`, built on demand because
+/// `RuntimeError` is not `Clone`.
+#[derive(Clone, Copy)]
+enum RuntimeFailure {
+    /// A registry failure carrying a host path and a reason.
+    Registry,
+    /// The container daemon never answered.
+    Connect,
+}
+
+const SENTINEL_PATH: &str = "/sentinel/registry/path.json";
+const SENTINEL_REASON: &str = "sentinel-reason-detail";
 
 impl StubHandle {
     fn with_resources(views: Vec<ResourceView>) -> Self {
@@ -34,7 +48,15 @@ impl StubHandle {
             restart_conflicts: false,
             refused_status: None,
             operations: Arc::new(Mutex::new(Vec::new())),
+            runtime_failure: None,
         }
+    }
+
+    /// Make `get` fail with the given runtime failure, so the endpoint
+    /// answers `500`.
+    fn failing_with(mut self, failure: RuntimeFailure) -> Self {
+        self.runtime_failure = Some(failure);
+        self
     }
 
     /// Configure admission to refuse every operation because the resource
@@ -63,6 +85,25 @@ impl LifecycleHandle for StubHandle {
     }
 
     async fn get(&self, name: &str) -> Result<ResourceView, LifecycleHandleError> {
+        match self.runtime_failure {
+            Some(RuntimeFailure::Registry) => {
+                return Err(LifecycleHandleError::Runtime(
+                    RuntimeError::ProcessRegistry {
+                        path: SENTINEL_PATH.to_owned(),
+                        reason: SENTINEL_REASON.to_owned(),
+                    },
+                ));
+            }
+            Some(RuntimeFailure::Connect) => {
+                return Err(LifecycleHandleError::Runtime(RuntimeError::Connect(
+                    bollard::errors::Error::DockerResponseServerError {
+                        status_code: 500,
+                        message: SENTINEL_REASON.to_owned(),
+                    },
+                )));
+            }
+            None => {}
+        }
         self.resources
             .lock()
             .expect("stub mutex")
@@ -636,4 +677,64 @@ async fn start_and_stop_refuse_cross_origin_post() {
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
+}
+
+async fn failing_get_body(failure: RuntimeFailure) -> (StatusCode, String, serde_json::Value) {
+    let handle =
+        StubHandle::with_resources(vec![sample_view("cache", "redis")]).failing_with(failure);
+    let app = ControlServer::new(ControlState::new("demo", handle)).into_router();
+
+    let response = app
+        .oneshot(
+            Request::get("/api/resources/cache")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collected")
+        .to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).expect("utf-8 body");
+    let json = serde_json::from_str(&text).expect("valid JSON");
+    (status, text, json)
+}
+
+#[tokio::test]
+async fn runtime_failure_body_is_the_public_message() {
+    let (status, text, json) = failing_get_body(RuntimeFailure::Registry).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !text.contains(SENTINEL_PATH),
+        "body leaked the path: {text}"
+    );
+    assert!(
+        !text.contains(SENTINEL_REASON),
+        "body leaked the reason: {text}"
+    );
+    assert_eq!(
+        json["error"],
+        "the runtime operation failed; see the lightshuttle up logs for details"
+    );
+}
+
+#[tokio::test]
+async fn runtime_connect_failure_names_the_runtime() {
+    let (status, text, json) = failing_get_body(RuntimeFailure::Connect).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !text.contains(SENTINEL_REASON),
+        "body leaked the daemon message: {text}"
+    );
+    assert_eq!(
+        json["error"],
+        "the container runtime is unreachable; see the lightshuttle up logs for details"
+    );
 }

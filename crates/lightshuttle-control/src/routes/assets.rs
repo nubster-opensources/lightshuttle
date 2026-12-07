@@ -31,3 +31,10 @@ pub(crate) async fn style_css() -> Response {
 pub(crate) async fn htmx_js() -> Response {
     serve(HTMX_JS, "application/javascript; charset=utf-8")
 }
+
+/// `GET /_assets/resource.js`.
+///
+/// Not routed yet.
+pub(crate) async fn resource_js() -> Response {
+    unimplemented!("control-plane-hardening")
+}

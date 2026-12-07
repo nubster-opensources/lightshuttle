@@ -604,3 +604,84 @@ async fn resource_state_hides_the_exit_code_when_there_is_none() {
 
     assert!(!body.contains("Exit code"), "{body}");
 }
+
+// ---- #212: no inline script, so the CSP can drop `unsafe-inline` ------------------
+
+#[tokio::test]
+async fn csp_forbids_inline_scripts() {
+    let app = build_app(Vec::new());
+
+    let response = app
+        .oneshot(
+            Request::get("/")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    let csp = response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(!csp.contains("unsafe-inline"), "got CSP: {csp}");
+    assert!(csp.contains("script-src 'self'"), "got CSP: {csp}");
+}
+
+#[tokio::test]
+async fn resource_page_has_no_inline_script() {
+    let app = build_app(vec![sample(
+        "cache",
+        "redis",
+        ResourceStatus::Running,
+        true,
+    )]);
+
+    let response = app
+        .oneshot(
+            Request::get("/resources/cache")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+
+    let mut rest = body.as_str();
+    while let Some(start) = rest.find("<script") {
+        let after = &rest[start..];
+        let tag_end = after.find('>').expect("script tag is closed");
+        let tag = &after[..tag_end];
+        assert!(tag.contains("src="), "inline script found: {tag}>");
+        rest = &after[tag_end..];
+    }
+}
+
+#[tokio::test]
+async fn resource_js_asset_is_served() {
+    let app = build_app(Vec::new());
+
+    let response = app
+        .oneshot(
+            Request::get("/_assets/resource.js")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    assert!(response.headers().get(header::CACHE_CONTROL).is_some());
+    let body = body_text(response).await;
+    assert!(
+        body.contains("/ws/logs/"),
+        "script should open the log socket"
+    );
+}

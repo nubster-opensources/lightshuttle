@@ -10,6 +10,7 @@ use std::sync::Arc;
 use lightshuttle_runtime::LifecycleHandle;
 
 use crate::metrics::Metrics;
+use crate::websocket_slots::{DEFAULT_WEBSOCKET_LIMIT, WebSocketSlots};
 
 /// Shared state injected into every route of the control plane.
 ///
@@ -40,6 +41,8 @@ where
     pub handle: H,
     /// Prometheus metrics renderer.
     pub(crate) metrics: Arc<Metrics>,
+    /// Pool of slots capping the websockets open at once.
+    pub(crate) websocket_slots: WebSocketSlots,
 }
 
 impl<H> ControlState<H>
@@ -59,7 +62,17 @@ where
             project: project.into(),
             handle,
             metrics: Arc::new(Metrics::for_test()),
+            websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
         }
+    }
+
+    /// Cap the websockets open at once, logs and events together.
+    ///
+    /// A `limit` of zero refuses every websocket. The default is 64.
+    #[must_use]
+    pub fn with_websocket_limit(self, limit: usize) -> Self {
+        let _ = limit;
+        self
     }
 
     /// Build state bound to an existing [`crate::Metrics`] renderer.
@@ -74,6 +87,7 @@ where
             project: project.into(),
             handle,
             metrics,
+            websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
         }
     }
 }

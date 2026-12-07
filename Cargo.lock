@@ -1452,6 +1452,7 @@ version = "0.6.0"
 dependencies = [
  "askama",
  "axum",
+ "bollard",
  "futures",
  "http-body-util",
  "lightshuttle-manifest",
