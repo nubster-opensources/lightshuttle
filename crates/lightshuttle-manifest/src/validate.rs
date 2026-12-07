@@ -15,7 +15,8 @@
 //! 5. Interpolation reference check (unknown `${resources.name.property}`
 //!    targets).
 //! 6. Dashboard port check (rejects port `0`).
-//! 7. Export target check (resource keys in export sub-tables must exist
+//! 7. Host port check (two resources must not publish the same host port).
+//! 8. Export target check (resource keys in export sub-tables must exist
 //!    in the manifest).
 
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use crate::error::{ManifestError, Result};
+use crate::host_port::declared_host_ports;
 use crate::interpolate::{InterpolationContext, Interpolator, Reference};
 use crate::model::{Command, Healthcheck, Manifest, ResourceKind, StartMode};
 
@@ -56,6 +58,8 @@ impl Manifest {
     ///   none asks `url` of a `process`, and none asks an address (`host` or
     ///   `port`) of a `process` that declares no `port`.
     /// - `dashboard.port` is not `0`.
+    /// - No two resources declare the same host port (managed `port`, container
+    ///   or dockerfile host port, process `port`, explicit dashboard port).
     /// - All resource keys inside `export.*.resources` exist in the manifest.
     ///
     /// Returns the first [`ManifestError`] encountered, or `Ok(())`.
@@ -74,6 +78,7 @@ impl Manifest {
         validate_process_dependencies(&self.resources)?;
         validate_references(self)?;
         validate_dashboard(self)?;
+        validate_host_ports_are_distinct(self)?;
         validate_export_targets(self)?;
         Ok(())
     }
@@ -200,6 +205,26 @@ fn validate_dashboard(manifest: &Manifest) -> Result<()> {
         && port == 0
     {
         return Err(ManifestError::InvalidDashboardPort { port });
+    }
+    Ok(())
+}
+
+fn validate_host_ports_are_distinct(manifest: &Manifest) -> Result<()> {
+    let mut seen: HashMap<u16, &str> = HashMap::new();
+    for (port, owner) in declared_host_ports(manifest) {
+        match seen.get(&port) {
+            Some(&first) if first != owner => {
+                return Err(ManifestError::DuplicateHostPort {
+                    port,
+                    first: first.to_owned(),
+                    second: owner.to_owned(),
+                });
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(port, owner);
+            }
+        }
     }
     Ok(())
 }

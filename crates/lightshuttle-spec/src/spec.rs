@@ -99,9 +99,13 @@ pub struct ResolvedResource {
 
 const DEFAULT_PG_VERSION: &str = "16";
 const DEFAULT_PG_USER: &str = "postgres";
-const DEFAULT_PG_PORT: u16 = 5432;
+/// Port a managed PostgreSQL listens on inside its container, whatever host
+/// port it is published on. Also the default host port.
+pub(crate) const POSTGRES_CONTAINER_PORT: u16 = 5432;
 const DEFAULT_REDIS_VERSION: &str = "7";
-const DEFAULT_REDIS_PORT: u16 = 6379;
+/// Port a managed Redis listens on inside its container, whatever host port
+/// it is published on. Also the default host port.
+pub(crate) const REDIS_CONTAINER_PORT: u16 = 6379;
 const HEALTHCHECK_DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 const HEALTHCHECK_DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 const HEALTHCHECK_DEFAULT_RETRIES: u32 = 5;
@@ -485,7 +489,7 @@ pub fn from_resource(
     kind: &ResourceKind,
 ) -> Result<ResolvedResource> {
     let name = format!("{project}_{resource_name}");
-    resolve(project, resource_name, kind, &name)
+    resolve(project, resource_name, kind, &name, PortView::Container)
 }
 
 /// Resolves a resource as [`from_resource`] does, with `host` (and every
@@ -507,7 +511,44 @@ pub fn from_resource_on_host(
     kind: &ResourceKind,
     service_host: &str,
 ) -> Result<ResolvedResource> {
-    resolve(project, resource_name, kind, service_host)
+    resolve(
+        project,
+        resource_name,
+        kind,
+        service_host,
+        PortView::Container,
+    )
+}
+
+/// Resolves a managed resource for a native process on the host: `host` is
+/// `service_host` and the address outputs carry the port published on the
+/// host instead of the port inside the container.
+pub(crate) fn from_resource_for_native_process(
+    project: &str,
+    resource_name: &str,
+    kind: &ResourceKind,
+    service_host: &str,
+) -> Result<ResolvedResource> {
+    resolve(project, resource_name, kind, service_host, PortView::Host)
+}
+
+/// Which port of a managed resource its address outputs name.
+#[derive(Clone, Copy)]
+enum PortView {
+    /// The port the service listens on inside its container: what another
+    /// container, or a deployment target, reaches it on.
+    Container,
+    /// The port published on the host: what a native process reaches it on.
+    Host,
+}
+
+impl PortView {
+    fn pick(self, container_port: u16, host_port: u16) -> u16 {
+        match self {
+            Self::Container => container_port,
+            Self::Host => host_port,
+        }
+    }
 }
 
 /// Shared resolution body behind both [`from_resource`] and
@@ -517,17 +558,24 @@ pub fn from_resource_on_host(
 /// any output derived from it, such as `url`). The container name (used for
 /// [`ContainerSpec::name`], the actual runtime container) is always
 /// `<project>_<resource_name>` regardless of `output_host`: only the
-/// dependent-facing outputs change with the deployment target.
+/// dependent-facing outputs change with the deployment target. `port_view`
+/// only matters to managed resources: it picks which of their two ports the
+/// address outputs name.
 fn resolve(
     project: &str,
     resource_name: &str,
     kind: &ResourceKind,
     output_host: &str,
+    port_view: PortView,
 ) -> Result<ResolvedResource> {
     let name = format!("{project}_{resource_name}");
     match kind {
-        ResourceKind::Postgres(c) => spec_postgres(name, project, resource_name, c, output_host),
-        ResourceKind::Redis(c) => spec_redis(name, project, resource_name, c, output_host),
+        ResourceKind::Postgres(c) => {
+            spec_postgres(name, project, resource_name, c, output_host, port_view)
+        }
+        ResourceKind::Redis(c) => {
+            spec_redis(name, project, resource_name, c, output_host, port_view)
+        }
         ResourceKind::Container(c) => spec_container(name, project, resource_name, c, output_host),
         ResourceKind::Dockerfile(c) => {
             spec_dockerfile(name, project, resource_name, c, output_host)
@@ -637,6 +685,7 @@ fn spec_postgres(
     resource_name: &str,
     c: &PostgresConfig,
     output_host: &str,
+    port_view: PortView,
 ) -> Result<ResolvedResource> {
     let version = c.version.as_deref().unwrap_or(DEFAULT_PG_VERSION);
     let image = c
@@ -649,7 +698,8 @@ fn spec_postgres(
         .unwrap_or_else(|| resource_name.to_owned());
     let user = c.user.clone().unwrap_or_else(|| DEFAULT_PG_USER.to_owned());
     let password = c.password.clone().unwrap_or_else(generate_random_password);
-    let port = c.port.unwrap_or(DEFAULT_PG_PORT);
+    let host_port = c.port.unwrap_or(POSTGRES_CONTAINER_PORT);
+    let output_port = port_view.pick(POSTGRES_CONTAINER_PORT, host_port);
 
     let mut env = HashMap::new();
     env.insert("POSTGRES_DB".to_owned(), database);
@@ -657,10 +707,10 @@ fn spec_postgres(
     env.insert("POSTGRES_PASSWORD".to_owned(), password);
 
     let ports = vec![PortBinding {
-        container_port: port,
+        container_port: POSTGRES_CONTAINER_PORT,
         host_address: None,
-        host_port: port,
-        scheme: resolve_scheme(None, port, LinkPolicy::NeverLinked),
+        host_port,
+        scheme: resolve_scheme(None, POSTGRES_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(c.volume.as_ref(), "/var/lib/postgresql/data");
@@ -702,7 +752,7 @@ fn spec_postgres(
 
     let mut outputs = ResourceOutputs::new();
     outputs.insert("host".to_owned(), output_host.to_owned());
-    outputs.insert("port".to_owned(), port.to_string());
+    outputs.insert("port".to_owned(), output_port.to_string());
     let user_out = env.get("POSTGRES_USER").cloned().unwrap_or_default();
     let pwd_out = env.get("POSTGRES_PASSWORD").cloned().unwrap_or_default();
     let db_out = env.get("POSTGRES_DB").cloned().unwrap_or_default();
@@ -715,7 +765,7 @@ fn spec_postgres(
     outputs.insert(
         "url".to_owned(),
         format!(
-            "postgres://{}:{}@{output_host}:{port}/{}",
+            "postgres://{}:{}@{output_host}:{output_port}/{}",
             encode_userinfo(&user_out),
             encode_userinfo(&pwd_out),
             encode_path_segment(&db_out)
@@ -735,13 +785,15 @@ fn spec_redis(
     resource_name: &str,
     c: &RedisConfig,
     output_host: &str,
+    port_view: PortView,
 ) -> Result<ResolvedResource> {
     let version = c.version.as_deref().unwrap_or(DEFAULT_REDIS_VERSION);
     let image = c
         .image
         .clone()
         .unwrap_or_else(|| format!("redis:{version}-alpine"));
-    let port = c.port.unwrap_or(DEFAULT_REDIS_PORT);
+    let host_port = c.port.unwrap_or(REDIS_CONTAINER_PORT);
+    let output_port = port_view.pick(REDIS_CONTAINER_PORT, host_port);
 
     let mut command = vec![Argument::literal("redis-server")];
     let mut env = HashMap::new();
@@ -756,10 +808,10 @@ fn spec_redis(
     }
 
     let ports = vec![PortBinding {
-        container_port: port,
+        container_port: REDIS_CONTAINER_PORT,
         host_address: None,
-        host_port: port,
-        scheme: resolve_scheme(None, port, LinkPolicy::NeverLinked),
+        host_port,
+        scheme: resolve_scheme(None, REDIS_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(c.volume.as_ref(), "/data");
@@ -797,13 +849,13 @@ fn spec_redis(
 
     let mut outputs = ResourceOutputs::new();
     outputs.insert("host".to_owned(), output_host.to_owned());
-    outputs.insert("port".to_owned(), port.to_string());
+    outputs.insert("port".to_owned(), output_port.to_string());
     outputs.insert("password".to_owned(), password_out.clone());
     let url = if password_out.is_empty() {
-        format!("redis://{output_host}:{port}")
+        format!("redis://{output_host}:{output_port}")
     } else {
         format!(
-            "redis://:{}@{output_host}:{port}",
+            "redis://:{}@{output_host}:{output_port}",
             encode_userinfo(&password_out)
         )
     };

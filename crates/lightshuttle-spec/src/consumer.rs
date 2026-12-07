@@ -5,7 +5,9 @@ use std::net::IpAddr;
 use lightshuttle_manifest::ResourceKind;
 
 use crate::error::{Result, SpecError};
-use crate::spec::{ResourceOutputs, from_resource, from_resource_on_host};
+use crate::spec::{
+    ResourceOutputs, from_resource, from_resource_for_native_process, from_resource_on_host,
+};
 
 /// Hostname through which a container reaches the machine hosting it, and
 /// therefore the native processes running there.
@@ -101,14 +103,20 @@ pub fn outputs_for_consumer(
             ))
         }
 
-        // A managed resource publishes its declared port on the host under the
-        // same number, so the `port` output already names a port a native
-        // process can reach. Only the host changes.
+        // A managed resource listens on a fixed port inside its container and
+        // publishes the manifest `port` on the host. A container reaches it on
+        // the container port through the bridge DNS; a native process is not on
+        // the project network, so it gets the loopback address and the host
+        // port. `host`, `port` and `url` all follow that choice.
         ResourceKind::Postgres(_) | ResourceKind::Redis(_) => match consumer {
             ConsumerKind::Container => Ok(from_resource(project, resource_name, kind)?.outputs),
-            ConsumerKind::Process { .. } => {
-                Ok(from_resource_on_host(project, resource_name, kind, LOOPBACK_ADDRESS)?.outputs)
-            }
+            ConsumerKind::Process { .. } => Ok(from_resource_for_native_process(
+                project,
+                resource_name,
+                kind,
+                LOOPBACK_ADDRESS,
+            )?
+            .outputs),
         },
 
         // A container's own `ports` output holds *container* ports, which a
