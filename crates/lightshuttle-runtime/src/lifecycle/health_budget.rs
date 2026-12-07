@@ -4,15 +4,23 @@ use std::time::Duration;
 
 use lightshuttle_spec::HealthcheckSpec;
 
+/// The shortest time a resource is ever given to become healthy.
+const HEALTH_BUDGET_FLOOR: Duration = Duration::from_secs(60);
+
 /// Time budget granted to a resource to become healthy.
 ///
 /// Derived from the declared healthcheck as
 /// `start_period + retries * (interval + timeout)`, never below 60 seconds.
 /// A resource without a healthcheck gets the 60 second floor.
-#[allow(dead_code)]
 pub(crate) fn health_budget(healthcheck: Option<&HealthcheckSpec>) -> Duration {
-    let _ = healthcheck;
-    unimplemented!("health-budget")
+    let Some(healthcheck) = healthcheck else {
+        return HEALTH_BUDGET_FLOOR;
+    };
+    let one_round = healthcheck.interval.saturating_add(healthcheck.timeout);
+    let budget = healthcheck
+        .start_period
+        .saturating_add(one_round.saturating_mul(healthcheck.retries));
+    budget.max(HEALTH_BUDGET_FLOOR)
 }
 
 #[cfg(test)]

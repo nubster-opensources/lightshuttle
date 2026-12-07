@@ -8,7 +8,7 @@ use std::time::Duration;
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::testkit::MockRuntime;
 use lightshuttle_runtime::{
-    LifecycleError, LifecycleHandle, LifecycleManager, LifecyclePlan, ManagerHandle, ResourceStatus,
+    LifecycleError, LifecycleEvent, LifecycleHandle, LifecycleManager, LifecyclePlan, ManagerHandle,
 };
 
 /// 0 s start period + 20 retries * (10 s interval + 3 s timeout) = 260 s.
@@ -56,7 +56,9 @@ async fn a_resource_healthy_after_the_default_minute_but_within_its_budget_becom
 async fn the_timeout_reports_the_effective_budget() {
     let runtime = MockRuntime::new();
     runtime.hold_health_of("app_db", Duration::from_secs(1_000));
-    let manager = manager(runtime);
+    let manifest = Manifest::parse(SLOW_STACK).expect("manifest parses");
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    let (manager, mut events) = LifecycleManager::new(plan, runtime);
 
     let outcome = manager.start_all().await;
 
@@ -67,12 +69,17 @@ async fn the_timeout_reports_the_effective_budget() {
         }
         other => panic!("expected HealthcheckTimeout, got {other:?}"),
     }
-    let view = ManagerHandle::new(manager)
-        .get("db")
-        .await
-        .expect("resource exists");
-    assert_eq!(view.status, ResourceStatus::Failed);
-    let reason = view.last_error.unwrap_or_default();
+    // The rollback of `start_all` stops the resource, so the event is where
+    // the failure stays visible.
+    let mut failure = None;
+    while let Ok(event) = events.try_recv() {
+        if let LifecycleEvent::ResourceFailed { name, error } = event
+            && name == "db"
+        {
+            failure = Some(error);
+        }
+    }
+    let reason = failure.expect("a ResourceFailed event for `db`");
     assert!(
         reason.contains("260s"),
         "the failure reason must carry the effective budget, got `{reason}`"
