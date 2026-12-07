@@ -101,6 +101,34 @@ fn ports_default_to_loopback() {
 }
 
 #[test]
+fn a_managed_resource_publishes_its_host_port_toward_the_fixed_container_port() {
+    let out = emit(
+        r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+      password: devsecret
+      port: 5433
+  cache:
+    redis:
+      version: '7'
+      port: 6380
+",
+    );
+    assert!(
+        out.contains("127.0.0.1:5433:5432"),
+        "postgres must publish 5433 toward 5432, got:\n{out}"
+    );
+    assert!(
+        out.contains("127.0.0.1:6380:6379"),
+        "redis must publish 6380 toward 6379, got:\n{out}"
+    );
+}
+
+#[test]
 fn dependencies_use_service_healthy_condition() {
     let out = emit(STACK);
     assert!(out.contains("depends_on:"), "got:\n{out}");

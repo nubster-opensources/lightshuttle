@@ -72,6 +72,7 @@ pub use crate::schema::schema;
 pub mod canonical;
 mod error;
 mod host_paths;
+mod host_port;
 /// Substitution engine for `${...}` interpolations in manifest string values.
 pub mod interpolate;
 /// Strongly-typed model of a `lightshuttle.yml` manifest.

@@ -45,6 +45,7 @@ mod exit_watch;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::health_budget::health_budget;
 use crate::lifecycle::operation::Operation;
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
@@ -53,10 +54,6 @@ use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
     outputs_for_consumer, pin_generated_secrets, published_addresses,
 };
-
-/// Default healthcheck timeout, applied when the manifest does not
-/// provide one of its own. Kept conservative for v0.1.
-const DEFAULT_HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What a dependency publishes once it is ready, for its dependents to render
 /// their references from.
@@ -849,10 +846,15 @@ async fn start_one<R: ResourceRuntime + 'static>(
         container_id: id.to_string(),
     });
 
-    // 6. Wait for the healthcheck.
+    // 6. Wait for the healthcheck, for as long as the declared probe needs.
+    let budget = health_budget(
+        resolved_spec
+            .as_container()
+            .and_then(|container| container.healthcheck.as_ref()),
+    );
     let wait_span = info_span!("wait_healthy", resource = %name);
     match runtime
-        .wait_healthy(&id, DEFAULT_HEALTHCHECK_TIMEOUT)
+        .wait_healthy(&id, budget)
         .instrument(wait_span)
         .await
     {
@@ -874,7 +876,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
             Ok(())
         }
         Err(RuntimeError::Timeout { .. }) => {
-            let reason = format!("healthcheck timed out after {DEFAULT_HEALTHCHECK_TIMEOUT:?}");
+            let reason = format!("healthcheck timed out after {budget:?}");
             let _ = handle.status_tx.send(NodeStatus::Failed {
                 reason: reason.clone(),
             });
@@ -884,7 +886,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
             });
             Err(LifecycleError::HealthcheckTimeout {
                 resource: name,
-                timeout: DEFAULT_HEALTHCHECK_TIMEOUT,
+                timeout: budget,
             })
         }
         Err(source) => {

@@ -28,6 +28,7 @@ pub use crate::lifecycle::view::{ResourceStatus, ResourceView};
 mod env_report;
 mod error;
 mod handle;
+mod health_budget;
 mod manager;
 mod operation;
 mod plan;

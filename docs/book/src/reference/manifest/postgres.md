@@ -19,7 +19,7 @@ validated by [`crate::Manifest::validate`].
 | `healthcheck` | [Healthcheck](common-types.md#healthcheck) | no |  | Healthcheck override. Replaces the built-in `pg_isready` check. See [`Healthcheck`] for field semantics and defaults. |
 | `image` | string | no |  | Explicit image reference. Takes precedence over `version`. Use this to pin a specific digest or to point to a private registry. |
 | `password` | string | no |  | Superuser password. The runtime generates a random password when this is unset and exposes it via `${resources.name.password}`. |
-| `port` | integer | no |  | Host port the container port `5432` is mapped to. When unset, the default port `5432` is published on the host: the field does not ask for a random port. The address is shown on the dashboard and by `lightshuttle up`. |
+| `port` | integer | no |  | Host port the container port `5432` is published on. The container always listens on `5432`: this field only chooses the host side. When unset, [`crate::Manifest::parse`] assigns the first free port from `5432` upwards, in declaration order, skipping every port another resource or the dashboard declares explicitly. Two explicit declarations of the same host port are refused. The address is shown on the dashboard and by `lightshuttle up`. |
 | `user` | string | no |  | Superuser account name. Defaults to `"postgres"` when unset. |
 | `version` | string | no |  | PostgreSQL major version, e.g. `"16"`. Expanded into `postgres:<version>-alpine` when `image` is absent. Ignored when `image` is set. |
 | `volume` | [Volume](common-types.md#volume) | no |  | Persistent volume configuration. See [`Volume`] for the accepted forms. Defaults to an auto-named volume when unset. |

@@ -200,7 +200,7 @@ api_db:
 | `database` | string | no | resource name | Initial database name. **MUST** match `^[a-z][a-z0-9_]*$`. |
 | `user` | string | no | `"postgres"` | Superuser name. |
 | `password` | string | no | random | Superuser password. When omitted, the orchestrator generates a 24-character random password at `up` time and prints it on `lightshuttle ps`. |
-| `port` | integer | no | `5432` | Container port. Host-side mapping is decided by the runtime. |
+| `port` | integer | no | first free port from `5432` | Host port published toward the fixed container port `5432`. When unset, the first port from `5432` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused. |
 | `volume` | boolean or string | no | `true` | `true` = auto-named persistent volume, `false` = ephemeral (data lost on `down`), string = explicit named volume. |
 | `healthcheck` | object | no | `pg_isready -U <user>` | Override. |
 | `depends_on` | list of strings | no | `[]` | Explicit dependencies. |
@@ -234,7 +234,7 @@ cache:
 | `version` | string | no | `"7"` | Major version. Expanded to `redis:<version>-alpine`. |
 | `image` | string | no | derived from `version` | Full image reference. Takes precedence over `version`. |
 | `password` | string | no | empty | Optional auth password. Empty string disables auth. |
-| `port` | integer | no | `6379` | Container port. |
+| `port` | integer | no | first free port from `6379` | Host port published toward the fixed container port `6379`. When unset, the first port from `6379` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused. |
 | `volume` | boolean or string | no | `true` | Persistent volume. |
 | `healthcheck` | object | no | `redis-cli PING` | Override. |
 | `depends_on` | list of strings | no | `[]` | Dependencies. |

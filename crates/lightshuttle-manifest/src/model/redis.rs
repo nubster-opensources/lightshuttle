@@ -33,11 +33,14 @@ pub struct RedisConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 
-    /// Host port the container port `6379` is mapped to.
+    /// Host port the container port `6379` is published on.
     ///
-    /// When unset, the default port `6379` is published on the host: the
-    /// field does not ask for a random port. The address is shown on the
-    /// dashboard and by `lightshuttle up`.
+    /// The container always listens on `6379`: this field only chooses the
+    /// host side. When unset, [`crate::Manifest::parse`] assigns the first free
+    /// port from `6379` upwards, in declaration order, skipping every port
+    /// another resource or the dashboard declares explicitly. Two explicit
+    /// declarations of the same host port are refused. The address is shown
+    /// on the dashboard and by `lightshuttle up`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 

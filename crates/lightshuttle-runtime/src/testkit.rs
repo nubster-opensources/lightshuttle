@@ -47,7 +47,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use futures::stream::{Stream, StreamExt};
 
@@ -80,6 +82,7 @@ pub struct MockRuntime {
     start_delays: Arc<Mutex<HashMap<String, Duration>>>,
     fail_wait_exit_on: Arc<Mutex<Option<String>>>,
     health_holds: Arc<Mutex<HashMap<String, Duration>>>,
+    health_delays: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -128,6 +131,7 @@ impl MockRuntime {
             start_delays: Arc::new(Mutex::new(HashMap::new())),
             fail_wait_exit_on: Arc::new(Mutex::new(None)),
             health_holds: Arc::new(Mutex::new(HashMap::new())),
+            health_delays: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -233,6 +237,20 @@ impl MockRuntime {
         self.health_holds
             .lock()
             .expect("health_holds mutex poisoned")
+            .insert(name.to_owned(), delay);
+    }
+
+    /// Makes the container named `name` become healthy `delay` after it
+    /// starts, instead of the default 30 ms.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// The delay applies to every later start of that name. Unlike
+    /// [`Self::hold_health_of`], the resource does become healthy, provided
+    /// the caller waits at least `delay`.
+    pub fn healthy_after_of(&self, name: &str, delay: Duration) {
+        self.health_delays
+            .lock()
+            .expect("health_delays mutex poisoned")
             .insert(name.to_owned(), delay);
     }
 
@@ -436,7 +454,13 @@ impl ResourceRuntime for MockRuntime {
                 name: spec.name.clone(),
                 status: ContainerStatus::Starting,
                 started_at: Instant::now(),
-                healthy_after: Duration::from_millis(30),
+                healthy_after: self
+                    .health_delays
+                    .lock()
+                    .expect("health_delays mutex poisoned")
+                    .get(&spec.name)
+                    .copied()
+                    .unwrap_or(Duration::from_millis(30)),
             },
         );
         Ok(id)
