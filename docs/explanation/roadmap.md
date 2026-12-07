@@ -9,7 +9,7 @@ The roadmap is derived from GitHub milestones, which are the single source of tr
 | [v0.3.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Production export | Shipped |
 | [v0.4.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Secrets and env management | Shipped |
 | [v0.5.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Polish and stability | Shipped |
-| [v0.6.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Polyglot resources | Planned |
+| [v0.6.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Polyglot resources | Shipped |
 | [v0.7.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Extension and lifecycle | Planned |
 | [v1.0.0](https://github.com/nubster-opensources/lightshuttle/milestones) | Stable | Planned |
 
