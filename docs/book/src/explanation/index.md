@@ -13,3 +13,5 @@ This section currently covers:
   supervision, and graceful shutdown.
 - [Networking and service discovery](networking.md): the per-project network,
   hostname-by-name addressing, and how `${resources.*}` and `LSH_*` interact.
+- [Security model of the control plane](security.md): the loopback
+  boundary, what still protects it, and what is not supported.

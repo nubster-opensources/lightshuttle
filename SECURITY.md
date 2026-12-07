@@ -6,8 +6,8 @@ LightShuttle follows the [semver policy](docs/SEMVER_POLICY.md). During the 0.x 
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
-| < 0.1   | :x:                |
+| 0.6.x   | :white_check_mark: |
+| < 0.6   | :x:                |
 
 The supported window will be widened once LightShuttle reaches 1.0.
 
@@ -29,6 +29,10 @@ If you find a security vulnerability in LightShuttle, please **do not** open a p
 ## Encrypted reporting
 
 If your report includes confidential proof-of-concept material, please encrypt it with the Nubster security GPG key. The fingerprint and public key are published at <https://nubster.com/.well-known/security.txt> (once Nubster publishes them).
+
+## Threat model
+
+The control plane that `lightshuttle up` starts is loopback only and has no authentication. [Security model of the control plane](docs/book/src/explanation/security.md) states what it assumes and what it protects against.
 
 ## Out of scope
 
