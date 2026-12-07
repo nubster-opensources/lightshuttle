@@ -33,6 +33,9 @@ the [SemVer policy](docs/SEMVER_POLICY.md).
   fail-fast injection at boot, and a per-project Docker network.
 - **v0.5.0** Polish and stability: an `entrypoint` field for containers
   and Dockerfiles, and fixes to the Kubernetes and Helm exports.
+- **v0.6.0** Polyglot resources: a `process` resource kind for native
+  programs running next to the containers, published addresses on the
+  dashboard, and resources started on demand.
 
 See the [roadmap](docs/explanation/roadmap.md) for what comes next.
 

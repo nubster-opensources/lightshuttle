@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ## [Unreleased]
 
 ### Added
+- _Items in flight will be listed here until the next release._
+
+## [0.6.0] - 2026-12-07
+
+### Added
 - `secrets:` manifest map for `container` and `dockerfile` resources, declaring which environment variables are sensitive. Values are injected at runtime exactly like `env:`, but export targets emit a placeholder instead of the resolved value. Declaring the same key under both `env:` and `secrets:` is rejected.
 - `ContainerSpec` (`lightshuttle-spec`) gained the `secret_env_keys` field. The struct is `#[non_exhaustive]`, so this is not a breaking change.
 - `lightshuttle_spec::Argument`, an `entrypoint`/`command` element that is either a `Literal` value copied verbatim or a `Secret` naming an environment key to look up instead. `lightshuttle_runtime` resolves it against the container's own `env` immediately before `docker create`, and every export target renders a `Secret` in its own reference syntax rather than the value it names.
@@ -249,7 +254,9 @@ First public release. Ships a local development orchestrator able to read a Carg
 
 This is the first published version, so no upgrade path applies.
 
-[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.6.0
+[0.5.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.4.0
 [0.3.1]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/nubster-opensources/lightshuttle/compare/v0.2.0...v0.3.0
