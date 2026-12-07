@@ -4,8 +4,8 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::{IntoResponse, Response};
 use lightshuttle_runtime::{LifecycleEvent, LifecycleHandle};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
 use crate::error::ApiError;

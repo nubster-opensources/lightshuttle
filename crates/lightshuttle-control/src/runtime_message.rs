@@ -13,8 +13,37 @@ use lightshuttle_runtime::RuntimeError;
 /// The returned text names the kind of failure only. It ends with a pointer to
 /// the server log, where the full detail lives.
 pub(crate) fn public_message(err: &RuntimeError) -> &'static str {
-    let _ = err;
-    unimplemented!("control-plane-hardening")
+    match err {
+        RuntimeError::Connect(_) => {
+            "the container runtime is unreachable; see the lightshuttle up logs for details"
+        }
+        RuntimeError::ImagePull { .. } | RuntimeError::Build(_) | RuntimeError::BuildFailed(_) => {
+            "an image could not be pulled or built; see the lightshuttle up logs for details"
+        }
+        RuntimeError::Start(_)
+        | RuntimeError::ProcessStart { .. }
+        | RuntimeError::ExecutableNotFound { .. }
+        | RuntimeError::InvalidSpec(_) => {
+            "the resource could not be started; see the lightshuttle up logs for details"
+        }
+        RuntimeError::Stop { .. }
+        | RuntimeError::Remove { .. }
+        | RuntimeError::ProcessStop { .. } => {
+            "the resource could not be stopped; see the lightshuttle up logs for details"
+        }
+        RuntimeError::NotFound(_)
+        | RuntimeError::ProcessNotSupervised { .. }
+        | RuntimeError::ProcessExited { .. } => {
+            "the resource is not running; see the lightshuttle up logs for details"
+        }
+        RuntimeError::Timeout { .. } => {
+            "a runtime operation timed out; see the lightshuttle up logs for details"
+        }
+        RuntimeError::LogStream(_) => {
+            "the log stream failed; see the lightshuttle up logs for details"
+        }
+        _ => "the runtime operation failed; see the lightshuttle up logs for details",
+    }
 }
 
 /// Display adapter printing an error followed by every cause, joined by `: `.
@@ -22,8 +51,13 @@ pub(crate) struct ErrorChain<'a>(pub &'a dyn std::error::Error);
 
 impl fmt::Display for ErrorChain<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = formatter;
-        unimplemented!("control-plane-hardening")
+        write!(formatter, "{}", self.0)?;
+        let mut cause = self.0.source();
+        while let Some(source) = cause {
+            write!(formatter, ": {source}")?;
+            cause = source.source();
+        }
+        Ok(())
     }
 }
 

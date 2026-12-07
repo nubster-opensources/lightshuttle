@@ -13,6 +13,7 @@ use serde::Serialize;
 use tracing::warn;
 
 use crate::error::ApiError;
+use crate::runtime_message::{ErrorChain, public_message};
 use crate::state::ControlState;
 
 /// Wire shape of a single log frame.
@@ -64,6 +65,16 @@ where
             .await;
             return;
         }
+        Err(LifecycleHandleError::Runtime(err)) => {
+            warn!(error = %ErrorChain(&err), resource = %name, "log stream could not be opened");
+            send_close(
+                &mut socket,
+                close_code::ERROR,
+                public_message(&err).to_owned(),
+            )
+            .await;
+            return;
+        }
         Err(err) => {
             send_close(&mut socket, close_code::ERROR, err.to_string()).await;
             return;
@@ -90,7 +101,7 @@ async fn forward(socket: &mut WebSocket, stream: &mut LogChunkStream) {
                     }
                 }
                 Some(Err(err)) => {
-                    warn!(error = %err, "upstream log stream error");
+                    warn!(error = %ErrorChain(&err), "upstream log stream error");
                     return;
                 }
                 None => return, // upstream EOF
