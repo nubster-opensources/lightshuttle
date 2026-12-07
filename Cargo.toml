@@ -43,7 +43,7 @@ ignore = "0.4"
 bytes = "1"
 rand = "0.10"
 url = "2"
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 # Reading back the start instant the operating system reports for a process
 # number. `system` alone drops the disk, network, component, GPU and user
 # probes that ship in the default feature set and that nothing here uses.
