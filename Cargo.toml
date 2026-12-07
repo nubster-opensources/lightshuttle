@@ -59,7 +59,7 @@ process-wrap = { version = "10.0.1", features = [
 # Sending a signal to a whole process group by number, for a group this
 # supervisor did not spawn. `killpg` is a safe wrapper here, which is what
 # keeps the workspace free of the FFI that reclaiming would otherwise need.
-nix = { version = "0.31", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 axum = "0.8"
 tower = "0.5"
 owo-colors = "4"
