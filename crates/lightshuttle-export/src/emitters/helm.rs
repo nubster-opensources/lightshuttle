@@ -717,7 +717,11 @@ mod tests {
     fn template_braces_are_escaped() {
         assert_eq!(
             yaml_scalar_at("a {{ .V }}", PROBE_ARGV_COLUMN),
-            r#"'a {{ "{{" }} .V }}'"#
+            r#"a {{ "{{" }} .V }}"#
+        );
+        assert_eq!(
+            yaml_scalar_at("{{ .V }}", PROBE_ARGV_COLUMN),
+            r#"'{{ "{{" }} .V }}'"#
         );
     }
 

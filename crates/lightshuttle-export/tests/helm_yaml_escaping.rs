@@ -101,12 +101,12 @@ fn the_mount_target_is_quoted() {
 }
 
 #[test]
-fn the_host_path_is_quoted_and_escaped() {
+fn the_host_path_is_escaped() {
     let a = artifacts();
     let svc = template(&a);
     assert!(
-        svc.contains(r#"          path: '/srv/my dir {{ "{{" }} .Values.path }}'"#),
-        "the host path must be quoted and its `{{{{` escaped, got:\n{svc}"
+        svc.contains(r#"          path: /srv/my dir {{ "{{" }} .Values.path }}"#),
+        "the host path must have its `{{{{` escaped, got:\n{svc}"
     );
 }
 
