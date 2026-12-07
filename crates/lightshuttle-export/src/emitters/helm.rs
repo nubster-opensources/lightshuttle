@@ -270,7 +270,8 @@ fn deployment_block(service: &RenderedService, name: &str) -> Result<String> {
             let _ = writeln!(
                 s,
                 "        - name: {}\n          mountPath: {}",
-                mount.name, mount.target
+                mount.name,
+                yaml_scalar_at(mount.target, VOLUME_FIELD_COLUMN)
             );
         }
     }
@@ -297,20 +298,28 @@ fn deployment_block(service: &RenderedService, name: &str) -> Result<String> {
     if !mounts.is_empty() {
         s.push_str("      volumes:\n");
         for mount in &mounts {
-            let vol = &mount.name;
-            let backing = match &mount.kind {
-                PodVolumeKind::Claim => {
-                    format!("        persistentVolumeClaim:\n          claimName: {name}-{vol}\n")
-                }
-                PodVolumeKind::HostPath(path) => {
-                    format!("        hostPath:\n          path: {path}\n")
-                }
-                PodVolumeKind::EmptyDir => "        emptyDir: {}\n".to_owned(),
-            };
-            let _ = write!(s, "      - name: {vol}\n{backing}");
+            s.push_str(&pod_volume_entry(mount, name));
         }
     }
     Ok(s)
+}
+
+/// One entry of the pod's `volumes:` list.
+fn pod_volume_entry(mount: &PodVolume<'_>, name: &str) -> String {
+    let vol = &mount.name;
+    let backing = match &mount.kind {
+        PodVolumeKind::Claim => {
+            format!("        persistentVolumeClaim:\n          claimName: {name}-{vol}\n")
+        }
+        PodVolumeKind::HostPath(path) => {
+            format!(
+                "        hostPath:\n          path: {}\n",
+                yaml_scalar_at(path, VOLUME_FIELD_COLUMN)
+            )
+        }
+        PodVolumeKind::EmptyDir => "        emptyDir: {}\n".to_owned(),
+    };
+    format!("      - name: {vol}\n{backing}")
 }
 
 fn service_block(spec: &ContainerSpec, name: &str) -> String {
@@ -428,7 +437,11 @@ fn probe_block(hc: &HealthcheckSpec) -> String {
     };
     let mut s = String::from("          exec:\n            command:\n");
     for arg in &command {
-        let _ = writeln!(s, "            - {arg}");
+        let _ = writeln!(
+            s,
+            "            - {}",
+            yaml_scalar_at(arg, PROBE_ARGV_COLUMN)
+        );
     }
     let _ = writeln!(s, "          periodSeconds: {}", secs(hc.interval));
     let _ = writeln!(s, "          timeoutSeconds: {}", secs(hc.timeout));
@@ -596,24 +609,33 @@ const ARGV_SCALAR_COLUMN: usize = 10;
 /// [`ARGV_SCALAR_COLUMN`], the column where the list item's scalar
 /// starts.
 fn yaml_scalar(value: &str) -> String {
+    yaml_scalar_at(value, ARGV_SCALAR_COLUMN)
+}
+
+/// Render `value` as a YAML scalar whose block-scalar body is indented
+/// to `column`, with the same quoting and `{{` escaping as
+/// [`yaml_scalar`].
+///
+/// `column` must be deeper than the indentation of the key or list dash
+/// that owns the scalar, or a multi-line body dedents out of its parent
+/// and the chart fails to parse.
+fn yaml_scalar_at(value: &str, column: usize) -> String {
     let serialised = serde_norway::to_string(value).map_or_else(
         |_| value.to_owned(),
         |s| s.strip_suffix('\n').unwrap_or(&s).to_owned(),
     );
     let escaped = escape_template_braces(&serialised);
-    reindent_block_scalar(&escaped, ARGV_SCALAR_COLUMN)
+    reindent_block_scalar(&escaped, column)
 }
 
-/// Render `value` as a YAML scalar whose block-scalar body is indented
-/// to `column`.
-#[allow(dead_code)]
-fn yaml_scalar_at(_value: &str, _column: usize) -> String {
-    unimplemented!("helm-escaping")
-}
-
-/// Column of a probe `exec.command` list item's scalar.
-#[allow(dead_code)]
+/// Column of a probe `exec.command` list item's scalar: twelve spaces,
+/// a dash and a space.
 const PROBE_ARGV_COLUMN: usize = 14;
+
+/// Column at which the body of a block scalar owned by a ten-space
+/// indented volume field (`mountPath`, `hostPath.path`) begins, one
+/// level deeper than the key.
+const VOLUME_FIELD_COLUMN: usize = 12;
 
 /// Shift the body of a literal or folded block scalar (`serde_norway`'s
 /// `|`, `|-`, `|2-`, ... forms) from its default two-column indentation
