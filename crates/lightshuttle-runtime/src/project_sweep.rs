@@ -84,6 +84,44 @@ impl SweepReport {
     }
 }
 
+/// What one pass of a [`sweep_project_observed`] run did, handed to the
+/// observer the moment the pass completes.
+///
+/// Every slice borrows from the report being built: it holds only what this
+/// pass added, not what earlier passes did. A pass that found nothing to do
+/// (an empty listing, or a retried listing failure) carries three empty
+/// slices.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct SweepPassOutcome<'a> {
+    /// One-based number of the pass.
+    pub pass: u32,
+    /// Resources whose container this pass stopped.
+    pub stopped_resources: &'a [String],
+    /// Resources whose container this pass removed.
+    pub removed_resources: &'a [String],
+    /// Failures this pass met and kept in the final report.
+    pub failures: &'a [SweepFailure],
+}
+
+impl<'a> SweepPassOutcome<'a> {
+    /// Outcome of pass number `pass`.
+    #[must_use]
+    pub fn new(
+        pass: u32,
+        stopped_resources: &'a [String],
+        removed_resources: &'a [String],
+        failures: &'a [SweepFailure],
+    ) -> Self {
+        Self {
+            pass,
+            stopped_resources,
+            removed_resources,
+            failures,
+        }
+    }
+}
+
 /// One failure met during a [`sweep_project`] run.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -137,22 +175,49 @@ pub async fn sweep_project<R>(runtime: &R, project: &str, policy: SweepPolicy) -
 where
     R: ResourceRuntime + ProjectInventory,
 {
+    sweep_project_observed(runtime, project, policy, |_| {}).await
+}
+
+/// [`sweep_project`] that reports each pass as it completes.
+///
+/// `on_pass` is called exactly once per pass, in order, right after the pass
+/// ends and before the settle pause that follows it, so a caller can show
+/// progress while the sweep is still running. The runtime never prints: what
+/// to do with the outcome is the caller's concern. The returned report is the
+/// same as [`sweep_project`] would return.
+///
+/// The observer is a plain `FnMut` callback rather than a trait: there is a
+/// single event, no state to share beyond what a closure captures, and it
+/// matches how the rest of the crate takes one-off hooks.
+pub async fn sweep_project_observed<R, F>(
+    runtime: &R,
+    project: &str,
+    policy: SweepPolicy,
+    mut on_pass: F,
+) -> SweepReport
+where
+    R: ResourceRuntime + ProjectInventory,
+    F: FnMut(&SweepPassOutcome<'_>),
+{
     let max_passes = policy.max_passes.get();
     let mut report = SweepReport::default();
     let mut passes = 0_u32;
 
     loop {
         passes += 1;
+        let mark = PassMark::of(&report);
         debug!(project, pass = passes, "listing project containers");
         let listing = match runtime.list_managed(project).await {
             Ok(listing) => listing,
             Err(source) => {
                 if passes < max_passes {
+                    notify_pass(&mut on_pass, passes, &report, mark);
                     tokio::time::sleep(policy.settle_delay).await;
                     continue;
                 }
                 warn!(project, "giving up listing containers after last pass");
                 report.failures.push(SweepFailure::List { source });
+                notify_pass(&mut on_pass, passes, &report, mark);
                 break;
             }
         };
@@ -161,10 +226,12 @@ where
             match runtime.teardown_project_network(project).await {
                 Ok(()) => {
                     info!(project, passes, "project network reclaimed");
+                    notify_pass(&mut on_pass, passes, &report, mark);
                     break;
                 }
                 Err(source) => {
                     if passes < max_passes {
+                        notify_pass(&mut on_pass, passes, &report, mark);
                         tokio::time::sleep(policy.settle_delay).await;
                         continue;
                     }
@@ -172,6 +239,7 @@ where
                     report
                         .failures
                         .push(SweepFailure::NetworkTeardown { source });
+                    notify_pass(&mut on_pass, passes, &report, mark);
                     break;
                 }
             }
@@ -181,14 +249,48 @@ where
 
         if passes == max_passes {
             report_remaining_state(runtime, project, &mut report).await;
+            notify_pass(&mut on_pass, passes, &report, mark);
             break;
         }
 
+        notify_pass(&mut on_pass, passes, &report, mark);
         tokio::time::sleep(policy.settle_delay).await;
     }
 
     report.passes = passes;
     report
+}
+
+/// Lengths of the report's growing lists when a pass starts, so what the pass
+/// added can be borrowed back as slices when it ends.
+#[derive(Clone, Copy)]
+struct PassMark {
+    stopped: usize,
+    removed: usize,
+    failures: usize,
+}
+
+impl PassMark {
+    fn of(report: &SweepReport) -> Self {
+        Self {
+            stopped: report.stopped_resources.len(),
+            removed: report.removed_resources.len(),
+            failures: report.failures.len(),
+        }
+    }
+}
+
+/// Hands the observer what pass number `pass` added to `report` since `mark`.
+fn notify_pass<F>(on_pass: &mut F, pass: u32, report: &SweepReport, mark: PassMark)
+where
+    F: FnMut(&SweepPassOutcome<'_>),
+{
+    on_pass(&SweepPassOutcome::new(
+        pass,
+        &report.stopped_resources[mark.stopped..],
+        &report.removed_resources[mark.removed..],
+        &report.failures[mark.failures..],
+    ));
 }
 
 /// Stops and force-removes every container of one listing, recording a

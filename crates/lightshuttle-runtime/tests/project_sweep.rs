@@ -20,6 +20,7 @@ use std::time::Duration;
 use lightshuttle_runtime::{
     ContainerStatus, LogChunkStream, ManagedContainer, ProjectInventory, ResourceId,
     ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy, sweep_project,
+    sweep_project_observed,
 };
 use lightshuttle_spec::ResourceSpec;
 use tokio::time::Instant;
@@ -581,5 +582,103 @@ async fn down_sweeps_manual_resources_whatever_their_status() {
             .expect("listing succeeds")
             .is_empty(),
         "no container should remain on the daemon"
+    );
+}
+
+/// What the observer saw of one pass: owned copies, since the outcome only
+/// borrows from the report being built.
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedPass {
+    pass: u32,
+    stopped_resources: Vec<String>,
+    removed_resources: Vec<String>,
+    failure_count: usize,
+    at: Duration,
+}
+
+/// Progress is the point of the observer: each pass must be reported when it
+/// completes, in order, and before the settle pause that follows it, not
+/// all at once when the sweep returns. With the clock paused, a report made
+/// at the end would carry the settle delay in its timestamp.
+#[tokio::test(start_paused = true)]
+async fn sweep_reports_each_pass_when_it_completes() {
+    let runtime = ScriptedRuntime::new()
+        .with_initial_container("lightshuttle_otel")
+        .spawn_once_after_removal("lightshuttle_otel", "app");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+    let settle_delay = policy.settle_delay;
+    let started_at = Instant::now();
+    let mut observed = Vec::new();
+
+    let report = sweep_project_observed(&runtime, "demo", policy, |outcome| {
+        observed.push(ObservedPass {
+            pass: outcome.pass,
+            stopped_resources: outcome.stopped_resources.to_vec(),
+            removed_resources: outcome.removed_resources.to_vec(),
+            failure_count: outcome.failures.len(),
+            at: started_at.elapsed(),
+        });
+    })
+    .await;
+
+    assert_eq!(
+        observed.len(),
+        report.passes as usize,
+        "one call per pass: {observed:?}"
+    );
+    let numbers: Vec<u32> = observed.iter().map(|pass| pass.pass).collect();
+    assert_eq!(
+        numbers,
+        vec![1, 2, 3],
+        "passes arrive in order: {observed:?}"
+    );
+    assert_eq!(
+        observed[0].stopped_resources,
+        vec!["lightshuttle_otel".to_owned()]
+    );
+    assert_eq!(
+        observed[0].removed_resources,
+        vec!["lightshuttle_otel".to_owned()]
+    );
+    assert_eq!(observed[1].stopped_resources, vec!["app".to_owned()]);
+    assert!(
+        observed[2].stopped_resources.is_empty() && observed[2].removed_resources.is_empty(),
+        "the last pass only finds the project empty: {observed:?}"
+    );
+    assert_eq!(
+        observed[0].at,
+        Duration::ZERO,
+        "pass 1 is reported before the settle pause, not at the end"
+    );
+    assert_eq!(
+        observed[1].at, settle_delay,
+        "pass 2 is reported as it ends, one settle pause after pass 1"
+    );
+}
+
+/// A pass that fails must say so when it ends, so an interrupted `down`
+/// still shows the failure it already met.
+#[tokio::test(start_paused = true)]
+async fn sweep_reports_a_pass_failure_with_the_pass_that_met_it() {
+    let runtime = ScriptedRuntime::new()
+        .with_initial_container("app")
+        .fail_stop_for("app");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+    let mut failure_counts = Vec::new();
+
+    let report = sweep_project_observed(&runtime, "demo", policy, |outcome| {
+        failure_counts.push((outcome.pass, outcome.failures.len()));
+    })
+    .await;
+
+    assert_eq!(report.failures.len(), 1, "one stop failure: {report:?}");
+    assert_eq!(
+        failure_counts.first(),
+        Some(&(1, 1)),
+        "the stop failure belongs to pass 1: {failure_counts:?}"
+    );
+    assert!(
+        failure_counts.iter().skip(1).all(|(_, count)| *count == 0),
+        "later passes must not repeat it: {failure_counts:?}"
     );
 }

@@ -104,7 +104,8 @@ pub use crate::process::{
     ProcessRuntime, RecordedProcess, RunningProcess,
 };
 pub use crate::project_sweep::{
-    ProjectInventory, SweepFailure, SweepPolicy, SweepReport, sweep_project,
+    ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_project,
+    sweep_project_observed,
 };
 pub use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
