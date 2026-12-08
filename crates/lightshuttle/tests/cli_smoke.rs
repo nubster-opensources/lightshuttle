@@ -218,7 +218,8 @@ resources:
         .args(["--file", path, "down"])
         .assert()
         .success()
-        .stdout(contains("stopped:"));
+        .stdout(contains("pass 1: stopped"))
+        .stdout(contains("swept project"));
 
     // Shutdown must leave no managed container and no project network behind.
     assert!(
