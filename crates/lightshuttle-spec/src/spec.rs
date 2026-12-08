@@ -411,7 +411,10 @@ pub enum VolumeSource {
 ///
 /// For `postgres` resources the default test is
 /// `["CMD", "pg_isready", "-U", <user>]`. For `redis` it is
-/// `["CMD", "redis-cli", "ping"]`. Generic `container` and
+/// `["CMD-SHELL", "redis-cli ping | grep -q PONG"]`, which fails
+/// whenever the answer is not `PONG` (`redis-cli` exits 0 on `NOAUTH`);
+/// a password reaches it through the `REDISCLI_AUTH` environment key,
+/// never through the probe arguments. Generic `container` and
 /// `dockerfile` resources have no default: the manifest must provide
 /// one explicitly if a healthcheck is needed.
 ///
@@ -465,7 +468,7 @@ pub struct HealthcheckSpec {
 ///   alphabet when absent from the manifest.
 /// - **Ports**: uses the canonical default port for `postgres`
 ///   (5432) and `redis` (6379).
-/// - **Healthcheck**: injects `pg_isready` / `redis-cli ping` when
+/// - **Healthcheck**: injects `pg_isready` / `redis-cli ping | grep -q PONG` when
 ///   the manifest omits a healthcheck for managed services.
 ///
 /// The container name is always `<project>_<resource_name>` and also
@@ -810,6 +813,8 @@ fn spec_redis(
     {
         env.insert("REDIS_PASSWORD".to_owned(), password.to_owned());
         secret_env_keys.insert("REDIS_PASSWORD".to_owned());
+        env.insert("REDISCLI_AUTH".to_owned(), password.to_owned());
+        secret_env_keys.insert("REDISCLI_AUTH".to_owned());
         command.push(Argument::literal("--requirepass"));
         command.push(Argument::secret("REDIS_PASSWORD"));
     }
@@ -830,7 +835,10 @@ fn spec_redis(
         .transpose()?
         .or_else(|| {
             Some(HealthcheckSpec {
-                test: vec!["CMD".to_owned(), "redis-cli".to_owned(), "ping".to_owned()],
+                test: vec![
+                    "CMD-SHELL".to_owned(),
+                    "redis-cli ping | grep -q PONG".to_owned(),
+                ],
                 interval: HEALTHCHECK_DEFAULT_INTERVAL,
                 timeout: HEALTHCHECK_DEFAULT_TIMEOUT,
                 retries: HEALTHCHECK_DEFAULT_RETRIES,

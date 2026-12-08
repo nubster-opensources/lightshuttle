@@ -236,7 +236,7 @@ cache:
 | `password` | string | no | empty | Optional auth password. Empty string disables auth. |
 | `port` | integer | no | first free port from `6379` | Host port published toward the fixed container port `6379`. When unset, the first port from `6379` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused. |
 | `volume` | boolean or string | no | `true` | Persistent volume. |
-| `healthcheck` | object | no | `redis-cli PING` | Override. |
+| `healthcheck` | object | no | `redis-cli ping \| grep -q PONG` | Override. Fails unless the server answers `PONG`; authenticates through `REDISCLI_AUTH` when a password is set. |
 | `depends_on` | list of strings | no | `[]` | Dependencies. |
 
 Exposed properties:
