@@ -160,13 +160,20 @@ pub struct ContainerSpec {
     /// container runs.
     ///
     /// A `Command::Single` string is wrapped as `["sh", "-c", ...]`;
-    /// a `Command::Args` list is passed through as-is. `None` leaves the
-    /// image entrypoint in place. A resolver built from a manifest
-    /// declaration only ever produces [`Argument::Literal`] elements here;
+    /// a `Command::Args` list is passed through as-is. A manifest never
+    /// combines a `Command::Single` entrypoint with a `command`: under
+    /// `sh -c` the first extra argument binds to `$0`, so the `command`
+    /// would be silently dropped, and manifest validation rejects it.
+    /// `None` leaves the image entrypoint in place. A resolver built
+    /// from a manifest declaration only ever produces
+    /// [`Argument::Literal`] elements here;
     /// [`Argument::Secret`] is reserved for a generated command such as
     /// redis's `--requirepass`.
     pub entrypoint: Option<Vec<Argument>>,
     /// Optional command that overrides the image default `CMD`.
+    ///
+    /// Appended after the entrypoint. It is never paired with a
+    /// `Command::Single` entrypoint (see [`Self::entrypoint`]).
     ///
     /// A `Command::Single` string is wrapped as `["sh", "-c", ...]`;
     /// a `Command::Args` list is passed through as-is. A resolver built
