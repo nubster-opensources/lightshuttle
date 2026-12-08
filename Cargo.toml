@@ -35,7 +35,7 @@ jsonschema = { version = "0.64", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "process", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-bollard = { version = "0.21", features = ["buildkit", "time"] }
+bollard = { version = "0.22", features = ["buildkit", "time"] }
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 tar = "0.4"
@@ -71,8 +71,8 @@ opentelemetry_sdk = { version = "0.33", features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
 opentelemetry-semantic-conventions = "0.33"
 tracing-opentelemetry = "0.34"
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

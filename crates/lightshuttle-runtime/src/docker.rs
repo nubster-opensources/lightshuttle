@@ -535,7 +535,7 @@ impl ResourceRuntime for DockerRuntime {
             .t(grace.as_secs() as i32)
             .build();
         match self.client.stop_container(id.as_str(), Some(options)).await {
-            Ok(())
+            Ok(_)
             | Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 304 | 404,
                 ..

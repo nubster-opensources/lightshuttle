@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ## [Unreleased]
 
 ### Fixed
+- The Helm export now quotes volume mount paths, host paths and healthcheck probe arguments, so a value with `#`, `*`, quotes, `{{` or several lines no longer breaks the chart or injects YAML structure.
 - Two `postgres` (or two `redis`) resources no longer collide on the same host port. A resource without `port` now gets the first free host port from its default (5432 or 6379), in declaration order, skipping every port declared explicitly. Two resources that declare the same host port are refused at parse time.
 - The `port` of a `postgres` or `redis` resource is now the host port only, published toward the fixed container port (5432 or 6379). Setting `port` used to break the connection, because the service kept listening on its default port inside the container. A container dependent receives the container port, a native process receives the host port, and the Compose export renders `127.0.0.1:<host>:<container>`.
 - A resource now gets as long as its healthcheck needs to become healthy: `start_period + retries * (interval + timeout)`, never less than 60 seconds. The declared healthcheck used to be ignored in favour of a fixed 60 seconds.
