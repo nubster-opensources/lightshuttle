@@ -233,3 +233,57 @@ fn plan_node_carries_start_mode() {
     assert_eq!(mode_of("c1"), StartMode::Manual);
     assert_eq!(mode_of("postgres"), StartMode::Automatic);
 }
+
+const INDEPENDENT: &str = r"
+project:
+  name: app
+resources:
+  zebra:
+    container:
+      image: alpine
+  alpha:
+    container:
+      image: alpine
+  mango:
+    container:
+      image: alpine
+";
+
+#[test]
+fn independent_resources_are_planned_in_ascending_name_order() {
+    let manifest = Manifest::parse(INDEPENDENT).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    let order: Vec<&str> = plan.nodes().iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(order, ["alpha", "mango", "zebra"]);
+}
+
+const DEPENDENCY_AND_INDEPENDENT: &str = r"
+project:
+  name: app
+resources:
+  zeta:
+    container:
+      image: alpine
+  api:
+    container:
+      image: alpine
+      depends_on: [db]
+  db:
+    postgres:
+      version: '16'
+  alpha:
+    container:
+      image: alpine
+";
+
+#[test]
+fn newly_ready_dependents_compete_by_name_with_already_ready_resources() {
+    let manifest = Manifest::parse(DEPENDENCY_AND_INDEPENDENT).unwrap();
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+
+    // Ready at the start: alpha, db, zeta. After `db` is planned, `api`
+    // becomes ready and, being smaller than `zeta`, must come before it.
+    let order: Vec<&str> = plan.nodes().iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(order, ["alpha", "db", "api", "zeta"]);
+}
