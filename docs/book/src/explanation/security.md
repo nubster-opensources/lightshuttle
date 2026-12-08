@@ -94,8 +94,9 @@ diagnosis. The API reference lists the fixed messages in
 
 ## Host paths in the manifest
 
-A host path in the manifest, such as a bind mount or a working directory, is
-refused when it contains `..`. Symbolic links are not resolved. A path that
+A relative host path in the manifest, such as a bind mount or a working
+directory, is refused when a `..` component takes it out of the project folder.
+Symbolic links are not resolved. A path that
 looks safe can still point elsewhere if a link on the way leads out of the
 folder. The check lives in `crates/lightshuttle-manifest/src/host_paths.rs`.
 You write the manifest, so LightShuttle trusts the paths in it, as it trusts the
