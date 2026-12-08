@@ -35,7 +35,7 @@ jsonschema = { version = "0.64", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "process", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-bollard = { version = "0.21", features = ["buildkit", "time"] }
+bollard = { version = "0.22", features = ["buildkit", "time"] }
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 tar = "0.4"
