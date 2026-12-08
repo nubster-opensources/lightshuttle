@@ -556,20 +556,26 @@ async fn resource_state_partial_returns_404_for_unknown() {
 async fn detail_page_swaps_the_state_instead_of_reloading() {
     let app = job_app(ResourceStatus::Running, StartMode::Manual, false);
 
-    let body = get_body(app, "/resources/job").await;
+    let body = get_body(app.clone(), "/resources/job").await;
 
     assert!(
         body.contains("hx-get=\"/_partials/resources/job\""),
         "{body}"
     );
     assert!(body.contains("hx-trigger=\"every 2s\""), "{body}");
-    assert!(body.contains("htmx:afterSwap"), "{body}");
-    assert!(!body.contains("location.reload"), "{body}");
-    assert!(!body.contains("reload()"), "{body}");
+    assert!(body.contains("src=\"/_assets/resource.js\""), "{body}");
+
+    // The log stream script lives in an asset since the CSP forbids inline
+    // scripts: the swap handling is asserted where the script is served.
+    let script = get_body(app, "/_assets/resource.js").await;
+
+    assert!(script.contains("htmx:afterSwap"), "{script}");
+    assert!(!script.contains("location.reload"), "{script}");
+    assert!(!script.contains("reload()"), "{script}");
     let broken_literal = format!("(\"{}", '\u{a}');
     assert!(
-        !body.contains(&broken_literal),
-        "a string literal of the script must not break across lines: {body}"
+        !script.contains(&broken_literal),
+        "a string literal of the script must not break across lines: {script}"
     );
 }
 
