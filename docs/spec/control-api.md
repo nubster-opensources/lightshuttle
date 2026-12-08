@@ -253,7 +253,23 @@ components:
 | `OperationInProgress(name)`    | `409`       | `operation already in progress` |
 | `InvalidTransition { resource, status }` | `409` | `resource is <status>` |
 | `DependencyNotReady { resource, dependency }` | `409` | ``dependency `<dependency>` is not running`` |
-| `Runtime(_)`                   | `500`       | original runtime error message |
+| `Runtime(_)`                   | `500`       | fixed message per kind of failure (see below) |
+
+A `500` body never carries the text of the runtime error, which can hold host
+paths, image references and daemon output. It holds one fixed message per kind
+of failure, followed by `; see the lightshuttle up logs for details`. The full
+error and its causes go to the server log.
+
+| Kind of failure | Message |
+| --- | --- |
+| Runtime unreachable | `the container runtime is unreachable` |
+| Image pull or build | `an image could not be pulled or built` |
+| Start | `the resource could not be started` |
+| Stop or remove | `the resource could not be stopped` |
+| Resource not running | `the resource is not running` |
+| Timeout | `a runtime operation timed out` |
+| Log stream | `the log stream failed` |
+| Anything else | `the runtime operation failed` |
 
 A `409` body names the resource: `{"error":"operation already in
 progress","resource":"<name>"}`. The message is the same whichever
@@ -271,7 +287,16 @@ bring it back. The body is
 
 Streams container logs as JSON text frames. See the `LogFrame` shape
 in `lightshuttle-control/src/routes/logs_ws.rs`. Unknown resources
-close with code `1003`.
+close with code `1003`. A runtime failure while opening the stream closes
+with code `1011` and the same fixed message as a `500` body.
+
+### Limit on open websockets
+
+`/ws/logs/{name}` and `/ws/events` share one cap on open websockets, 64 by
+default. A request over the cap is refused with `503` and the body
+`{"error":"too many websocket connections"}`, before any upgrade. The slot is
+freed when the socket ends. An embedder changes the cap with
+`ControlState::with_websocket_limit`; a limit of zero refuses every websocket.
 
 ### `GET /ws/events`
 
@@ -291,9 +316,11 @@ discriminant:
 
 The endpoint is consumed by `lightshuttle restart <resource>` to wait
 for the terminal event (`resource_healthy` for the target resource,
-`resource_failed` to surface a non-zero exit code). Subscribers that
-fall more than 256 events behind observe a lag and have to
-resynchronise; close-and-reconnect is the recommended strategy.
+`resource_failed` to surface a non-zero exit code). A subscriber that
+falls more than 256 events behind has lost events. The server closes its
+socket at the first lag with code `1013` (try again later) and the reason
+`subscriber lagged; reconnect`. The client has to reconnect and resynchronise
+through `GET /api/resources`.
 
 ## CLI: `lightshuttle restart`
 

@@ -556,20 +556,26 @@ async fn resource_state_partial_returns_404_for_unknown() {
 async fn detail_page_swaps_the_state_instead_of_reloading() {
     let app = job_app(ResourceStatus::Running, StartMode::Manual, false);
 
-    let body = get_body(app, "/resources/job").await;
+    let body = get_body(app.clone(), "/resources/job").await;
 
     assert!(
         body.contains("hx-get=\"/_partials/resources/job\""),
         "{body}"
     );
     assert!(body.contains("hx-trigger=\"every 2s\""), "{body}");
-    assert!(body.contains("htmx:afterSwap"), "{body}");
-    assert!(!body.contains("location.reload"), "{body}");
-    assert!(!body.contains("reload()"), "{body}");
+    assert!(body.contains("src=\"/_assets/resource.js\""), "{body}");
+
+    // The log stream script lives in an asset since the CSP forbids inline
+    // scripts: the swap handling is asserted where the script is served.
+    let script = get_body(app, "/_assets/resource.js").await;
+
+    assert!(script.contains("htmx:afterSwap"), "{script}");
+    assert!(!script.contains("location.reload"), "{script}");
+    assert!(!script.contains("reload()"), "{script}");
     let broken_literal = format!("(\"{}", '\u{a}');
     assert!(
-        !body.contains(&broken_literal),
-        "a string literal of the script must not break across lines: {body}"
+        !script.contains(&broken_literal),
+        "a string literal of the script must not break across lines: {script}"
     );
 }
 
@@ -603,4 +609,85 @@ async fn resource_state_hides_the_exit_code_when_there_is_none() {
     .await;
 
     assert!(!body.contains("Exit code"), "{body}");
+}
+
+// ---- #212: no inline script, so the CSP can drop `unsafe-inline` ------------------
+
+#[tokio::test]
+async fn csp_forbids_inline_scripts() {
+    let app = build_app(Vec::new());
+
+    let response = app
+        .oneshot(
+            Request::get("/")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    let csp = response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(!csp.contains("unsafe-inline"), "got CSP: {csp}");
+    assert!(csp.contains("script-src 'self'"), "got CSP: {csp}");
+}
+
+#[tokio::test]
+async fn resource_page_has_no_inline_script() {
+    let app = build_app(vec![sample(
+        "cache",
+        "redis",
+        ResourceStatus::Running,
+        true,
+    )]);
+
+    let response = app
+        .oneshot(
+            Request::get("/resources/cache")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+
+    let mut rest = body.as_str();
+    while let Some(start) = rest.find("<script") {
+        let after = &rest[start..];
+        let tag_end = after.find('>').expect("script tag is closed");
+        let tag = &after[..tag_end];
+        assert!(tag.contains("src="), "inline script found: {tag}>");
+        rest = &after[tag_end..];
+    }
+}
+
+#[tokio::test]
+async fn resource_js_asset_is_served() {
+    let app = build_app(Vec::new());
+
+    let response = app
+        .oneshot(
+            Request::get("/_assets/resource.js")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("router responds");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    assert!(response.headers().get(header::CACHE_CONTROL).is_some());
+    let body = body_text(response).await;
+    assert!(
+        body.contains("/ws/logs/"),
+        "script should open the log socket"
+    );
 }

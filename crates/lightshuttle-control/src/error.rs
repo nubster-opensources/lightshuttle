@@ -11,6 +11,8 @@ use axum::response::{IntoResponse, Response};
 use lightshuttle_runtime::LifecycleHandleError;
 use serde::Serialize;
 
+use crate::runtime_message::{ErrorChain, public_message};
+
 /// Wire representation of an API error body, serialised as JSON.
 ///
 /// All REST endpoints that can fail return this structure as their error
@@ -38,7 +40,11 @@ pub struct ApiErrorBody {
 /// so the `?` operator converts runtime errors into the right HTTP status without
 /// boilerplate in each handler.
 ///
-/// Three constructors cover all current failure modes:
+/// A runtime failure never reaches the client as is: its text can carry host
+/// paths and daemon output. The body holds a fixed message per kind of failure
+/// and the full detail goes to the server log.
+///
+/// Three constructors cover the main failure modes:
 ///
 /// | Constructor | HTTP status | When to use |
 /// |---|---|---|
@@ -131,6 +137,21 @@ impl ApiError {
         }
     }
 
+    /// Build a 503 response for a websocket refused because the cap on open
+    /// websockets is reached.
+    ///
+    /// The serialised body is `{"error":"too many websocket connections"}`.
+    #[must_use]
+    pub fn too_many_websockets() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorBody {
+                error: "too many websocket connections".to_owned(),
+                resource: None,
+            },
+        }
+    }
+
     /// Build a 500 response for an unexpected runtime failure.
     ///
     /// The serialised body is `{"error":"<message>"}`.
@@ -159,7 +180,10 @@ impl From<LifecycleHandleError> for ApiError {
                 resource,
                 dependency,
             } => Self::dependency_not_ready(resource, &dependency),
-            LifecycleHandleError::Runtime(e) => Self::runtime(e.to_string()),
+            LifecycleHandleError::Runtime(e) => {
+                tracing::error!(error = %ErrorChain(&e), "runtime failure");
+                Self::runtime(public_message(&e))
+            }
         }
     }
 }

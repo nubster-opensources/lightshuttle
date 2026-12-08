@@ -5,10 +5,13 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use lightshuttle_runtime::{LifecycleHandle, Operation, ResourceView, StartScope};
+use lightshuttle_runtime::{
+    LifecycleHandle, LifecycleHandleError, Operation, ResourceView, StartScope,
+};
 use serde::Deserialize;
 
 use crate::error::ApiError;
+use crate::runtime_message::ErrorChain;
 use crate::state::ControlState;
 
 /// `GET /api/resources`: list every resource managed by the stack.
@@ -124,7 +127,12 @@ where
     let resource = name.to_owned();
     tokio::spawn(async move {
         if let Err(err) = handle.run_with_permit(permit).await {
-            tracing::error!(error = %err, resource = %resource, "{label} failed");
+            match &err {
+                LifecycleHandleError::Runtime(source) => {
+                    tracing::error!(error = %ErrorChain(source), resource = %resource, "{label} failed");
+                }
+                other => tracing::error!(error = %other, resource = %resource, "{label} failed"),
+            }
         }
     });
 

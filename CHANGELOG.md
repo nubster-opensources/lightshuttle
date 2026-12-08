@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - The `port` of a `postgres` or `redis` resource is now the host port only, published toward the fixed container port (5432 or 6379). Setting `port` used to break the connection, because the service kept listening on its default port inside the container. A container dependent receives the container port, a native process receives the host port, and the Compose export renders `127.0.0.1:<host>:<container>`.
 - A resource now gets as long as its healthcheck needs to become healthy: `start_period + retries * (interval + timeout)`, never less than 60 seconds. The declared healthcheck used to be ignored in favour of a fixed 60 seconds.
 
+- A subscriber of `/ws/events` that falls behind is closed at the first lag with code `1013` and the reason `subscriber lagged; reconnect`, instead of staying connected with a stream that lost events (#211).
+- The page of a resource no longer needs an inline script: the log stream script is served as `/_assets/resource.js` (#212).
+
+### Security
+- The control plane caps the websockets open at once, `/ws/logs/{name}` and `/ws/events` together, at 64 by default. A request over the cap gets a `503` with `{"error":"too many websocket connections"}` before any upgrade. Embedders change the cap with `ControlState::with_websocket_limit` (#211).
+- The content security policy of the dashboard is now `script-src 'self'`, without `'unsafe-inline'` (#212).
+- The body of a `500` and the close reason of a failed `/ws/logs` stream carry a fixed message per kind of failure instead of the runtime error text, which could hold host paths and daemon output. The full error and its causes go to the `lightshuttle up` log (#213).
+- The security model of the control plane is documented: loopback only, no authentication, remote access through an SSH tunnel or an authenticated reverse proxy, and symbolic links not resolved in host paths (#217). The supported versions of `SECURITY.md` now read `0.6.x`.
+
 ### Changed
 - MSRV raised to 1.94 (previously 1.89) to align the fleet baseline, required by sqlx 0.9.
 

@@ -56,3 +56,4 @@
 - [The crate architecture](explanation/architecture.md)
 - [The resource lifecycle](explanation/lifecycle.md)
 - [Networking and service discovery](explanation/networking.md)
+- [Security model of the control plane](explanation/security.md)
