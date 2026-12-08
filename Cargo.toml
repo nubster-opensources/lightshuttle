@@ -72,7 +72,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-semantic-conventions = "0.33"
 tracing-opentelemetry = "0.34"
 metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
