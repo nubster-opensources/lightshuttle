@@ -225,9 +225,13 @@ cleanly. If anything is left over, run:
 
 ```sh
 $ lightshuttle down
-stopped: api
-stopped: db
+pass 1: stopped api, db
+swept project `onboarding-python`: 2 stopped, 2 removed in 2 passes
 ```
+
+Each pass is printed as soon as it ends, so a slow `down` shows progress
+and an interrupted one keeps what it already printed. The output is plain
+lines, the same on a terminal and in a file.
 
 `down` is idempotent: a second run prints
 `nothing to stop for project onboarding-python`.

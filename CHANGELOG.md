@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - The security model of the control plane is documented: loopback only, no authentication, remote access through an SSH tunnel or an authenticated reverse proxy, and symbolic links not resolved in host paths (#217). The supported versions of `SECURITY.md` now read `0.6.x`.
 
 ### Changed
+- `lightshuttle down` now prints each sweep pass as soon as it ends (`pass 2: stopped app`), then a closing summary, instead of printing everything after the last pass. An interrupted `down` keeps what it already reported, and the output stays plain lines when redirected to a file. `lightshuttle_runtime::sweep_project_observed` reports each pass to a callback; `sweep_project` is unchanged (#347).
 - **Behavior change:** a `container` or `dockerfile` resource that sets a string `entrypoint` together with a non-empty `command` is now rejected at manifest validation. The string form runs as `sh -c "..."`, where the first extra argument binds to `$0`, so the `command` was silently dropped. Write the `entrypoint` as a list (exec form) instead. Manifests that previously loaded with this combination now fail with an error naming the resource.
 - MSRV raised to 1.94 (previously 1.89) to align the fleet baseline, required by sqlx 0.9.
 

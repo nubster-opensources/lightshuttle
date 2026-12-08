@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use lightshuttle_runtime::{
-    HostRuntime, ProjectInventory, SweepFailure, SweepPolicy, SweepReport, sweep_project,
+    HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport,
+    sweep_project_observed,
 };
 use tracing::{info, warn};
 
@@ -52,8 +53,14 @@ pub(crate) async fn run_with(
             true
         }
         _ => {
-            let report = sweep_project(runtime, project, SweepPolicy::with_grace(grace)).await;
-            render_report(project, &report);
+            let report = sweep_project_observed(
+                runtime,
+                project,
+                SweepPolicy::with_grace(grace),
+                |outcome| render_pass(project, outcome),
+            )
+            .await;
+            render_summary(project, &report);
             report.is_clean()
         }
     };
@@ -92,30 +99,87 @@ fn render_skipped_records(project: &str, skipped: &[String]) {
     }
 }
 
-/// Prints and logs the outcome of a sweep in the same spirit as the previous
-/// single-pass `down`: a `stopped: <resource>` line per stopped container, a
-/// dedicated message when nothing was left to do, and one line per failure.
-fn render_report(project: &str, report: &SweepReport) {
-    for resource in &report.stopped_resources {
+/// Prints and logs one sweep pass the moment it ends, so a long sweep shows
+/// progress and an interrupted `down` leaves what it already did on screen.
+///
+/// The output is plain lines, one per pass, flushed by the line-buffered
+/// standard output: it carries no cursor movement, spinner or colour, so it
+/// reads the same on a terminal and when redirected to a file.
+fn render_pass(project: &str, outcome: &SweepPassOutcome<'_>) {
+    for resource in outcome.stopped_resources {
         info!(resource, "stopped");
-        println!("stopped: {resource}");
     }
-
-    for resource in &report.removed_resources {
+    for resource in outcome.removed_resources {
         info!(resource, "removed");
     }
+    if let Some(line) = format_pass_line(outcome) {
+        println!("{line}");
+    }
+    for failure in outcome.failures {
+        render_failure(project, outcome.pass, failure);
+    }
+}
 
+/// The line announcing what a pass did, or `None` for a pass that found
+/// nothing to stop or remove (an empty listing, a retried listing).
+fn format_pass_line(outcome: &SweepPassOutcome<'_>) -> Option<String> {
+    let mut actions = Vec::new();
+    if !outcome.stopped_resources.is_empty() {
+        actions.push(format!("stopped {}", outcome.stopped_resources.join(", ")));
+    }
+    let removed_only: Vec<&str> = outcome
+        .removed_resources
+        .iter()
+        .filter(|resource| !outcome.stopped_resources.contains(resource))
+        .map(String::as_str)
+        .collect();
+    if !removed_only.is_empty() {
+        actions.push(format!("removed {}", removed_only.join(", ")));
+    }
+    if actions.is_empty() {
+        None
+    } else {
+        Some(format!("pass {}: {}", outcome.pass, actions.join("; ")))
+    }
+}
+
+/// Prints the closing line of a sweep: what it did over how many passes, or
+/// that there was nothing to do.
+fn render_summary(project: &str, report: &SweepReport) {
     if report.stopped_resources.is_empty()
         && report.removed_resources.is_empty()
         && report.is_clean()
     {
         info!(project, "no managed containers to stop");
-        println!("nothing to stop for project `{project}`");
     }
+    println!("{}", format_summary(project, report));
+}
 
-    for failure in &report.failures {
-        render_failure(project, report.passes, failure);
+/// The closing line of a sweep, kept free of terminal control so it is the
+/// same on a terminal and in a file.
+fn format_summary(project: &str, report: &SweepReport) -> String {
+    if report.stopped_resources.is_empty()
+        && report.removed_resources.is_empty()
+        && report.is_clean()
+    {
+        return format!("nothing to stop for project `{project}`");
     }
+    let passes = report.passes;
+    let pass_word = if passes == 1 { "pass" } else { "passes" };
+    let mut line = format!(
+        "swept project `{project}`: {} stopped, {} removed in {passes} {pass_word}",
+        report.stopped_resources.len(),
+        report.removed_resources.len(),
+    );
+    let failures = report.failures.len();
+    if failures > 0 {
+        let failure_word = if failures == 1 { "failure" } else { "failures" };
+        line.push_str(", ");
+        line.push_str(&failures.to_string());
+        line.push(' ');
+        line.push_str(failure_word);
+    }
+    line
 }
 
 /// Prints and logs a single sweep failure, matching the wording the previous
@@ -160,7 +224,9 @@ mod tests {
     use lightshuttle_runtime::ProcessSpec;
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
 
-    use super::{ExitOutcome, NO_DAEMON_NOTE, run_with};
+    use lightshuttle_runtime::{SweepFailure, SweepPassOutcome, SweepReport};
+
+    use super::{ExitOutcome, NO_DAEMON_NOTE, format_pass_line, format_summary, run_with};
 
     #[cfg(unix)]
     fn long_running_command() -> Vec<String> {
@@ -233,5 +299,111 @@ mod tests {
             NO_DAEMON_NOTE,
             "note: no container daemon reachable, containers of this project were not checked (check DOCKER_HOST if it should be running)"
         );
+    }
+
+    fn names(resources: &[&str]) -> Vec<String> {
+        resources.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_pass_line_names_the_pass_and_what_it_stopped() {
+        let stopped = names(&["lightshuttle_otel", "app"]);
+        let outcome = SweepPassOutcome::new(1, &stopped, &stopped, &[]);
+
+        assert_eq!(
+            format_pass_line(&outcome).as_deref(),
+            Some("pass 1: stopped lightshuttle_otel, app")
+        );
+    }
+
+    #[test]
+    fn a_pass_line_names_a_container_removed_without_a_clean_stop() {
+        let stopped = names(&["db"]);
+        let removed = names(&["db", "app"]);
+        let outcome = SweepPassOutcome::new(2, &stopped, &removed, &[]);
+
+        assert_eq!(
+            format_pass_line(&outcome).as_deref(),
+            Some("pass 2: stopped db; removed app")
+        );
+    }
+
+    #[test]
+    fn a_pass_that_did_nothing_has_no_line() {
+        let outcome = SweepPassOutcome::new(3, &[], &[], &[]);
+
+        assert_eq!(format_pass_line(&outcome), None);
+    }
+
+    #[test]
+    fn the_summary_counts_work_and_passes() {
+        let mut report = SweepReport::default();
+        report.stopped_resources = names(&["otel", "app"]);
+        report.removed_resources = names(&["otel", "app"]);
+        report.passes = 3;
+
+        assert_eq!(
+            format_summary("demo", &report),
+            "swept project `demo`: 2 stopped, 2 removed in 3 passes"
+        );
+    }
+
+    #[test]
+    fn the_summary_uses_the_singular_for_one_pass() {
+        let mut report = SweepReport::default();
+        report.stopped_resources = names(&["app"]);
+        report.removed_resources = names(&["app"]);
+        report.passes = 1;
+
+        assert_eq!(
+            format_summary("demo", &report),
+            "swept project `demo`: 1 stopped, 1 removed in 1 pass"
+        );
+    }
+
+    #[test]
+    fn the_summary_says_nothing_was_left_to_stop() {
+        let mut report = SweepReport::default();
+        report.passes = 1;
+
+        assert_eq!(
+            format_summary("demo", &report),
+            "nothing to stop for project `demo`"
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_failures() {
+        let mut report = SweepReport::default();
+        report.removed_resources = names(&["app"]);
+        report.failures = vec![SweepFailure::ContainersRemaining {
+            resources: names(&["db"]),
+        }];
+        report.passes = 5;
+
+        assert_eq!(
+            format_summary("demo", &report),
+            "swept project `demo`: 0 stopped, 1 removed in 5 passes, 1 failure"
+        );
+    }
+
+    #[test]
+    fn rendered_lines_hold_no_terminal_control() {
+        let stopped = names(&["app"]);
+        let outcome = SweepPassOutcome::new(1, &stopped, &stopped, &[]);
+        let mut report = SweepReport::default();
+        report.stopped_resources = stopped.clone();
+        report.removed_resources = stopped.clone();
+        report.passes = 1;
+
+        for line in [
+            format_pass_line(&outcome).expect("the pass did something"),
+            format_summary("demo", &report),
+        ] {
+            assert!(
+                !line.chars().any(char::is_control),
+                "no escape, carriage return or other control in {line:?}"
+            );
+        }
     }
 }
