@@ -133,6 +133,18 @@ pub enum ManifestError {
         resource: String,
     },
 
+    /// A string `entrypoint` was combined with a non-empty `command`. The
+    /// string form runs as `sh -c "<entrypoint>"`, and under `sh -c` the
+    /// first extra argument binds to `$0`, so the `command` would be
+    /// silently dropped.
+    #[error(
+        "`entrypoint` on resource `{resource}` is a string and `command` is also set: the string form runs as `sh -c`, which would silently drop `command`. Write `entrypoint` as a list (for example `[\"sh\", \"-c\"]`) and put the script in `command`, or fold everything into one `entrypoint` string"
+    )]
+    EntrypointStringWithCommand {
+        /// The resource whose configuration is in error.
+        resource: String,
+    },
+
     /// The same variable was declared as both plain and sensitive.
     #[error(
         "environment variable `{key}` on resource `{resource}` is declared in both `env` and `secrets`"

@@ -252,6 +252,98 @@ resources:
     );
 }
 
+fn entrypoint_command_manifest(kind: &str, entrypoint: &str, command: &str) -> String {
+    let mut lines = vec![
+        "project:".to_owned(),
+        "  name: app".to_owned(),
+        "resources:".to_owned(),
+        "  svc:".to_owned(),
+        format!("    {kind}:"),
+    ];
+    lines.push(if kind == "dockerfile" {
+        "      context: .".to_owned()
+    } else {
+        "      image: alpine".to_owned()
+    });
+    if !entrypoint.is_empty() {
+        lines.push(format!("      entrypoint: {entrypoint}"));
+    }
+    if !command.is_empty() {
+        lines.push(format!("      command: {command}"));
+    }
+    lines.join(
+        "
+",
+    )
+}
+
+#[test]
+fn string_entrypoint_with_list_command_is_rejected_on_a_container() {
+    let yaml = entrypoint_command_manifest("container", "\"python app.py\"", "[\"x\"]");
+    let err = Manifest::parse(&yaml).expect_err("string entrypoint plus command must be rejected");
+    assert!(
+        matches!(&err, ManifestError::EntrypointStringWithCommand { resource } if resource == "svc"),
+        "got: {err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("svc") && message.contains("list"),
+        "the message must name the resource and suggest the list form, got: {message}"
+    );
+}
+
+#[test]
+fn string_entrypoint_with_list_command_is_rejected_on_a_dockerfile() {
+    let yaml = entrypoint_command_manifest("dockerfile", "\"python app.py\"", "[\"x\"]");
+    let err = Manifest::parse(&yaml).expect_err("string entrypoint plus command must be rejected");
+    assert!(
+        matches!(err, ManifestError::EntrypointStringWithCommand { .. }),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn string_entrypoint_with_string_command_is_rejected() {
+    let yaml = entrypoint_command_manifest("container", "\"python app.py\"", "\"--verbose\"");
+    let err = Manifest::parse(&yaml).expect_err("two shell-form strings must be rejected");
+    assert!(
+        matches!(err, ManifestError::EntrypointStringWithCommand { .. }),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn list_entrypoint_with_command_is_accepted() {
+    for kind in ["container", "dockerfile"] {
+        let yaml = entrypoint_command_manifest(kind, "[\"sh\", \"-c\"]", "[\"echo hi\"]");
+        Manifest::parse(&yaml).expect("list entrypoint plus command must pass");
+        let yaml = entrypoint_command_manifest(kind, "[\"app\"]", "\"--verbose\"");
+        Manifest::parse(&yaml).expect("list entrypoint plus string command must pass");
+    }
+}
+
+#[test]
+fn string_entrypoint_without_command_is_accepted() {
+    for kind in ["container", "dockerfile"] {
+        let yaml = entrypoint_command_manifest(kind, "\"python app.py\"", "");
+        Manifest::parse(&yaml).expect("string entrypoint alone must pass");
+    }
+}
+
+#[test]
+fn string_entrypoint_with_empty_list_command_is_accepted() {
+    let yaml = entrypoint_command_manifest("container", "\"python app.py\"", "[]");
+    Manifest::parse(&yaml).expect("an empty command list is dropped, so nothing is swallowed");
+}
+
+#[test]
+fn command_without_entrypoint_is_accepted() {
+    for kind in ["container", "dockerfile"] {
+        let yaml = entrypoint_command_manifest(kind, "", "\"python app.py\"");
+        Manifest::parse(&yaml).expect("command alone must pass");
+    }
+}
+
 #[test]
 fn accepts_omitted_lightshuttle_discriminator() {
     let yaml = r"
