@@ -49,6 +49,32 @@ configuration from a file to LightShuttle's environment-variable service
 discovery: write the file from the injected variable, then `exec` the
 daemon.
 
+## Do not pair a string entrypoint with a command
+
+A string `entrypoint` runs as `sh -c "<string>"`. Under `sh -c`, the first
+extra argument binds to `$0` and the rest become positional parameters, so a
+`command` appended after it never reaches the script: it would be silently
+dropped. A manifest that sets a string `entrypoint` together with a non-empty
+`command` is therefore rejected at validation, whatever the form of the
+`command`.
+
+```yaml
+# Rejected: `x` would be swallowed by `$0`.
+entrypoint: "python app.py"
+command: ["x"]
+```
+
+Write the entrypoint as a list (exec form) instead, and put the arguments in
+`command`:
+
+```yaml
+entrypoint: ["python", "app.py"]
+command: ["x"]
+```
+
+A string `entrypoint` alone, a list `entrypoint` with a `command`, and a
+`command` with no `entrypoint` are all accepted.
+
 ## How each target spells it
 
 The same two concepts carry different names depending on where a manifest is
