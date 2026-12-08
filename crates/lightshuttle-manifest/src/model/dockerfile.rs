@@ -79,6 +79,11 @@ pub struct DockerfileConfig {
     /// once an entrypoint is overridden. Set `command` as well to supply
     /// arguments. An empty list or a blank string is rejected; omit the
     /// field to keep the image entrypoint.
+    ///
+    /// A string entrypoint runs as `sh -c "..."`, where a `command` would
+    /// bind to `$0` and be silently dropped, so combining a string
+    /// `entrypoint` with a non-empty `command` is rejected. Write the
+    /// entrypoint as a list (exec form) to set both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<Command>,
 

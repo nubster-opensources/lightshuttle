@@ -28,7 +28,7 @@ resources:
         GREETING: "hello ${env.WHO}"
       volumes:
         - "/srv/data:/data"
-      entrypoint: "${env.ENTRY}"
+      entrypoint: ["${env.ENTRY}"]
       command: ["serve", "--port", "${env.PORT}"]
       working_dir: "${env.WORKDIR}"
       healthcheck:

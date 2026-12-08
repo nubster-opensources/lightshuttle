@@ -133,7 +133,7 @@
           }
         },
         "entrypoint": {
-          "description": "Optional override for the image `ENTRYPOINT`, the executable the\ncontainer runs. See [`Command`] for the accepted forms.\n\nSetting this discards the image `CMD`: every target (the Engine\nAPI, Compose and Kubernetes) ignores the image default command\nonce an entrypoint is overridden. Set `command` as well to supply\narguments. An empty list or a blank string is rejected; omit the\nfield to keep the image entrypoint.",
+          "description": "Optional override for the image `ENTRYPOINT`, the executable the\ncontainer runs. See [`Command`] for the accepted forms.\n\nSetting this discards the image `CMD`: every target (the Engine\nAPI, Compose and Kubernetes) ignores the image default command\nonce an entrypoint is overridden. Set `command` as well to supply\narguments. An empty list or a blank string is rejected; omit the\nfield to keep the image entrypoint.\n\nA string entrypoint runs as `sh -c \"...\"`, where a `command` would\nbind to `$0` and be silently dropped, so combining a string\n`entrypoint` with a non-empty `command` is rejected. Write the\nentrypoint as a list (exec form) to set both.",
           "anyOf": [
             {
               "$ref": "#/$defs/Command"
@@ -278,7 +278,7 @@
           "default": "Dockerfile"
         },
         "entrypoint": {
-          "description": "Optional override for the image `ENTRYPOINT`, the executable the\ncontainer runs. See [`Command`] for the accepted forms.\n\nSetting this discards the image `CMD`: every target (the Engine\nAPI, Compose and Kubernetes) ignores the image default command\nonce an entrypoint is overridden. Set `command` as well to supply\narguments. An empty list or a blank string is rejected; omit the\nfield to keep the image entrypoint.",
+          "description": "Optional override for the image `ENTRYPOINT`, the executable the\ncontainer runs. See [`Command`] for the accepted forms.\n\nSetting this discards the image `CMD`: every target (the Engine\nAPI, Compose and Kubernetes) ignores the image default command\nonce an entrypoint is overridden. Set `command` as well to supply\narguments. An empty list or a blank string is rejected; omit the\nfield to keep the image entrypoint.\n\nA string entrypoint runs as `sh -c \"...\"`, where a `command` would\nbind to `$0` and be silently dropped, so combining a string\n`entrypoint` with a non-empty `command` is rejected. Write the\nentrypoint as a list (exec form) to set both.",
           "anyOf": [
             {
               "$ref": "#/$defs/Command"

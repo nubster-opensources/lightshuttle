@@ -284,6 +284,7 @@ fn validate_resource_kind(name: &str, kind: &ResourceKind) -> Result<()> {
                 });
             }
             validate_entrypoint(name, c.entrypoint.as_ref())?;
+            validate_entrypoint_with_command(name, c.entrypoint.as_ref(), c.command.as_ref())?;
             validate_secret_keys(name, &c.env, &c.secrets)?;
         }
         ResourceKind::Dockerfile(c) => {
@@ -294,6 +295,7 @@ fn validate_resource_kind(name: &str, kind: &ResourceKind) -> Result<()> {
                 });
             }
             validate_entrypoint(name, c.entrypoint.as_ref())?;
+            validate_entrypoint_with_command(name, c.entrypoint.as_ref(), c.command.as_ref())?;
             validate_secret_keys(name, &c.env, &c.secrets)?;
         }
         ResourceKind::Redis(_) => {}
@@ -345,6 +347,36 @@ fn validate_entrypoint(name: &str, entrypoint: Option<&Command>) -> Result<()> {
     };
     if is_empty {
         return Err(ManifestError::EmptyEntrypoint {
+            resource: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Rejects a string `entrypoint` combined with a non-empty `command`.
+///
+/// A string entrypoint resolves to `["sh", "-c", "<entrypoint>"]`. The
+/// `command` is appended after it, and under `sh -c` the first extra
+/// argument binds to `$0` while the rest become positional parameters, so
+/// the `command` never reaches the entrypoint script: it is dropped without
+/// any error. This holds whatever the form of the `command`, a string
+/// included, because a string `command` resolves to `["sh", "-c", ...]`
+/// and is appended in the same way. The list form of the entrypoint
+/// (exec form) has no such wrapper and is always accepted. An empty
+/// `command` list is dropped when the spec is resolved, so it is accepted
+/// as well.
+fn validate_entrypoint_with_command(
+    name: &str,
+    entrypoint: Option<&Command>,
+    command: Option<&Command>,
+) -> Result<()> {
+    let has_command = match command {
+        Some(Command::Args(args)) => !args.is_empty(),
+        Some(Command::Single(_)) => true,
+        None => false,
+    };
+    if matches!(entrypoint, Some(Command::Single(_))) && has_command {
+        return Err(ManifestError::EntrypointStringWithCommand {
             resource: name.to_owned(),
         });
     }

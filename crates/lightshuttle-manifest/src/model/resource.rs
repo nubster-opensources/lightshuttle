@@ -439,7 +439,7 @@ resources:
         A: "${env.A_VALUE}"
       volumes:
         - "./data:/data"
-      entrypoint: "${env.ENTRY}"
+      entrypoint: ["${env.ENTRY}"]
       command: ["serve", "${env.PORT}"]
       working_dir: "${env.WORKDIR}"
       healthcheck:
@@ -481,7 +481,7 @@ resources:
         MODE: "${env.MODE}"
       volumes:
         - "./cache:/cache"
-      entrypoint: "${env.ENTRY}"
+      entrypoint: ["${env.ENTRY}"]
       command: ["build", "${env.FLAG}"]
       working_dir: "${env.WORKDIR}"
       healthcheck:
