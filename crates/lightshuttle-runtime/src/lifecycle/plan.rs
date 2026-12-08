@@ -8,7 +8,7 @@
 //! dependencies, which allows the [`crate::LifecycleManager`] to start
 //! independent branches in parallel.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use lightshuttle_manifest::{Manifest, ResourceKind, StartMode};
 
@@ -153,42 +153,34 @@ impl LifecyclePlan {
             }
         }
 
-        // Start with nodes that no one depends on (in_degree == 0 in the
-        // reverse graph means "no dependent waits on this one"). For a
-        // dependency edge dep → res, res is added to nodes that depend
-        // on dep; topo order should yield deps first.
-        //
-        // We invert: deps come before their dependents.
-        // in_degree counts how many incoming dependency edges (= how
-        // many of my own dependencies) each node has.
-        let mut in_count: HashMap<String, usize> = raw_resources
+        // Dependencies come before their dependents. `pending` counts, for
+        // each node, how many of its own dependencies are not planned yet.
+        let mut pending: HashMap<String, usize> = raw_resources
             .keys()
             .map(|name| (name.clone(), deps.get(name).map_or(0, Vec::len)))
             .collect();
 
-        let mut ready: Vec<String> = in_count
+        // Deterministic order: among the nodes ready at any moment, always
+        // take the smallest name. An ordered set keeps that invariant when
+        // newly ready dependents are inserted mid-sort.
+        let mut ready: BTreeSet<String> = pending
             .iter()
             .filter(|(_, count)| **count == 0)
             .map(|(name, _)| name.clone())
             .collect();
-        // Deterministic order: sort by name.
-        ready.sort();
 
         let mut sorted: Vec<String> = Vec::with_capacity(raw_resources.len());
-        while let Some(node) = ready.pop() {
-            sorted.push(node.clone());
+        while let Some(node) = ready.pop_first() {
             if let Some(dependents) = reverse.get(&node) {
-                let mut newly_ready: Vec<String> = Vec::new();
                 for dependent in dependents {
-                    let count = in_count.get_mut(dependent).expect("dependent indexed");
+                    let count = pending.get_mut(dependent).expect("dependent indexed");
                     *count -= 1;
                     if *count == 0 {
-                        newly_ready.push(dependent.clone());
+                        ready.insert(dependent.clone());
                     }
                 }
-                newly_ready.sort();
-                ready.extend(newly_ready);
             }
+            sorted.push(node);
         }
 
         if sorted.len() != raw_resources.len() {
