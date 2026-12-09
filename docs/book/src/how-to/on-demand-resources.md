@@ -62,6 +62,9 @@ resource comes up, without reloading the page.
 
 The same operations are available through
 `POST /api/resources/{name}/start`, `/stop` and `/restart`, described in the
+[OpenAPI document](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.openapi.json)
+(request, `cascade` parameter and `202`, `404` and `409` responses). The rest of
+the control plane is covered by the
 [control API specification](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.md).
 
 ## What a start and a stop bring along

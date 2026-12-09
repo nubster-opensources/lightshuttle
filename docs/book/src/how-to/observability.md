@@ -42,19 +42,25 @@ resources:
 
 On `up`, LightShuttle prepends a collector container
 (`otel/opentelemetry-collector:0.108.0`) to the stack and makes every other
-container depend on it, so the collector is ready before your services
-start emitting.
+`container`, `dockerfile` and `process` resource depend on it, so the
+collector is ready before your services start emitting.
 
 ## Know what gets injected
 
-Into every `container` and `dockerfile` resource, LightShuttle adds three
-standard OpenTelemetry variables:
+Into every `container`, `dockerfile` and `process` resource, LightShuttle
+adds three standard OpenTelemetry variables:
 
 | Variable | Value |
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://<project>_lightshuttle_otel:4317` |
 | `OTEL_SERVICE_NAME` | the resource name |
 | `OTEL_RESOURCE_ATTRIBUTES` | `service.name=<resource>,deployment.environment=local` |
+
+A native `process` gets the same three variables, with one difference: it
+does not sit on the project network, so the project DNS name is not
+resolvable from it. Its `OTEL_EXPORTER_OTLP_ENDPOINT` is
+`http://127.0.0.1:4317`, the loopback address on which the collector
+publishes its OTLP port.
 
 The collector receives OTLP on `4317` (gRPC) and `4318` (HTTP). Managed
 kinds (`postgres`, `redis`) use canned commands and are not injected.

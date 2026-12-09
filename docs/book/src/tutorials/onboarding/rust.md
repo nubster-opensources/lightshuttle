@@ -184,16 +184,15 @@ The first `up` builds the image. Because `cargo build --release` runs
 inside the build stage, the Docker layer cache downloads and compiles
 all crates on the first run, which takes noticeably longer than
 interpreted stacks. Subsequent builds reuse the cache unless `Cargo.toml`
-changes. You will see the database come up, then the service:
+changes.
+
+`up` prints the dashboard address first, then, once every resource is
+ready, the addresses your resources publish on your machine:
 
 ```text
-project `onboarding-rust`: starting 2 resource(s)
-db: starting
-db: healthy
-api: building
-api: starting
-api: running
 LightShuttle dashboard ready at http://127.0.0.1:54321/
+Resources ready:
+  api  http://localhost:8080/
 ```
 
 `up` stays in the foreground supervising the stack until you press
@@ -205,9 +204,10 @@ List what is running:
 
 ```sh
 $ lightshuttle ps
-NAME  KIND        STATUS   READY  IMAGE
-db    postgres    running  yes    postgres:16-alpine
-api   dockerfile  running  yes    onboarding-rust-api
+RESOURCE           STATUS   ID
+lightshuttle_otel  running  8c1d4e7a2b90
+db                 healthy  3f9a1c2b7d10
+api                running  b52e0f6a91cd
 ```
 
 Call the service:
@@ -247,8 +247,8 @@ cleanly. If anything is left over, run:
 
 ```sh
 $ lightshuttle down
-pass 1: stopped api, db
-swept project `onboarding-rust`: 2 stopped, 2 removed in 2 passes
+pass 1: stopped lightshuttle_otel, api, db
+swept project `onboarding-rust`: 3 stopped, 3 removed in 2 passes
 ```
 
 Each pass is printed as soon as it ends, so a slow `down` shows progress

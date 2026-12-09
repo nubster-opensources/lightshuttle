@@ -367,5 +367,5 @@ the pipeline provides, and the job fails before any container starts:
 $ lightshuttle secrets check --env-file .env.ci
 ```
 
-Pair it with `lightshuttle validate --strict` to catch both structural
-manifest errors and missing secrets in the same stage.
+Pair it with `lightshuttle validate` to catch both structural manifest
+errors and missing secrets in the same stage.

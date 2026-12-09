@@ -7,8 +7,10 @@ local Dockerfile.
 
 It demonstrates:
 
-- All four resource kinds of `manifest-v0` (`postgres`, `redis`,
-  `container`, `dockerfile`) in one file.
+- The four container-backed resource kinds of `manifest-v0` (`postgres`,
+  `redis`, `container`, `dockerfile`) in one file. The fifth kind, a
+  native `process`, is not shown here: see the
+  [`process` reference](https://nubster-opensources.github.io/lightshuttle/reference/manifest/process.html).
 - Multiple consumers sharing a single dependency (`api_db` and `cache`
   are read by both `worker` and `api`).
 - Mixed explicit (`depends_on`) and implicit (`${resources.*}`)
