@@ -3,9 +3,9 @@
 LightShuttle ships two complementary observability surfaces, both
 local-only and both fed by the same `lightshuttle up` process:
 
-1. **Self-tracing** — the orchestrator emits OTLP spans for every
+1. **Self-tracing**: the orchestrator emits OTLP spans for every
    lifecycle operation, pushed over gRPC to the bundled collector.
-2. **Prometheus metrics** — the control plane exposes a pull-based
+2. **Prometheus metrics**: the control plane exposes a pull-based
    `/metrics` endpoint on the dashboard port.
 
 The two are independent: tracing is push (OTLP gRPC to the collector),
@@ -45,9 +45,9 @@ on boot.
 | Metric                                          | Type      | Labels   | Use |
 | ----------------------------------------------- | --------- | -------- | --- |
 | `lightshuttle_resources`                        | gauge     | `status` | Number of managed resources per status (`pending`, `starting`, `running`, `failed`, `stopped`). Recomputed at scrape time from the lifecycle handle. |
-| `lightshuttle_restart_total`                    | counter   | —        | Total accepted restart requests. Incremented when `POST /api/resources/{name}/restart` is accepted. |
-| `lightshuttle_lifecycle_event_duration_seconds` | histogram | —        | Seconds a resource takes to go from `ResourceStarted` to `ResourceHealthy`. Observed by the in-process event pump that follows the lifecycle broadcast. |
-| `lightshuttle_uptime_seconds`                   | gauge     | —        | Orchestrator uptime in seconds. Set at scrape time from the process start instant. |
+| `lightshuttle_restart_total`                    | counter   | -        | Total accepted restart requests. Incremented when `POST /api/resources/{name}/restart` is accepted. |
+| `lightshuttle_lifecycle_event_duration_seconds` | histogram | -        | Seconds a resource takes to go from `ResourceStarted` to `ResourceHealthy`. Observed by the in-process event pump that follows the lifecycle broadcast. |
+| `lightshuttle_uptime_seconds`                   | gauge     | -        | Orchestrator uptime in seconds. Set at scrape time from the process start instant. |
 
 ### Scrape-time vs event-time metrics
 

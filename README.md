@@ -1,12 +1,13 @@
 # LightShuttle
 
-> Lightweight dev orchestrator for polyglot teams: typed `docker-compose` successor with built-in dashboard, OpenTelemetry and production export.
+> Lightweight dev orchestrator for polyglot teams: typed docker-compose successor with built-in dashboard, OpenTelemetry and production export.
 
 [![crates.io](https://img.shields.io/crates/v/lightshuttle.svg?label=crates.io)](https://crates.io/crates/lightshuttle)
 [![docs.rs](https://img.shields.io/docsrs/lightshuttle?label=docs.rs)](https://docs.rs/lightshuttle)
 [![CI](https://github.com/nubster-opensources/lightshuttle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nubster-opensources/lightshuttle/actions/workflows/ci.yml)
 [![MSRV](https://img.shields.io/badge/MSRV-1.94-blue.svg)](./docs/MSRV_POLICY.md)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![Status](https://img.shields.io/badge/status-beta-yellow)](#status)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 
 LightShuttle (binary: `lightshuttle`) is a developer-time orchestrator written in Rust. You declare your service stack once in `lightshuttle.yml` (databases, queues, containers, Dockerfiles), and `lightshuttle up` boots the whole thing on your laptop with automatic service discovery, an integrated web dashboard, OpenTelemetry traces and logs, and a one-command export to `docker-compose.yml`, Kubernetes manifests or a Helm chart for production.
@@ -39,7 +40,7 @@ the [SemVer policy](docs/SEMVER_POLICY.md).
 
 See the [roadmap](docs/explanation/roadmap.md) for what comes next.
 
-## Quickstart
+## Quick start
 
 **Prerequisites:** Docker Desktop or a Docker Engine daemon running locally, plus a Rust toolchain (`rustup` is the recommended installer).
 
@@ -119,20 +120,6 @@ Everything lives in a single `lightshuttle.yml`, a typed declarative manifest re
 | `lightshuttle secrets check` | List required and missing secrets without booting anything; honours `--env-file`. |
 | `lightshuttle alias install` | Manage the optional `lsh` shell alias. |
 
-## Documentation
-
-The full documentation is published at <https://nubster-opensources.github.io/lightshuttle/>. The [`docs/` index](docs/README.md) maps every guide, specification and policy to its source.
-
-- Tutorials: [getting started](https://nubster-opensources.github.io/lightshuttle/tutorials/getting-started.html), [the dashboard](https://nubster-opensources.github.io/lightshuttle/tutorials/dashboard.html), [export](https://nubster-opensources.github.io/lightshuttle/tutorials/export.html).
-- Specifications: [manifest](docs/spec/manifest-v0.md), [control plane API](docs/spec/control-api.md), [observability](docs/spec/observability.md), [export](docs/spec/export.md).
-- Project policies: [roadmap](docs/explanation/roadmap.md), [SemVer](docs/SEMVER_POLICY.md), [MSRV](docs/MSRV_POLICY.md), [release process](docs/RELEASE_PROCESS.md), [governance](docs/GOVERNANCE.md).
-
-The workspace is split into published crates: `lightshuttle` (the CLI), `lightshuttle-manifest`, `lightshuttle-spec`, `lightshuttle-runtime`, `lightshuttle-otel`, `lightshuttle-control`, `lightshuttle-secrets` and `lightshuttle-export`.
-
-## Contributing
-
-LightShuttle is open source and pre-1.0; the public API may still change between minor versions. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contribution model and the Contributor License Agreement, and [`SECURITY.md`](SECURITY.md) to report a vulnerability. Feedback and discussion on the direction are welcome.
-
 ## Support tiers
 
 LightShuttle is exercised by a cross-OS smoke job on every change. The
@@ -148,6 +135,20 @@ containers, so booting the Linux containers a manifest describes is not
 testable there in CI. On those targets the smoke verifies the binary ports
 natively: manifest parsing, path handling and artifact emission. macOS and
 Windows graduate to blocking once they prove stable.
+
+## Documentation
+
+The full documentation is published at <https://nubster-opensources.github.io/lightshuttle/>. The [`docs/` index](docs/README.md) maps every guide, specification and policy to its source.
+
+- Tutorials: [getting started](https://nubster-opensources.github.io/lightshuttle/tutorials/getting-started.html), [the dashboard](https://nubster-opensources.github.io/lightshuttle/tutorials/dashboard.html), [export](https://nubster-opensources.github.io/lightshuttle/tutorials/export.html).
+- Specifications: [manifest](docs/spec/manifest-v0.md), [control plane API](docs/spec/control-api.md), [observability](docs/spec/observability.md), [export](docs/spec/export.md).
+- Project policies: [roadmap](docs/explanation/roadmap.md), [SemVer](docs/SEMVER_POLICY.md), [MSRV](docs/MSRV_POLICY.md), [release process](docs/RELEASE_PROCESS.md), [governance](docs/GOVERNANCE.md).
+
+The workspace is split into published crates: `lightshuttle` (the CLI), `lightshuttle-manifest`, `lightshuttle-spec`, `lightshuttle-runtime`, `lightshuttle-otel`, `lightshuttle-control`, `lightshuttle-secrets` and `lightshuttle-export`.
+
+## Contributing
+
+LightShuttle is open source and pre-1.0; the public API may still change between minor versions. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contribution model and the Contributor License Agreement, and [`SECURITY.md`](SECURITY.md) to report a vulnerability. Feedback and discussion on the direction are welcome.
 
 ## License
 
