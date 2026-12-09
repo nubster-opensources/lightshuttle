@@ -5,22 +5,22 @@
 Configuration of a `dockerfile` resource built locally before being run.
 
 The runtime performs a `docker build` in `context`, then starts the
-resulting image as it would for a [`crate::ContainerConfig`].
+resulting image as it would for a `ContainerConfig`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `build_args` | map of string | no |  | Build-time `ARG` values passed to `docker build --build-arg`. |
-| `command` | [Command](common-types.md#command) | no |  | Optional override for the image default `CMD`. The image `ENTRYPOINT` is preserved. See [`Command`] for the accepted forms and for what this means against an image whose entrypoint is a binary rather than a shell. |
-| `context` | string | yes |  | Build context path, relative to the manifest file. Resolved to an absolute path by [`crate::Manifest::resolve_host_paths`] before it is handed to the runtime. Symbolic links are sent as links, never followed, as `docker build` sends them. The daemon resolves a link within the context, so a link whose target is outside it, absolute or missing is copied as a link but cannot be used as a `COPY` source. `COPY .` keeps each link, and so the target path it names, in the image. |
-| `depends_on` | array of string | no |  | Names of other resources this build must wait for before starting. Validated by [`crate::Manifest::validate`]. |
+| `command` | [Command](common-types.md#command) | no |  | Optional override for the image default `CMD`. The image `ENTRYPOINT` is preserved. See `Command` for the accepted forms and for what this means against an image whose entrypoint is a binary rather than a shell. |
+| `context` | string | yes |  | Build context path, relative to the manifest file. Resolved to an absolute path by `Manifest::resolve_host_paths` before it is handed to the runtime. Symbolic links are sent as links, never followed, as `docker build` sends them. The daemon resolves a link within the context, so a link whose target is outside it, absolute or missing is copied as a link but cannot be used as a `COPY` source. `COPY .` keeps each link, and so the target path it names, in the image. |
+| `depends_on` | array of string | no |  | Names of other resources this build must wait for before starting. Validated by `Manifest::validate`. |
 | `dockerfile` | string | no | `"Dockerfile"` | Path to the Dockerfile within `context`. Defaults to `"Dockerfile"`. |
-| `entrypoint` | [Command](common-types.md#command) | no |  | Optional override for the image `ENTRYPOINT`, the executable the container runs. See [`Command`] for the accepted forms. Setting this discards the image `CMD`: every target (the Engine API, Compose and Kubernetes) ignores the image default command once an entrypoint is overridden. Set `command` as well to supply arguments. An empty list or a blank string is rejected; omit the field to keep the image entrypoint. A string entrypoint runs as `sh -c "..."`, where a `command` would bind to `$0` and be silently dropped, so combining a string `entrypoint` with a non-empty `command` is rejected. Write the entrypoint as a list (exec form) to set both. |
+| `entrypoint` | [Command](common-types.md#command) | no |  | Optional override for the image `ENTRYPOINT`, the executable the container runs. See `Command` for the accepted forms. Setting this discards the image `CMD`: every target (the Engine API, Compose and Kubernetes) ignores the image default command once an entrypoint is overridden. Set `command` as well to supply arguments. An empty list or a blank string is rejected; omit the field to keep the image entrypoint. A string entrypoint runs as `sh -c "..."`, where a `command` would bind to `$0` and be silently dropped, so combining a string `entrypoint` with a non-empty `command` is rejected. Write the entrypoint as a list (exec form) to set both. |
 | `env` | map of string | no |  | Environment variables injected into the container at runtime. Values support `${env.NAME}` and `${resources.name.property}` interpolation. |
-| `healthcheck` | [Healthcheck](common-types.md#healthcheck) | no |  | Optional healthcheck override. See [`Healthcheck`] for field semantics. |
-| `ports` | array of [PortMapping](common-types.md#portmapping) | no |  | Port mappings between the host and the container. See [`PortMapping`]. |
+| `healthcheck` | [Healthcheck](common-types.md#healthcheck) | no |  | Optional healthcheck override. See `Healthcheck` for field semantics. |
+| `ports` | array of [PortMapping](common-types.md#portmapping) | no |  | Port mappings between the host and the container. See `PortMapping`. |
 | `secrets` | map of string | no |  | Sensitive environment variables injected at runtime. Exporters preserve each key but replace its value with a placeholder, preventing credentials from being baked into generated artifacts. |
 | `start` | [StartMode](common-types.md#startmode) | no |  | When `lightshuttle up` starts this resource: `automatic` (the default) or `manual`, in which case the resource is registered but left stopped until started on request. |
 | `target` | string | no |  | Multi-stage build target passed to `docker build --target`. |
-| `volumes` | array of string | no |  | Volume mappings in `"host:container"` or `"named:container"` form. Relative host paths are resolved by [`crate::Manifest::resolve_host_paths`]. Mappings are taken literally and never interpolated: a mapping containing `${` is refused at load time. |
+| `volumes` | array of string | no |  | Volume mappings in `"host:container"` or `"named:container"` form. Relative host paths are resolved by `Manifest::resolve_host_paths`. Mappings are taken literally and never interpolated: a mapping containing `${` is refused at load time. |
 | `working_dir` | string | no |  | Optional working directory override inside the container. |
 

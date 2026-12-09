@@ -75,10 +75,63 @@ fn write_or_check(target: &str, dir: &str, pages: &[GeneratedPage], check: bool)
     Ok(())
 }
 
+/// Turn rustdoc intra-doc links into plain code spans.
+///
+/// A doc comment may link another item as ``[`crate::Manifest::validate`]``,
+/// which rustdoc resolves but a markdown page cannot. The brackets are dropped
+/// and the `crate::` prefix removed, leaving `Manifest::validate`. Genuine
+/// markdown links (a `(` right after the closing bracket) are left alone.
+fn plain_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[`") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find("`]") {
+            Some(end) if !after[end + 2..].starts_with('(') && !after[..end].contains('`') => {
+                out.push('`');
+                out.push_str(
+                    after[..end]
+                        .strip_prefix("crate::")
+                        .unwrap_or(&after[..end]),
+                );
+                out.push('`');
+                rest = &after[end + 2..];
+            }
+            _ => {
+                out.push_str("[`");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Collapse whitespace and escape table separators so prose fits one table cell.
 fn cell(text: &str) -> String {
-    text.split_whitespace()
+    plain_links(text)
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod plain_links_tests {
+    use super::plain_links;
+
+    #[test]
+    fn intra_doc_links_become_code_spans() {
+        assert_eq!(
+            plain_links("see [`crate::Manifest::validate`] and [`Healthcheck`]."),
+            "see `Manifest::validate` and `Healthcheck`."
+        );
+    }
+
+    #[test]
+    fn real_markdown_links_are_kept() {
+        let text = "read [`docs`](https://example.com) and an open [` bracket";
+        assert_eq!(plain_links(text), text);
+    }
 }

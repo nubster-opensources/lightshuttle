@@ -2,7 +2,9 @@
 
 # logs
 
-Stream logs of a single resource
+Stream logs of a single resource.
+
+Refused for a `process` resource: its output is held in memory by the `lightshuttle up` that started it, so read it on that dashboard.
 
 ## Usage
 

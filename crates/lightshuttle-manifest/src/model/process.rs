@@ -117,6 +117,10 @@ impl<'de> Deserialize<'de> for ProcessPort {
 /// A `process` is a long-running service. Any exit, whatever the status code,
 /// is a failure: a dependent does not wait for its antecedent to finish, it
 /// waits for it to stand up.
+///
+/// A manifest holding a `process` resource cannot be exported:
+/// `lightshuttle export` refuses it and names every `process` resource at
+/// once, because a native process has no container image to deploy.
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
