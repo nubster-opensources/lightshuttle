@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use metrics::{counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram};
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use metrics_exporter_prometheus::{BuildError, PrometheusBuilder, PrometheusHandle};
 
 /// Counter incremented on every accepted restart request.
 pub(crate) const RESTART_TOTAL: &str = "lightshuttle_restart_total";
@@ -23,6 +23,11 @@ const RESOURCES: &str = "lightshuttle_resources";
 
 /// Gauge of orchestrator uptime in seconds.
 const UPTIME: &str = "lightshuttle_uptime_seconds";
+
+/// Error returned when the global Prometheus recorder cannot be installed.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to install the Prometheus recorder")]
+pub struct MetricsInstallError(#[source] BuildError);
 
 /// Prometheus metrics handle for the control plane.
 ///
@@ -57,19 +62,19 @@ impl Metrics {
     /// metric. Call exactly once per process, before any metric is
     /// recorded.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if a global recorder is already installed.
-    #[must_use]
-    pub fn install() -> Self {
+    /// Returns [`MetricsInstallError`] if a global recorder is already
+    /// installed.
+    pub fn install() -> Result<Self, MetricsInstallError> {
         let handle = PrometheusBuilder::new()
             .install_recorder()
-            .expect("failed to install the Prometheus recorder");
+            .map_err(MetricsInstallError)?;
         describe_metrics();
-        Self {
+        Ok(Self {
             handle,
             started: Instant::now(),
-        }
+        })
     }
 
     /// Build a non-installing handle for tests.

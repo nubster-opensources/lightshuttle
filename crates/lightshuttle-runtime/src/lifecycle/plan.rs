@@ -8,7 +8,7 @@
 //! dependencies, which allows the [`crate::LifecycleManager`] to start
 //! independent branches in parallel.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use lightshuttle_manifest::{Manifest, ResourceKind, StartMode};
 
@@ -53,6 +53,13 @@ impl PlanNode {
     pub fn container_name(&self) -> String {
         format!("{}_{}", self.project, self.name)
     }
+}
+
+/// Per-resource data gathered while the plan is built, indexed once by name.
+struct PlanEntry {
+    kind: &'static str,
+    resource: ResourceKind,
+    image_label: String,
 }
 
 /// Topologically sorted execution plan.
@@ -120,20 +127,23 @@ impl LifecyclePlan {
         // the plan never parses a field that may still hold a `${...}`
         // expression.
         let mut deps: HashMap<String, Vec<String>> = HashMap::new();
-        let mut kinds: HashMap<String, &'static str> = HashMap::new();
-        let mut raw_resources: HashMap<String, ResourceKind> = HashMap::new();
-        let mut image_labels: HashMap<String, String> = HashMap::new();
+        let mut entries: BTreeMap<String, PlanEntry> = BTreeMap::new();
         for (name, kind) in &manifest.resources {
             deps.insert(name.clone(), kind.merged_dependencies(name));
-            kinds.insert(name.clone(), kind.kind_name());
-            image_labels.insert(name.clone(), image_label(project, name, kind));
-            raw_resources.insert(name.clone(), kind.clone());
+            entries.insert(
+                name.clone(),
+                PlanEntry {
+                    kind: kind.kind_name(),
+                    resource: kind.clone(),
+                    image_label: image_label(project, name, kind),
+                },
+            );
         }
 
         // Verify every dependency points to an existing resource.
         for (name, dependencies) in &deps {
             for dependency in dependencies {
-                if !raw_resources.contains_key(dependency) {
+                if !entries.contains_key(dependency) {
                     return Err(LifecycleError::ResourceNotFound(format!(
                         "`{dependency}` (depended on by `{name}`)"
                     )));
@@ -155,7 +165,7 @@ impl LifecyclePlan {
 
         // Dependencies come before their dependents. `pending` counts, for
         // each node, how many of its own dependencies are not planned yet.
-        let mut pending: HashMap<String, usize> = raw_resources
+        let mut pending: HashMap<String, usize> = entries
             .keys()
             .map(|name| (name.clone(), deps.get(name).map_or(0, Vec::len)))
             .collect();
@@ -169,22 +179,23 @@ impl LifecyclePlan {
             .map(|(name, _)| name.clone())
             .collect();
 
-        let mut sorted: Vec<String> = Vec::with_capacity(raw_resources.len());
+        let mut sorted: Vec<String> = Vec::with_capacity(entries.len());
         while let Some(node) = ready.pop_first() {
             if let Some(dependents) = reverse.get(&node) {
                 for dependent in dependents {
-                    let count = pending.get_mut(dependent).expect("dependent indexed");
-                    *count -= 1;
-                    if *count == 0 {
-                        ready.insert(dependent.clone());
+                    if let Some(count) = pending.get_mut(dependent) {
+                        *count -= 1;
+                        if *count == 0 {
+                            ready.insert(dependent.clone());
+                        }
                     }
                 }
             }
             sorted.push(node);
         }
 
-        if sorted.len() != raw_resources.len() {
-            let unresolved: Vec<&String> = raw_resources
+        if sorted.len() != entries.len() {
+            let unresolved: Vec<&String> = entries
                 .keys()
                 .filter(|name| !sorted.contains(name))
                 .collect();
@@ -198,27 +209,18 @@ impl LifecyclePlan {
 
         let nodes: Vec<PlanNode> = sorted
             .into_iter()
-            .map(|name| {
+            .filter_map(|name| {
+                let entry = entries.remove(&name)?;
                 let dependencies = deps.remove(&name).unwrap_or_default();
-                let kind = kinds
-                    .remove(&name)
-                    .expect("kind indexed by name")
-                    .to_owned();
-                let resource = raw_resources
-                    .remove(&name)
-                    .expect("raw resource indexed by name");
-                let image_label = image_labels
-                    .remove(&name)
-                    .expect("image label indexed by name");
-                PlanNode {
+                Some(PlanNode {
                     name,
-                    kind,
+                    kind: entry.kind.to_owned(),
                     project: project.to_owned(),
-                    image_label,
-                    start_mode: resource.start_mode(),
-                    resource,
+                    image_label: entry.image_label,
+                    start_mode: entry.resource.start_mode(),
+                    resource: entry.resource,
                     depends_on: dependencies,
-                }
+                })
             })
             .collect();
 

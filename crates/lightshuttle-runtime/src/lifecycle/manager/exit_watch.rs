@@ -23,6 +23,7 @@ use tracing::warn;
 use crate::lifecycle::manager::NodeHandle;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ResourceId, ResourceRuntime};
+use crate::sync::lock_ignoring_poison;
 
 /// How often a watcher whose resource has ended looks again for an operation
 /// to release the node before settling it.
@@ -70,11 +71,7 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
         }
     });
 
-    let previous = handle
-        .exit_watcher
-        .lock()
-        .expect("exit_watcher mutex poisoned")
-        .replace(task.abort_handle());
+    let previous = lock_ignoring_poison(&handle.exit_watcher).replace(task.abort_handle());
     if let Some(previous) = previous {
         previous.abort();
     }
@@ -95,7 +92,7 @@ pub(super) fn settle_after_exit(
     exit_code: Option<i32>,
 ) {
     handle.withdraw_published();
-    *handle.exit_code.lock().expect("exit_code mutex poisoned") = exit_code;
+    *lock_ignoring_poison(&handle.exit_code) = exit_code;
 
     if start_mode == StartMode::Manual && exit_code == Some(0) {
         let _ = handle.status_tx.send(NodeStatus::Stopped);

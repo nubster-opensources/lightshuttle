@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 //! Local HTTP control plane and dashboard for LightShuttle.
 //!
 //! This crate is the developer-facing control surface that runs alongside the
@@ -60,7 +61,7 @@
 //!     let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
 //!     let listener = bind(addr).await?;
 //!
-//!     let metrics = std::sync::Arc::new(Metrics::install());
+//!     let metrics = std::sync::Arc::new(Metrics::install().expect("recorder installs once"));
 //!     let state = ControlState::with_metrics("my-project", MyHandle, metrics);
 //!     let server = ControlServer::new(state);
 //!
@@ -69,7 +70,7 @@
 //! ```
 
 pub use crate::error::{ApiError, ApiErrorBody};
-pub use crate::metrics::{Metrics, observe_event_duration};
+pub use crate::metrics::{Metrics, MetricsInstallError, observe_event_duration};
 pub use crate::server::{ControlServer, bind};
 pub use crate::state::ControlState;
 

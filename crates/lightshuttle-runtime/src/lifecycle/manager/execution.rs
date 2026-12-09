@@ -18,6 +18,7 @@ use crate::lifecycle::manager::{LifecycleManager, ResolvedDependency, start_one}
 use crate::lifecycle::operation::{Operation, OperationPermit};
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::ResourceRuntime;
+use crate::sync::lock_ignoring_poison;
 
 /// Grace a resource is given to stop, the same window `stop_all` allows.
 const STOP_GRACE: Duration = Duration::from_secs(10);
@@ -126,7 +127,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .get(name)
             .ok_or_else(|| LifecycleError::ResourceNotFound(name.to_owned()))?;
 
-        *handle.exit_code.lock().expect("exit_code mutex poisoned") = None;
+        *lock_ignoring_poison(&handle.exit_code) = None;
         // Reset to Pending so `start_one` drives the full cycle and the
         // resource reads as being started while it waits for its
         // dependencies.
@@ -192,11 +193,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         handle.abort_exit_watcher();
 
         let status = self.status_of(name)?;
-        let id = handle
-            .container_id
-            .lock()
-            .expect("container_id mutex poisoned")
-            .clone();
+        let id = lock_ignoring_poison(&handle.container_id).clone();
         let Some(id) = id else {
             if requested && matches!(status, NodeStatus::Failed { .. }) {
                 handle.forget_run();

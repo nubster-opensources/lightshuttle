@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 use crate::runtime::LogChunk;
+use crate::sync::lock_ignoring_poison;
 
 /// Number of chunks retained when no limit is given.
 pub(crate) const DEFAULT_MAX_CHUNKS: usize = 2_048;
@@ -62,7 +63,7 @@ impl ProcessLogBuffer {
     /// byte bound is broadcast to followers and retained by nobody: a bound
     /// that a single chunk could overrun would not be a bound.
     pub fn push(&self, chunk: LogChunk) {
-        let mut retained = self.retained.lock().expect("retained mutex poisoned");
+        let mut retained = lock_ignoring_poison(&self.retained);
         retained.push_back(chunk.clone());
 
         while retained.len() > self.max_chunks {
@@ -87,9 +88,7 @@ impl ProcessLogBuffer {
     /// Chunks currently retained, oldest first.
     #[must_use]
     pub fn replay(&self) -> Vec<LogChunk> {
-        self.retained
-            .lock()
-            .expect("retained mutex poisoned")
+        lock_ignoring_poison(&self.retained)
             .iter()
             .cloned()
             .collect()
@@ -116,7 +115,7 @@ impl ProcessLogBuffer {
     /// this rather than the two calls.
     #[must_use]
     pub fn replay_and_subscribe(&self) -> (Vec<LogChunk>, broadcast::Receiver<LogChunk>) {
-        let retained = self.retained.lock().expect("retained mutex poisoned");
+        let retained = lock_ignoring_poison(&self.retained);
         let history = retained.iter().cloned().collect();
         let follower = self.followers.subscribe();
         drop(retained);
@@ -127,5 +126,52 @@ impl ProcessLogBuffer {
 impl Default for ProcessLogBuffer {
     fn default() -> Self {
         Self::with_limits(DEFAULT_MAX_CHUNKS, DEFAULT_MAX_BYTES)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use super::ProcessLogBuffer;
+    use crate::runtime::{LogChunk, LogStream};
+
+    fn chunk(text: &str) -> LogChunk {
+        LogChunk {
+            stream: LogStream::Stdout,
+            timestamp: SystemTime::UNIX_EPOCH,
+            bytes: text.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn buffer_stays_usable_after_a_holder_panicked_under_its_lock() {
+        let buffer = Arc::new(ProcessLogBuffer::with_limits(8, 1024));
+        buffer.push(chunk("before\n"));
+        let poisoner = Arc::clone(&buffer);
+        let join_result = std::thread::spawn(move || {
+            let _guard = poisoner.retained.lock().unwrap();
+            panic!("poison the retained mutex on purpose");
+        })
+        .join();
+        assert!(join_result.is_err());
+        assert!(buffer.retained.is_poisoned());
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            buffer.push(chunk("after\n"));
+            buffer
+                .replay()
+                .into_iter()
+                .map(|held| held.bytes)
+                .collect::<Vec<_>>()
+        }));
+
+        assert_eq!(
+            outcome.ok(),
+            Some(vec![b"before\n".to_vec(), b"after\n".to_vec()]),
+            "push and replay must keep working on a poisoned buffer"
+        );
     }
 }

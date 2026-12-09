@@ -13,6 +13,7 @@ use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
 use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId};
+use crate::sync::lock_ignoring_poison;
 
 /// The native processes this supervisor started, and the registry that
 /// outlives it.
@@ -189,18 +190,14 @@ impl ProcessRuntime {
             }
         }
 
-        let displaced = self
-            .supervised
-            .lock()
-            .expect("supervised mutex poisoned")
-            .insert(
-                spec.name.clone(),
-                Supervised {
-                    project: spec.project.clone(),
-                    resource: spec.resource.clone(),
-                    process: Arc::new(running),
-                },
-            );
+        let displaced = lock_ignoring_poison(&self.supervised).insert(
+            spec.name.clone(),
+            Supervised {
+                project: spec.project.clone(),
+                resource: spec.resource.clone(),
+                process: Arc::new(running),
+            },
+        );
 
         // A concurrent start of the same name inserted its group between the
         // stop above and this insert. It is stopped, never dropped. Its record
@@ -222,11 +219,7 @@ impl ProcessRuntime {
     ///
     /// Returns an error when the group cannot be stopped.
     pub async fn stop(&self, id: &ResourceId, grace: Duration) -> Result<()> {
-        let running = self
-            .supervised
-            .lock()
-            .expect("supervised mutex poisoned")
-            .remove(id.as_str());
+        let running = lock_ignoring_poison(&self.supervised).remove(id.as_str());
 
         let Some(supervised) = running else {
             // Not ours to stop through this path. A group left behind by a
@@ -425,7 +418,7 @@ impl ProcessRuntime {
         // nowhere else. Dropping its entry would leave the group running with
         // nothing left to reach it, so it is stopped like the others.
         let unrecorded: Vec<Supervised> = {
-            let mut supervised = self.supervised.lock().expect("supervised mutex poisoned");
+            let mut supervised = lock_ignoring_poison(&self.supervised);
             let keys: Vec<String> = supervised
                 .iter()
                 .filter(|(_, entry)| entry.project == project)
@@ -481,10 +474,7 @@ impl ProcessRuntime {
     /// handing back a container name that looks the same.
     #[must_use]
     pub fn supervises(&self, id: &ResourceId) -> bool {
-        self.supervised
-            .lock()
-            .expect("supervised mutex poisoned")
-            .contains_key(id.as_str())
+        lock_ignoring_poison(&self.supervised).contains_key(id.as_str())
     }
 
     /// Removes and returns the process this supervisor started for `resource`
@@ -495,7 +485,7 @@ impl ProcessRuntime {
     /// form, so rebuilding a key from a registry record would be a guess that
     /// is wrong whenever a resource name contains an underscore.
     fn take_supervised(&self, project: &str, resource: &str) -> Option<Supervised> {
-        let mut supervised = self.supervised.lock().expect("supervised mutex poisoned");
+        let mut supervised = lock_ignoring_poison(&self.supervised);
         let key = supervised
             .iter()
             .find(|(_, entry)| entry.project == project && entry.resource == resource)
@@ -509,9 +499,7 @@ impl ProcessRuntime {
     /// The identity is `<project>_<resource>` and cannot be split back, so the
     /// name is read from what was kept at start.
     pub(crate) fn resource_name_of(&self, id: &ResourceId) -> Option<String> {
-        self.supervised
-            .lock()
-            .expect("supervised mutex poisoned")
+        lock_ignoring_poison(&self.supervised)
             .get(id.as_str())
             .map(|supervised| supervised.resource.clone())
     }
@@ -523,9 +511,7 @@ impl ProcessRuntime {
 
     /// The live process behind `id`, when this supervisor started it.
     fn process_of(&self, id: &ResourceId) -> Result<Arc<RunningProcess>> {
-        self.supervised
-            .lock()
-            .expect("supervised mutex poisoned")
+        lock_ignoring_poison(&self.supervised)
             .get(id.as_str())
             .map(|supervised| Arc::clone(&supervised.process))
             .ok_or_else(|| RuntimeError::ProcessNotSupervised {
@@ -660,18 +646,14 @@ mod tests {
         let running =
             launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the process starts");
         let pid = running.pid();
-        runtime
-            .supervised
-            .lock()
-            .expect("supervised mutex poisoned")
-            .insert(
-                spec.name.clone(),
-                Supervised {
-                    project: spec.project.clone(),
-                    resource: spec.resource.clone(),
-                    process: Arc::new(running),
-                },
-            );
+        lock_ignoring_poison(&runtime.supervised).insert(
+            spec.name.clone(),
+            Supervised {
+                project: spec.project.clone(),
+                resource: spec.resource.clone(),
+                process: Arc::new(running),
+            },
+        );
 
         runtime
             .reclaim_project(PROJECT, Duration::from_secs(2))

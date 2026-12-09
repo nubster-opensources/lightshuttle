@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 //! Container runtime backends and lifecycle manager for LightShuttle.
 //!
 //! # Crate placement in the stack
@@ -124,6 +125,7 @@ mod lifecycle;
 mod process;
 mod project_sweep;
 mod runtime;
+mod sync;
 
 /// In-memory [`ResourceRuntime`] and supporting helpers for tests.
 ///

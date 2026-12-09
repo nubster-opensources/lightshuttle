@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -15,6 +15,7 @@ use lightshuttle_spec::ProcessSpec;
 use crate::error::{Result, RuntimeError};
 use crate::process::log_buffer::ProcessLogBuffer;
 use crate::runtime::{LogChunk, LogStream};
+use crate::sync::lock_ignoring_poison;
 
 /// Environment variable through which a process learns the address it must
 /// bind to for the containers of its project to reach it.
@@ -118,7 +119,7 @@ impl RunningProcess {
     /// How the process ended, once it has.
     #[must_use]
     pub fn exit(&self) -> Option<ProcessExit> {
-        let mut child = self.child.lock().expect("child mutex poisoned");
+        let mut child = lock_ignoring_poison(&self.child);
         match child.try_wait() {
             Ok(Some(status)) => Some(ProcessExit::from_status(status)),
             Ok(None) | Err(_) => None,
@@ -135,7 +136,7 @@ impl RunningProcess {
         let child = self
             .child
             .into_inner()
-            .expect("child mutex poisoned before stop");
+            .unwrap_or_else(PoisonError::into_inner);
         stop_owned_group(child, pid, grace).await
     }
 
@@ -152,7 +153,7 @@ impl RunningProcess {
     /// Returns an error when the job cannot be terminated.
     #[cfg(windows)]
     pub(crate) fn kill_job(&self) -> Result<()> {
-        let mut child = self.child.lock().expect("child mutex poisoned");
+        let mut child = lock_ignoring_poison(&self.child);
         child
             .start_kill()
             .map_err(|error| RuntimeError::ProcessStop {
