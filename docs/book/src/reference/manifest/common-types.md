@@ -25,16 +25,16 @@ reaches the entrypoint binary as positional arguments, which most
 argument parsers reject. Only images whose entrypoint is a shell, or
 which declare no entrypoint at all, run this value directly.
 
-Used in the `command` field of [`crate::ContainerConfig`] and
-[`crate::DockerfileConfig`].
+Used in the `command` field of `ContainerConfig` and
+`DockerfileConfig`.
 
 ## ComposeExport
 
 Global overrides for the `docker-compose` export target.
 
-Nested under [`ExportConfig::compose`]. All resource keys in `resources`
-must reference a name declared in [`crate::Manifest::resources`], enforced by
-[`crate::Manifest::validate`].
+Nested under `ExportConfig::compose`. All resource keys in `resources`
+must reference a name declared in `Manifest::resources`, enforced by
+`Manifest::validate`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ must reference a name declared in [`crate::Manifest::resources`], enforced by
 
 Per-resource overrides for the `docker-compose` export target.
 
-Used as the value type in [`ComposeExport::resources`].
+Used as the value type in `ComposeExport::resources`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ Used as the value type in [`ComposeExport::resources`].
 
 ## DetailedPortMapping
 
-Object form of a [`PortMapping`]: a mapping and the scheme of its address.
+Object form of a `PortMapping`: a mapping and the scheme of its address.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -66,25 +66,25 @@ Per-resource healthcheck configuration.
 Field semantics mirror Docker Compose so that existing knowledge
 transfers directly. Duration fields (`interval`, `timeout`,
 `start_period`) accept strings like `"5s"`, `"200ms"`, or `"2m"` and
-are validated by [`crate::Manifest::validate`].
+are validated by `Manifest::validate`.
 
-A `Healthcheck` is embedded in [`crate::PostgresConfig`], [`crate::RedisConfig`],
-[`crate::ContainerConfig`], and [`crate::DockerfileConfig`] via their `healthcheck`
-field, and is also accessible through [`crate::ResourceKind::healthcheck`].
+A `Healthcheck` is embedded in `PostgresConfig`, `RedisConfig`,
+`ContainerConfig`, and `DockerfileConfig` via their `healthcheck`
+field, and is also accessible through `ResourceKind::healthcheck`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `interval` | string | no | `"5s"` | Time between consecutive check executions. Default `"5s"`. Accepted suffixes: `ns`, `us`, `ms`, `s`, `m`, `h`. |
 | `retries` | integer | no | `5` | Number of consecutive failures needed to declare the resource unhealthy. Default `5`. |
 | `start_period` | string | no | `"5s"` | Grace period at startup during which check failures are not counted toward `retries`. Default `"5s"`. |
-| `test` | array of string | yes |  | Command to run. The first element must be `"CMD"` or `"CMD-SHELL"`. Cannot be empty (enforced by [`crate::Manifest::validate`]). |
+| `test` | array of string | yes |  | Command to run. The first element must be `"CMD"` or `"CMD-SHELL"`. Cannot be empty (enforced by `Manifest::validate`). |
 | `timeout` | string | no | `"3s"` | Maximum duration a single check execution may take before the runtime treats it as failed. Default `"3s"`. |
 
 ## HelmExport
 
 Global overrides for the Helm chart export target.
 
-Nested under [`ExportConfig::helm`]. The chart name and version default
+Nested under `ExportConfig::helm`. The chart name and version default
 to the project name and version respectively, resolved by
 `lightshuttle-export` during lowering.
 
@@ -99,17 +99,17 @@ to the project name and version respectively, resolved by
 
 Per-resource overrides for the Helm chart export target.
 
-Used as the value type in [`HelmExport::resources`].
+Used as the value type in `HelmExport::resources`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no |  | Whether this resource is included in the chart. `None` or `Some(true)` includes the resource. `Some(false)` omits it. |
-| `replicas` | integer | no |  | Replica count override for this resource, taking precedence over [`HelmExport::replicas`]. |
+| `replicas` | integer | no |  | Replica count override for this resource, taking precedence over `HelmExport::replicas`. |
 
 ## ImagePullPolicy
 
-Kubernetes image pull policy, used in [`KubernetesExport`] and
-[`KubernetesResourceExport`].
+Kubernetes image pull policy, used in `KubernetesExport` and
+`KubernetesResourceExport`.
 
 Maps directly to the `imagePullPolicy` field in a Kubernetes
 `Container` spec.
@@ -118,13 +118,13 @@ Maps directly to the `imagePullPolicy` field in a Kubernetes
 
 Global overrides for the raw Kubernetes manifests export target.
 
-Nested under [`ExportConfig::kubernetes`]. Defaults (namespace, replica
+Nested under `ExportConfig::kubernetes`. Defaults (namespace, replica
 count, pull policy) are resolved by `lightshuttle-export` during
 lowering.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `image_pull_policy` | [ImagePullPolicy](common-types.md#imagepullpolicy) | no |  | Default image pull policy applied to every resource. See [`ImagePullPolicy`] for accepted values. Defaults to [`ImagePullPolicy::IfNotPresent`]. |
+| `image_pull_policy` | [ImagePullPolicy](common-types.md#imagepullpolicy) | no |  | Default image pull policy applied to every resource. See `ImagePullPolicy` for accepted values. Defaults to `ImagePullPolicy::IfNotPresent`. |
 | `namespace` | string | no |  | Target Kubernetes namespace. Defaults to the project name when absent. |
 | `replicas` | integer | no |  | Default replica count for every resource that supports it. |
 | `resources` | map of [KubernetesResourceExport](common-types.md#kubernetesresourceexport) | no |  | Per-resource overrides, keyed by manifest resource name. |
@@ -133,23 +133,23 @@ lowering.
 
 Per-resource overrides for the Kubernetes manifests export target.
 
-Used as the value type in [`KubernetesExport::resources`].
+Used as the value type in `KubernetesExport::resources`.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no |  | Whether this resource is included in the export. `None` or `Some(true)` includes the resource. `Some(false)` omits it. |
-| `image_pull_policy` | [ImagePullPolicy](common-types.md#imagepullpolicy) | no |  | Image pull policy override for this specific resource, taking precedence over [`KubernetesExport::image_pull_policy`]. |
-| `replicas` | integer | no |  | Replica count override for this specific resource, taking precedence over [`KubernetesExport::replicas`]. |
+| `image_pull_policy` | [ImagePullPolicy](common-types.md#imagepullpolicy) | no |  | Image pull policy override for this specific resource, taking precedence over `KubernetesExport::image_pull_policy`. |
+| `replicas` | integer | no |  | Replica count override for this specific resource, taking precedence over `KubernetesExport::replicas`. |
 
 ## OtelConfig
 
 Toggle for the bundled OpenTelemetry collector.
 
-Nested under [`ObservabilityConfig::otel`] in the manifest.
+Nested under `ObservabilityConfig::otel` in the manifest.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `enabled` | boolean | no |  | Whether the bundled OpenTelemetry collector is active. - `None` or `Some(true)`: the collector starts and OTLP environment variables are injected into every container. - `Some(false)`: `lightshuttle up` skips the collector and does not inject any OTLP variables. |
+| `enabled` | boolean | no |  | Whether the bundled OpenTelemetry collector is active. - `None` or `Some(true)`: the collector starts and OTLP environment variables are injected into every container and every `process` resource (a process is given the collector's loopback address). - `Some(false)`: `lightshuttle up` skips the collector and does not inject any OTLP variables. |
 
 ## PortMapping
 
@@ -165,8 +165,8 @@ Three forms are accepted in the manifest:
 - Object form: `{ mapping: "9000:9000", scheme: tcp }`, the same mapping
   as the other two plus the scheme the address is presented under.
 
-Used in the `ports` field of [`crate::ContainerConfig`] and
-[`crate::DockerfileConfig`].
+Used in the `ports` field of `ContainerConfig` and
+`DockerfileConfig`.
 
 ## PortScheme
 
@@ -182,7 +182,7 @@ resolve to `tcp`.
 
 ## PortTarget
 
-The mapping carried by a [`DetailedPortMapping`].
+The mapping carried by a `DetailedPortMapping`.
 
 ## ProcessPort
 
@@ -198,7 +198,7 @@ number, whatever the form.
 When a resource is started by `lightshuttle up`.
 
 Corresponds to the `start:` key of a `container`, `dockerfile` or
-`process` resource. The default is [`StartMode::Automatic`].
+`process` resource. The default is `StartMode::Automatic`.
 
 ## Volume
 
@@ -212,5 +212,5 @@ Three forms are accepted in the manifest:
 - A string such as `"my-db-data"`: an explicitly named volume,
   shared across projects or preserved with a predictable name.
 
-Used in the `volume` field of [`crate::PostgresConfig`] and [`crate::RedisConfig`].
+Used in the `volume` field of `PostgresConfig` and `RedisConfig`.
 

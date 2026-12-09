@@ -34,7 +34,8 @@ pub struct OtelConfig {
     /// Whether the bundled OpenTelemetry collector is active.
     ///
     /// - `None` or `Some(true)`: the collector starts and OTLP environment
-    ///   variables are injected into every container.
+    ///   variables are injected into every container and every `process`
+    ///   resource (a process is given the collector's loopback address).
     /// - `Some(false)`: `lightshuttle up` skips the collector and does not
     ///   inject any OTLP variables.
     #[serde(default, skip_serializing_if = "Option::is_none")]

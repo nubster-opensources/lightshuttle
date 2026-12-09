@@ -2,7 +2,9 @@
 
 # down
 
-Stop every container managed by this project
+Stop every container and native process managed by this project.
+
+Containers are removed and the project network is deleted; native `process` resources are stopped too. Named volumes are preserved.
 
 ## Usage
 
@@ -14,12 +16,12 @@ lightshuttle down [OPTIONS]
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--grace <GRACE>` | `10s` | SIGTERM-to-SIGKILL grace window per container |
+| `--grace <GRACE>` | `10s` | SIGTERM-to-SIGKILL grace window per container or process |
 
 ## Examples
 
 ```
-  # Stop every container, allowing 30s for graceful shutdown
+  # Stop the whole project, allowing 30s for graceful shutdown
   lightshuttle down --grace 30s
 ```
 

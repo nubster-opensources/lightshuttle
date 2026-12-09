@@ -6,7 +6,7 @@ Top-level observability settings, corresponding to the `observability:`
 section in `lightshuttle.yml`.
 
 Currently only controls the bundled OpenTelemetry collector via
-[`OtelConfig`]. More toggles (tracing, profiling) may be added in
+`OtelConfig`. More toggles (tracing, profiling) may be added in
 future specification revisions.
 
 | Field | Type | Required | Default | Description |

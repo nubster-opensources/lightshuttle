@@ -1,6 +1,6 @@
 [package]
 name = "lightshuttle-runtime"
-description = "Container runtime backends and lifecycle manager for LightShuttle"
+description = "Container and native process runtime backends and lifecycle manager for LightShuttle"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -27,7 +27,7 @@ cargo test --workspace --all-features
 
 ## Discussion before code
 
-Until v0.1.0, all design decisions go through a `discussion/` thread on the repository before any pull request is opened. This includes the YAML schema, the resource catalog, the dashboard surface and the prod export formats.
+Open an issue or a discussion before writing code for anything that changes the public surface: the YAML schema, the resource catalog, the dashboard surface or the production export formats. Design decisions are taken there, in public, and the BDFL has the final say (see [docs/GOVERNANCE.md](docs/GOVERNANCE.md)). Small fixes and documentation improvements can go straight to a pull request.
 
 ## Contributor License Agreement
 
