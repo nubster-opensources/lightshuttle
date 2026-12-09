@@ -70,7 +70,7 @@
 //! ```
 
 pub use crate::error::{ApiError, ApiErrorBody};
-pub use crate::metrics::{Metrics, observe_event_duration};
+pub use crate::metrics::{Metrics, MetricsInstallError, observe_event_duration};
 pub use crate::server::{ControlServer, bind};
 pub use crate::state::ControlState;
 
