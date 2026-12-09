@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::state::ControlState;
 
 /// JSON body returned by `/healthz`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct HealthzResponse {
     /// Always `"ok"` when the server is up.
     pub(crate) status: &'static str,
@@ -17,6 +17,14 @@ pub(crate) struct HealthzResponse {
 }
 
 /// Handler for `GET /healthz`.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    tag = "health",
+    responses(
+        (status = 200, description = "The control plane is up", body = HealthzResponse),
+    ),
+)]
 pub(crate) async fn healthz<H>(State(state): State<ControlState<H>>) -> Json<HealthzResponse>
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,

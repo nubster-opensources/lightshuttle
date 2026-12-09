@@ -8,7 +8,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorBody};
 use crate::state::ControlState;
 
 /// Close reason sent to a subscriber that fell behind and lost events.
@@ -16,6 +16,19 @@ const LAGGED_CLOSE_REASON: &str = "subscriber lagged; reconnect";
 
 /// Axum handler upgrading the request to a WebSocket on the lifecycle
 /// event broadcast.
+#[utoipa::path(
+    get,
+    path = "/ws/events",
+    tag = "websocket",
+    summary = "Stream lifecycle events",
+    description = "WebSocket upgrade. Each text frame is a JSON lifecycle event. A subscriber that falls \
+behind is closed and must reconnect. OpenAPI cannot describe the messages: \
+`docs/spec/control-api.md` is the reference.",
+    responses(
+        (status = 101, description = "Switching Protocols: the connection is now a WebSocket"),
+        (status = 503, description = "Too many open WebSocket connections", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn events_ws<H>(
     ws: WebSocketUpgrade,
     State(state): State<ControlState<H>>,

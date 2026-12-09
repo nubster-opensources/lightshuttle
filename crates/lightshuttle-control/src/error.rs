@@ -18,7 +18,7 @@ use crate::runtime_message::{ErrorChain, public_message};
 /// All REST endpoints that can fail return this structure as their error
 /// payload. The `resource` field is omitted from the JSON output when it
 /// is not applicable (`null` would be misleading for non-resource errors).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApiErrorBody {
     /// Short, machine-friendly slug describing the error category.
     pub error: String,
