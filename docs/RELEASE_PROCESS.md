@@ -29,7 +29,7 @@ Use this when you want full control over the pre-flight (run tests against your 
 Requirements (must be installed on your machine):
 
 - `bash`, `git`, `python3`, `gh`
-- `cargo` and the `cargo-release` subcommand pinned to the latest version compatible with our MSRV (`cargo-release 1.1+` requires Rust 1.91+, so we stay on the 0.25 series): `cargo install --locked cargo-release@0.25.20`
+- `cargo` and the `cargo-release` subcommand pinned to the 0.25 series so that every release is cut with the same, known tool version: `cargo install --locked cargo-release@0.25.20`
 
 The script:
 
@@ -65,7 +65,7 @@ git push origin v<TARGET>
 
 The tag push triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml) which:
 
-1. Publishes the workspace crates to crates.io in dependency order (`lightshuttle-manifest` -> `lightshuttle-spec` -> `lightshuttle-runtime` -> `lightshuttle-otel` -> `lightshuttle-control` -> `lightshuttle-export` -> `lightshuttle` facade / CLI), with 30 s sleeps between each to let the crates.io index propagate. The `xtask` crate is repository tooling and is never published.
+1. Publishes the workspace crates to crates.io in dependency order (`lightshuttle-manifest` -> `lightshuttle-spec` -> `lightshuttle-runtime` -> `lightshuttle-otel` -> `lightshuttle-control` -> `lightshuttle-secrets` -> `lightshuttle-export` -> `lightshuttle` facade / CLI), with 30 s sleeps between each to let the crates.io index propagate. The `xtask` crate is repository tooling and is never published.
 2. Creates a GitHub Release whose notes are extracted from the `[<TARGET>]` section of `CHANGELOG.md`.
 
 Tagging is deliberately a manual step so the human reviewing the PR is also the one who triggers the publish, with full awareness of what is about to leave the workshop.

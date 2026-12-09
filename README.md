@@ -10,7 +10,7 @@
 [![Status](https://img.shields.io/badge/status-beta-yellow)](#status)
 [![Made with Rust](https://img.shields.io/badge/made%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 
-LightShuttle (binary: `lightshuttle`) is a developer-time orchestrator written in Rust. You declare your service stack once in `lightshuttle.yml` (databases, queues, containers, Dockerfiles), and `lightshuttle up` boots the whole thing on your laptop with automatic service discovery, an integrated web dashboard, OpenTelemetry traces and logs, and a one-command export to `docker-compose.yml`, Kubernetes manifests or a Helm chart for production.
+LightShuttle (binary: `lightshuttle`) is a developer-time orchestrator written in Rust. You declare your service stack once in `lightshuttle.yml` (databases, queues, containers, Dockerfiles, native processes), and `lightshuttle up` boots the whole thing on your laptop with automatic service discovery, an integrated web dashboard, OpenTelemetry traces and logs, and a one-command export to `docker-compose.yml`, Kubernetes manifests or a Helm chart for production.
 
 LightShuttle is sponsored by [Nubster](https://nubster.com).
 
@@ -42,7 +42,7 @@ See the [roadmap](docs/explanation/roadmap.md) for what comes next.
 
 ## Quick start
 
-**Prerequisites:** Docker Desktop or a Docker Engine daemon running locally, plus a Rust toolchain (`rustup` is the recommended installer).
+**Prerequisites:** Docker Desktop or a Docker Engine daemon running locally (not needed when the manifest declares only `process` resources), plus a Rust toolchain (`rustup` is the recommended installer).
 
 Install LightShuttle from crates.io:
 
@@ -110,7 +110,7 @@ Everything lives in a single `lightshuttle.yml`, a typed declarative manifest re
 | Command | Purpose |
 | --- | --- |
 | `lightshuttle up` | Boot the stack and supervise it until interrupted. |
-| `lightshuttle down` | Stop every managed container. |
+| `lightshuttle down` | Stop every managed container and native process, and remove the project network. |
 | `lightshuttle ps` | List managed resources and their status. |
 | `lightshuttle logs <resource>` | Stream a resource's logs. |
 | `lightshuttle restart <resource>` | Restart one resource through the running control plane. |
