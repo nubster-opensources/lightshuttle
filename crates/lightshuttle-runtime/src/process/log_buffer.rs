@@ -129,3 +129,50 @@ impl Default for ProcessLogBuffer {
         Self::with_limits(DEFAULT_MAX_CHUNKS, DEFAULT_MAX_BYTES)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use super::ProcessLogBuffer;
+    use crate::runtime::{LogChunk, LogStream};
+
+    fn chunk(text: &str) -> LogChunk {
+        LogChunk {
+            stream: LogStream::Stdout,
+            timestamp: SystemTime::UNIX_EPOCH,
+            bytes: text.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn buffer_stays_usable_after_a_holder_panicked_under_its_lock() {
+        let buffer = Arc::new(ProcessLogBuffer::with_limits(8, 1024));
+        buffer.push(chunk("before\n"));
+        let poisoner = Arc::clone(&buffer);
+        let join_result = std::thread::spawn(move || {
+            let _guard = poisoner.retained.lock().unwrap();
+            panic!("poison the retained mutex on purpose");
+        })
+        .join();
+        assert!(join_result.is_err());
+        assert!(buffer.retained.is_poisoned());
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            buffer.push(chunk("after\n"));
+            buffer
+                .replay()
+                .into_iter()
+                .map(|held| held.bytes)
+                .collect::<Vec<_>>()
+        }));
+
+        assert_eq!(
+            outcome.ok(),
+            Some(vec![b"before\n".to_vec(), b"after\n".to_vec()]),
+            "push and replay must keep working on a poisoned buffer"
+        );
+    }
+}
