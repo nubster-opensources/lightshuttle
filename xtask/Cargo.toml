@@ -14,6 +14,7 @@ anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
 lightshuttle = { version = "0.6.0", path = "../crates/lightshuttle" }
+lightshuttle-control = { version = "0.6.0", path = "../crates/lightshuttle-control" }
 lightshuttle-manifest = { version = "0.6.0", path = "../crates/lightshuttle-manifest" }
 lightshuttle-runtime = { version = "0.6.0", path = "../crates/lightshuttle-runtime" }
 serde.workspace = true

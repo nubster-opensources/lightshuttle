@@ -5,6 +5,7 @@
 //! ```sh
 //! cargo xtask help
 //! cargo xtask schema [--check]
+//! cargo xtask openapi [--check]
 //! cargo xtask doc-validate
 //! cargo xtask doc-gen manifest [--check]
 //! cargo xtask doc-gen cli [--check]
@@ -35,6 +36,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("schema") => schema_cmd(&args[1..]),
+        Some("openapi") => openapi_cmd(&args[1..]),
         Some("doc-validate") => doc_validate_cmd(),
         Some("doc-gen") => doc_gen::cmd(&args[1..]),
         Some("bench") => bench::cmd(&args[1..]),
@@ -51,6 +53,7 @@ fn print_help() {
     eprintln!();
     eprintln!("Commands:");
     eprintln!("  schema [--check]   Regenerate or verify the JSON Schema");
+    eprintln!("  openapi [--check]  Regenerate or verify the control plane OpenAPI document");
     eprintln!("  doc-validate       Validate every manifest example in the book");
     eprintln!("  doc-gen <target>   Generate reference pages (targets: manifest, cli)");
     eprintln!("  bench cold-start   Measure cold-start time (requires Docker)");
@@ -84,6 +87,17 @@ fn schema_cmd(args: &[String]) -> Result<()> {
             .with_context(|| format!("failed to write {}", target.display()))?;
         println!("wrote {} ({} bytes)", target.display(), generated.len());
     }
+    Ok(())
+}
+
+/// Regenerate or verify the committed control plane `OpenAPI` document.
+///
+/// Inert until the document is generated: it neither writes nor compares.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "inert skeleton: the real command is fallible"
+)]
+fn openapi_cmd(_args: &[String]) -> Result<()> {
     Ok(())
 }
 
