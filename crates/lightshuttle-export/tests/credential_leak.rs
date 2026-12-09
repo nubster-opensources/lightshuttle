@@ -441,3 +441,56 @@ fn two_secret_keys_of_one_resource_that_normalise_alike_are_refused() {
         "the refusal must name both keys that collide, got: {message}"
     );
 }
+
+/// The default redis probe authenticates through `REDISCLI_AUTH`, which
+/// carries the same credential as `REDIS_PASSWORD`. It must be rendered as
+/// a reference in every target, and the probe arguments must stay free of
+/// the credential.
+#[test]
+fn the_redis_probe_credential_is_a_reference_and_never_in_the_probe_arguments() {
+    let manifest = Manifest::parse(PROBE_STACK).expect("manifest parses");
+    let model = lower(&manifest).expect("lowering succeeds");
+
+    let compose = ComposeEmitter.emit(&model).expect("compose emits");
+    let compose_yaml = file(&compose, "docker-compose.yml");
+    assert!(
+        compose_yaml.contains("REDISCLI_AUTH: ${CACHE_REDISCLI_AUTH}"),
+        "compose must reference REDISCLI_AUTH by its scoped name, got:
+{compose_yaml}"
+    );
+    assert!(
+        compose_yaml.contains("redis-cli ping | grep -q PONG"),
+        "the probe must keep its pipe and carry no credential, got:
+{compose_yaml}"
+    );
+
+    let kubernetes = KubernetesEmitter.emit(&model).expect("kubernetes emits");
+    let kubernetes_yaml = file(&kubernetes, "cache.yaml");
+    assert!(
+        kubernetes_yaml.contains("REDISCLI_AUTH: '***'"),
+        "kubernetes must keep REDISCLI_AUTH in the redacted Secret, got:
+{kubernetes_yaml}"
+    );
+    assert!(
+        kubernetes_yaml.contains("- redis-cli ping | grep -q PONG"),
+        "the probe must run through `sh -c`, got:
+{kubernetes_yaml}"
+    );
+
+    let helm = HelmEmitter.emit(&model).expect("helm emits");
+    let helm_yaml = file(&helm, "templates/cache.yaml");
+    assert!(
+        helm_yaml.contains("- redis-cli ping | grep -q PONG"),
+        "the probe must run through `sh -c`, got:
+{helm_yaml}"
+    );
+    for artifact in [&compose, &kubernetes, &helm] {
+        for generated in &artifact.files {
+            assert!(
+                !generated.contents.contains(REDIS_SECRET),
+                "{:?} leaks the redis credential",
+                generated.path
+            );
+        }
+    }
+}

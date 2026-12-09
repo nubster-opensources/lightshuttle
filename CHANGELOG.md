@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ## [Unreleased]
 
 ### Fixed
+- The default `redis` healthcheck now fails when the server does not answer `PONG` (#348). `redis-cli ping` exits 0 on `NOAUTH`, so a password-protected Redis was reported healthy while refusing every command. The probe is now `redis-cli ping | grep -q PONG`, and a password reaches it through a `REDISCLI_AUTH` environment key, classified secret and exported as a reference like `REDIS_PASSWORD`, so no credential appears in the probe arguments or in clear in any export.
 - The lifecycle plan now orders independent resources by ascending name, as its comment always said. The ready queue was sorted ascending but consumed from the end, so they came out in reverse alphabetical order.
 - The Helm export now quotes volume mount paths, host paths and healthcheck probe arguments, so a value with `#`, `*`, quotes, `{{` or several lines no longer breaks the chart or injects YAML structure.
 - Two `postgres` (or two `redis`) resources no longer collide on the same host port. A resource without `port` now gets the first free host port from its default (5432 or 6379), in declaration order, skipping every port declared explicitly. Two resources that declare the same host port are refused at parse time.

@@ -165,6 +165,13 @@ the same per-resource scoping described above). A `redis` resource with no
 password declared still gets no `--requirepass` flag and no `REDIS_PASSWORD`
 key at all.
 
+The built-in healthcheck authenticates through a second environment key,
+`REDISCLI_AUTH`, which `redis-cli` reads on its own. It carries the same
+value, is marked sensitive the same way, and is exported as a reference, never
+in clear. The probe itself is `redis-cli ping | grep -q PONG`, so it fails
+whenever the server does not answer `PONG`, including when it refuses every
+command. No credential appears in the probe arguments.
+
 **The accepted limit.** The container still runs `redis-server
 --requirepass <value>` with the real password as a process argument. The
 value is substituted at the last moment: by `lightshuttle up` immediately
