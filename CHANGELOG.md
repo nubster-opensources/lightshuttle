@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - A subscriber of `/ws/events` that falls behind is closed at the first lag with code `1013` and the reason `subscriber lagged; reconnect`, instead of staying connected with a stream that lost events (#211).
 - The page of a resource no longer needs an inline script: the log stream script is served as `/_assets/resource.js` (#212).
+- The runtime locks recover from a poisoned mutex instead of panicking. A thread that panicked while holding a lock used to make every later access panic too; the plain values kept behind these locks stay consistent, so they are read back as they were left.
 
 ### Security
 - The control plane caps the websockets open at once, `/ws/logs/{name}` and `/ws/events` together, at 64 by default. A request over the cap gets a `503` with `{"error":"too many websocket connections"}` before any upgrade. Embedders change the cap with `ControlState::with_websocket_limit` (#211).
@@ -26,6 +27,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Changed
 - `lightshuttle down` now prints each sweep pass as soon as it ends (`pass 2: stopped app`), then a closing summary, instead of printing everything after the last pass. An interrupted `down` keeps what it already reported, and the output stays plain lines when redirected to a file. `lightshuttle_runtime::sweep_project_observed` reports each pass to a callback; `sweep_project` is unchanged (#347).
 - **Behavior change:** a `container` or `dockerfile` resource that sets a string `entrypoint` together with a non-empty `command` is now rejected at manifest validation. The string form runs as `sh -c "..."`, where the first extra argument binds to `$0`, so the `command` was silently dropped. Write the `entrypoint` as a list (exec form) instead. Manifests that previously loaded with this combination now fail with an error naming the resource.
+- **Behavior change:** `lightshuttle_control::Metrics::install` now returns `Result<Metrics, MetricsInstallError>` instead of panicking when a global recorder is already installed.
 - MSRV raised to 1.94 (previously 1.89) to align the fleet baseline, required by sqlx 0.9.
 
 ## [0.6.0] - 2026-12-07
