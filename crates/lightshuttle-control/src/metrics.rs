@@ -69,7 +69,7 @@ impl Metrics {
     pub fn install() -> Result<Self, MetricsInstallError> {
         let handle = PrometheusBuilder::new()
             .install_recorder()
-            .expect("failed to install the Prometheus recorder");
+            .map_err(MetricsInstallError)?;
         describe_metrics();
         Ok(Self {
             handle,
