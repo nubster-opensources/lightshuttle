@@ -58,7 +58,7 @@ Cargo compiles the binary in release mode and drops it in
 
 ```sh
 $ lightshuttle --version
-lightshuttle 0.4.0
+lightshuttle 0.6.0
 ```
 
 If `lightshuttle` is not found, make sure `~/.cargo/bin` is on your
@@ -156,7 +156,7 @@ lightshuttle %*
 
 ```sh
 $ lsh --version
-lightshuttle 0.4.0
+lightshuttle 0.6.0
 ```
 
 If anything in this tutorial reads `lightshuttle`, you can substitute
@@ -201,7 +201,8 @@ Line by line:
   never collide.
 - The `resources` section is a map of resource names to resource
   definitions. Each entry has exactly one *kind* key (`postgres`,
-  `redis`, `container`, `dockerfile`).
+  `redis`, `container`, `dockerfile`, or `process` for a program run
+  natively on your machine, see [the `process` reference](../reference/manifest/process.md)).
 - `db` is a Postgres 16 instance. With no further configuration, the
   runtime expands `version: "16"` into the official `postgres:16-alpine`
   image, generates a random password and binds an auto-named persistent
@@ -225,8 +226,9 @@ ok: project `hello` with 2 resource(s)
 ```
 
 `validate` parses the file, resolves every interpolation and checks the
-dependency graph without touching Docker. Use `--strict` in continuous
-integration to upgrade warnings to errors.
+dependency graph without touching Docker. The parser already rejects
+every invalid manifest with a non-zero exit code, so the `--strict`
+flag is accepted but currently changes nothing.
 
 ```sh
 $ lightshuttle manifest
@@ -250,15 +252,23 @@ $ lightshuttle up
 5. The process stays in the foreground, supervising containers, until
    you press `Ctrl+C`.
 
-You will see lines similar to:
+`up` first prints the address of the dashboard, then keeps running:
 
 ```
-project `hello`: starting 2 resource(s)
-db: starting
-db: healthy
-app: starting
-app: running
+LightShuttle dashboard ready at http://127.0.0.1:41873/
 ```
+
+The port is picked by the operating system unless you set
+`--control-port` or `dashboard.port`. Once every resource is ready,
+`up` also prints a `Resources ready:` table listing the addresses your
+resources publish on your machine. This stack publishes no port, so
+there is nothing to list yet. Progress is not narrated line by line:
+watch the dashboard, or run `lightshuttle ps` as shown below.
+
+By default `up` also starts an OpenTelemetry collector container named
+`lightshuttle_otel` next to your resources (see
+[Observability](../how-to/observability.md)). It shows up in `ps` and
+`down` below. Pass `--no-otel` to leave it out.
 
 ## Step 4: Observe
 
@@ -266,10 +276,15 @@ In a second terminal, list what is running:
 
 ```sh
 $ lightshuttle ps
-NAME  KIND       STATUS   READY  IMAGE
-db    postgres   running  yes    postgres:16-alpine
-app   container  running  yes    alpine:3.20
+RESOURCE           STATUS   ID
+lightshuttle_otel  running  8c1d4e7a2b90
+db                 healthy  3f9a1c2b7d10
+app                running  b52e0f6a91cd
 ```
+
+Each row is a container of the project: its resource name, its status
+(`starting`, `running`, `healthy`, `unhealthy`, `stopped` or
+`stopped(<exit code>)`) and the first 12 characters of its container id.
 
 Stream the application's logs:
 
@@ -296,8 +311,8 @@ If anything is left over (for example you closed the laptop), run:
 
 ```sh
 $ lightshuttle down
-pass 1: stopped app, db
-swept project `hello`: 2 stopped, 2 removed in 2 passes
+pass 1: stopped lightshuttle_otel, app, db
+swept project `hello`: 3 stopped, 3 removed in 2 passes
 ```
 
 Each pass is printed as soon as it ends, so a slow `down` shows progress
@@ -305,7 +320,7 @@ and an interrupted one keeps what it already printed. The output is plain
 lines, the same on a terminal and in a file.
 
 `down` is idempotent: running it a second time prints
-`nothing to stop for project hello`.
+``nothing to stop for project `hello` ``.
 
 ## Step 6: Multi-resource stack
 
@@ -345,13 +360,7 @@ Boot it:
 
 ```sh
 $ lightshuttle up
-project `hello`: starting 3 resource(s)
-api_db: starting
-cache: starting
-api_db: healthy
-cache: healthy
-app: starting
-app: running
+LightShuttle dashboard ready at http://127.0.0.1:41873/
 ```
 
 `api_db` and `cache` start in parallel because they have no dependency

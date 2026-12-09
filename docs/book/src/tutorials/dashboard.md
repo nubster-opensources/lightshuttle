@@ -8,22 +8,35 @@ three-resource stack and visits each dashboard page.
 
 ## 1. Boot a three-resource stack
 
-Use the example shipped at `examples/03-full-stack`:
+Use the example shipped at `examples/03-full-stack`. Its manifest
+(trimmed to the parts this walkthrough uses) declares a Postgres
+database, a Redis cache, a plain `worker` container and an `api` built
+from a Dockerfile that publishes port 8080:
 
 ```yaml
 project:
-  name: app
+  name: full-stack
 resources:
-  db:
+  api_db:
     postgres:
-      version: '16'
+      version: "16"
+      database: api
   cache:
     redis:
-      version: '7'
-  api:
+      version: "7"
+  worker:
     container:
-      image: alpine
-      depends_on: [db, cache]
+      image: alpine:3.20
+      command: ["sh", "-c", "echo worker booting && sleep 3600"]
+  api:
+    dockerfile:
+      context: ./apps/api
+      dockerfile: Dockerfile
+      target: dev
+      ports:
+        - 8080
+      depends_on:
+        - worker
 ```
 
 From that directory:
@@ -39,31 +52,42 @@ LightShuttle dashboard ready at http://127.0.0.1:54321/
 ```
 
 Once every resource is ready, `lightshuttle up` prints where each published
-port can be reached, once, under that line:
+port can be reached, once, under that line. Only `api` publishes a port
+here, so it is the only line:
 
 ```text
 Resources ready:
-  db     localhost:5432
-  cache  localhost:6379
+  api  http://localhost:8080/
 ```
 
 Open the dashboard URL in a browser.
 
 ## 2. Index page (`/`)
 
-The index lists every resource declared in the manifest:
+The index lists every resource declared in the manifest, plus the
+OpenTelemetry collector `lightshuttle_otel` that `up` adds by default:
 
-| Name  | Kind     | Status   | Healthy | Image          | Addresses       | Actions |
-| ----- | -------- | -------- | ------- | -------------- | --------------- | ------- |
-| db    | postgres | running  | yes     | postgres:16-alpine | `localhost:5432` | Restart |
-| cache | redis    | running  | yes     | redis:7-alpine     | `localhost:6379` | Restart |
-| api   | container| starting | no      | alpine:3.20        |                  | Restart |
+| Name   | Kind       | Status  | Healthy | Image              | Addresses                 | Actions       |
+| ------ | ---------- | ------- | ------- | ------------------ | ------------------------- | ------------- |
+| api_db | postgres   | running | yes     | postgres:16-alpine |                           | Stop, Restart |
+| cache  | redis      | running | yes     | redis:7-alpine     |                           | Stop, Restart |
+| worker | container  | running | yes     | alpine:3.20        |                           | Stop, Restart |
+| api    | dockerfile | running | yes     | full-stack-api     | `http://localhost:8080/`  | Stop, Restart |
 
 - The status column refreshes every two seconds via an HTMX poll on
   `/_partials/resources`. No full page reload, no flicker.
-- Clicking **Restart** posts to
-  `/api/resources/{name}/restart` and returns 202 immediately. The
-  poll picks up the cycle on the next refresh.
+- The buttons of the **Actions** column depend on the status of the row:
+  **Start** (resource `stopped` or `failed`), **Start only this**
+  (`stopped` resource that has dependents which could be started with
+  it: starts it without them), **Stop** (`running` or `failed`) and
+  **Restart** (`running` only). Each button posts to
+  `/api/resources/{name}/start`, `/start?cascade=false`, `/stop` or
+  `/restart` and returns 202 immediately. The poll picks up the change
+  on the next refresh. See
+  [On-demand resources](../how-to/on-demand-resources.md) for the
+  semantics.
+- A resource declared with `start: manual` carries a **manual** badge
+  next to its name: `up` leaves it stopped until you press **Start**.
 - Each row name is a link to the detail page.
 - The **Addresses** column lists where each published port can be reached
   from your machine. An `http` or `https` address is a link that opens in a
@@ -78,19 +102,22 @@ The index lists every resource declared in the manifest:
 
 The detail page shows the full metadata block:
 
-- Kind: `container`
+- Kind: `dockerfile` (it can also be `container`, `postgres`, `redis` or
+  `process`)
 - Status: `running`
 - Healthy: yes
-- Image: `alpine:3.20`
+- Image: `full-stack-api`
 - Addresses: one entry per published port, shown only when there is one.
+- Exit code: only when the resource has exited with a code.
 - Last error: only when a terminal failure has occurred.
 
 Below the metadata, a live log pane streams `stdout` and `stderr` of
 the resource via the `/ws/logs/{name}` WebSocket. The pane scrolls
 automatically; `[stderr]` entries are prefixed for distinction.
 
-The page also exposes a **Restart this resource** button targeting
-the same REST endpoint as the index.
+The page exposes the same status-dependent buttons as the index
+(**Start**, **Start only this**, **Stop**, **Restart**), targeting the
+same REST endpoints.
 
 ## 4. Visual smoke checklist
 

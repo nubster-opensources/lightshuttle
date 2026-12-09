@@ -2,7 +2,7 @@
 
 LightShuttle is a developer-time orchestrator written in Rust. You declare
 your service stack once in `lightshuttle.yml` (databases, queues, containers,
-Dockerfiles), and `lightshuttle up` boots the whole thing on your laptop with
+Dockerfiles, native processes), and `lightshuttle up` boots the whole thing on your laptop with
 automatic service discovery, an integrated web dashboard, OpenTelemetry traces
 and logs, and a one-command export to `docker-compose.yml`, Kubernetes
 manifests or a Helm chart for production.
@@ -12,7 +12,8 @@ under MIT or Apache-2.0.
 
 ## Install
 
-LightShuttle needs a running Docker daemon and a Rust toolchain
+LightShuttle needs a running Docker daemon (a project made only of native
+`process` resources does not) and a Rust toolchain
 ([`rustup`](https://rustup.rs/) is the recommended installer). Install the CLI
 from crates.io:
 
@@ -24,7 +25,7 @@ Confirm the install:
 
 ```sh
 $ lightshuttle --version
-lightshuttle 0.4.0
+lightshuttle 0.6.0
 ```
 
 ## Quick start

@@ -22,6 +22,7 @@ export:
   kubernetes:
     namespace: shop-staging
     replicas: 2
+    image_pull_policy: IfNotPresent
     resources:
       api:
         replicas: 3           # the API scales wider than the default
@@ -42,6 +43,7 @@ resources:
         - 8080:80
       env:
         LOG_LEVEL: info
+      secrets:
         API_TOKEN: ${env.SHOP_API_TOKEN:-change-me-in-your-vault}
       depends_on: [db]
   worker:
@@ -64,6 +66,14 @@ Writes `./export/compose/docker-compose.yml`. The `db` and `api` services
 appear; `worker` is omitted because the manifest disables it for compose.
 Published ports bind to `127.0.0.1` and `api` waits on `db` becoming
 healthy.
+
+Sensitive values are not written into the file. Each one becomes a
+`${<RESOURCE>_<KEY>}` reference, here `${DB_POSTGRES_PASSWORD}` and
+`${API_API_TOKEN}`, so the generated `docker-compose.yml` is not self
+contained: export those variables in your shell or in a `.env` file next
+to it before `docker compose up`, otherwise Compose warns about unset
+variables. The full rule is in
+[What each export target writes](../how-to/secrets-and-env.md#what-each-export-target-writes).
 
 Validate it with the Compose CLI:
 
@@ -89,7 +99,8 @@ export/kubernetes/
 
 The namespace is `shop-staging`, `api` runs three replicas (its
 per-resource override) and the rest run two (the target default).
-`API_TOKEN` lands in a `Secret`, `LOG_LEVEL` in a `ConfigMap`.
+`API_TOKEN`, declared under `secrets:`, lands in a `Secret`, `LOG_LEVEL` in a
+`ConfigMap`.
 
 Validate the manifests offline with
 [`kubeconform`](https://github.com/yannh/kubeconform):
@@ -177,6 +188,9 @@ exporting:
 ```sh
 lightshuttle secrets check
 ```
+
+A manifest that contains a `process` resource cannot be exported: the
+command refuses it and names every such resource.
 
 A `postgres` or `redis` resource without any `password` resolves to a
 freshly generated one on every run, which is handy for `up` but means
