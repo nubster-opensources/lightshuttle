@@ -119,7 +119,7 @@ project:
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `name` | string | yes | — | Project identifier, used as a prefix in container names. **MUST** match `^[a-z][a-z0-9_-]{0,31}$`. |
+| `name` | string | yes | - | Project identifier, used as a prefix in container names. **MUST** match `^[a-z][a-z0-9_-]{0,31}$`. |
 | `version` | string | no | none | Free-form version label. Informational only; LightShuttle does not interpret it. |
 | `description` | string | no | none | Free-form description shown in the dashboard. |
 
@@ -270,7 +270,7 @@ api:
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `image` | string | yes | — | Full image reference, including tag. Untagged references **MUST** produce a warning. |
+| `image` | string | yes | - | Full image reference, including tag. Untagged references **MUST** produce a warning. |
 | `ports` | list | no | `[]` | Port mappings. See [Port mappings](#port-mappings). |
 | `env` | map of string to string | no | `{}` | Environment variables. Values support interpolation. |
 | `secrets` | map of string to string | no | `{}` | Sensitive environment variables. Values support interpolation and exporters never embed their resolved values. A key MUST NOT also appear in `env`. |
@@ -310,7 +310,7 @@ In addition to the same fields as `container` (except `image`):
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `context` | string | yes | — | Build context path, relative to the manifest file. |
+| `context` | string | yes | - | Build context path, relative to the manifest file. |
 | `dockerfile` | string | no | `"Dockerfile"` | Dockerfile path within the context. |
 | `build_args` | map of string to string | no | `{}` | Build-time arguments passed to `docker build`. |
 | `target` | string | no | none | Multi-stage build target. |
@@ -362,7 +362,7 @@ The `healthcheck` object follows the Docker Compose convention:
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `test` | list of strings | yes | — | Command to run; first element **SHOULD** be `"CMD"` or `"CMD-SHELL"`. |
+| `test` | list of strings | yes | - | Command to run; first element **SHOULD** be `"CMD"` or `"CMD-SHELL"`. |
 | `interval` | duration string | no | `"5s"` | Between checks. |
 | `timeout` | duration string | no | `"3s"` | Per check. |
 | `retries` | integer | no | `5` | Consecutive failures before considered unhealthy. |

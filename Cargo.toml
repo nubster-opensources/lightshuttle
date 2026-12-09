@@ -20,7 +20,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/nubster-opensources/lightshuttle"
 homepage = "https://nubster.com"
 authors = ["Nubster"]
-keywords = ["orchestrator", "dev-tools", "docker", "polyglot"]
+keywords = ["orchestrator", "dev-tools", "docker", "polyglot", "rust"]
 categories = ["development-tools", "command-line-utilities"]
 
 [workspace.dependencies]
