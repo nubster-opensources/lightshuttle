@@ -106,7 +106,7 @@ pub(crate) async fn run(
     let project = manifest.project.name.clone();
     let handle = ManagerHandle::new(Arc::clone(&manager));
     spawn_address_announcement(&manager);
-    let metrics = Arc::new(Metrics::install());
+    let metrics = Arc::new(Metrics::install().context("failed to install the metrics recorder")?);
     let server = ControlServer::new(ControlState::with_metrics(project.clone(), handle, metrics));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {

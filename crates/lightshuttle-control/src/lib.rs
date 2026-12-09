@@ -60,7 +60,7 @@
 //!     let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
 //!     let listener = bind(addr).await?;
 //!
-//!     let metrics = std::sync::Arc::new(Metrics::install());
+//!     let metrics = std::sync::Arc::new(Metrics::install().expect("recorder installs once"));
 //!     let state = ControlState::with_metrics("my-project", MyHandle, metrics);
 //!     let server = ControlServer::new(state);
 //!

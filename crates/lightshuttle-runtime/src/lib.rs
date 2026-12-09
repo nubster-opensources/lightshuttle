@@ -124,6 +124,7 @@ mod lifecycle;
 mod process;
 mod project_sweep;
 mod runtime;
+mod sync;
 
 /// In-memory [`ResourceRuntime`] and supporting helpers for tests.
 ///

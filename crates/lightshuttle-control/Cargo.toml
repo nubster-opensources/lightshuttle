@@ -26,6 +26,7 @@ axum = { workspace = true, features = ["ws"] }
 futures.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+thiserror.workspace = true
 lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
 serde.workspace = true
 serde_json.workspace = true

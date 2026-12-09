@@ -72,7 +72,7 @@ async fn metrics_endpoint_serves_prometheus_text() {
     // Prometheus recorder exactly once is safe. The macros in
     // `Metrics::render` target the global recorder, so the installed
     // handle is the only one that observes the scrape-time gauges.
-    let metrics = Arc::new(Metrics::install());
+    let metrics = Arc::new(Metrics::install().expect("recorder installs once"));
     let app = ControlServer::new(ControlState::with_metrics("demo", handle, metrics)).into_router();
 
     let response = app
