@@ -32,6 +32,9 @@ mod doc_gen;
 /// Path to the canonical JSON Schema, relative to the workspace root.
 const SCHEMA_PATH: &str = "docs/spec/manifest-v0.schema.json";
 
+/// Committed `OpenAPI` document of the control plane, relative to the workspace root.
+const OPENAPI_PATH: &str = "docs/spec/control-api.openapi.json";
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -92,12 +95,33 @@ fn schema_cmd(args: &[String]) -> Result<()> {
 
 /// Regenerate or verify the committed control plane `OpenAPI` document.
 ///
-/// Inert until the document is generated: it neither writes nor compares.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "inert skeleton: the real command is fallible"
-)]
-fn openapi_cmd(_args: &[String]) -> Result<()> {
+/// Mirrors [`schema_cmd`]: with `--check` the generated document is compared
+/// with the committed one and any difference fails.
+fn openapi_cmd(args: &[String]) -> Result<()> {
+    let check = args.iter().any(|a| a == "--check");
+    let target = PathBuf::from(OPENAPI_PATH);
+
+    let document = lightshuttle_control::openapi();
+    let mut generated = serde_json::to_string_pretty(&document)
+        .context("failed to serialise the OpenAPI document as JSON")?;
+    generated.push('\n');
+
+    if check {
+        let actual = std::fs::read_to_string(&target)
+            .with_context(|| format!("failed to read {}", target.display()))?;
+        let actual_normalised = actual.replace("\r\n", "\n");
+        if actual_normalised != generated {
+            bail!(
+                "OpenAPI document at {} is out of date: run `cargo xtask openapi` to regenerate",
+                target.display()
+            );
+        }
+        println!("OpenAPI document at {} is up to date", target.display());
+    } else {
+        std::fs::write(&target, &generated)
+            .with_context(|| format!("failed to write {}", target.display()))?;
+        println!("wrote {} ({} bytes)", target.display(), generated.len());
+    }
     Ok(())
 }
 
