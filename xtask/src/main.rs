@@ -5,6 +5,7 @@
 //! ```sh
 //! cargo xtask help
 //! cargo xtask schema [--check]
+//! cargo xtask openapi [--check]
 //! cargo xtask doc-validate
 //! cargo xtask doc-gen manifest [--check]
 //! cargo xtask doc-gen cli [--check]
@@ -31,10 +32,14 @@ mod doc_gen;
 /// Path to the canonical JSON Schema, relative to the workspace root.
 const SCHEMA_PATH: &str = "docs/spec/manifest-v0.schema.json";
 
+/// Committed `OpenAPI` document of the control plane, relative to the workspace root.
+const OPENAPI_PATH: &str = "docs/spec/control-api.openapi.json";
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("schema") => schema_cmd(&args[1..]),
+        Some("openapi") => openapi_cmd(&args[1..]),
         Some("doc-validate") => doc_validate_cmd(),
         Some("doc-gen") => doc_gen::cmd(&args[1..]),
         Some("bench") => bench::cmd(&args[1..]),
@@ -51,6 +56,7 @@ fn print_help() {
     eprintln!();
     eprintln!("Commands:");
     eprintln!("  schema [--check]   Regenerate or verify the JSON Schema");
+    eprintln!("  openapi [--check]  Regenerate or verify the control plane OpenAPI document");
     eprintln!("  doc-validate       Validate every manifest example in the book");
     eprintln!("  doc-gen <target>   Generate reference pages (targets: manifest, cli)");
     eprintln!("  bench cold-start   Measure cold-start time (requires Docker)");
@@ -79,6 +85,38 @@ fn schema_cmd(args: &[String]) -> Result<()> {
             );
         }
         println!("schema at {} is up to date", target.display());
+    } else {
+        std::fs::write(&target, &generated)
+            .with_context(|| format!("failed to write {}", target.display()))?;
+        println!("wrote {} ({} bytes)", target.display(), generated.len());
+    }
+    Ok(())
+}
+
+/// Regenerate or verify the committed control plane `OpenAPI` document.
+///
+/// Mirrors [`schema_cmd`]: with `--check` the generated document is compared
+/// with the committed one and any difference fails.
+fn openapi_cmd(args: &[String]) -> Result<()> {
+    let check = args.iter().any(|a| a == "--check");
+    let target = PathBuf::from(OPENAPI_PATH);
+
+    let document = lightshuttle_control::openapi();
+    let mut generated = serde_json::to_string_pretty(&document)
+        .context("failed to serialise the OpenAPI document as JSON")?;
+    generated.push('\n');
+
+    if check {
+        let actual = std::fs::read_to_string(&target)
+            .with_context(|| format!("failed to read {}", target.display()))?;
+        let actual_normalised = actual.replace("\r\n", "\n");
+        if actual_normalised != generated {
+            bail!(
+                "OpenAPI document at {} is out of date: run `cargo xtask openapi` to regenerate",
+                target.display()
+            );
+        }
+        println!("OpenAPI document at {} is up to date", target.display());
     } else {
         std::fs::write(&target, &generated)
             .with_context(|| format!("failed to write {}", target.display()))?;

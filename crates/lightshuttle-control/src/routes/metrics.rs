@@ -11,6 +11,20 @@ use crate::state::ControlState;
 const PROM_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// `GET /metrics`: refresh scrape-time gauges and render.
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    tag = "observability",
+    summary = "Prometheus metrics",
+    responses(
+        (
+            status = 200,
+            description = "Metrics in the Prometheus text exposition format",
+            content_type = "text/plain; version=0.0.4; charset=utf-8",
+            body = String
+        ),
+    ),
+)]
 pub(crate) async fn metrics<H>(State(state): State<ControlState<H>>) -> Response
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,

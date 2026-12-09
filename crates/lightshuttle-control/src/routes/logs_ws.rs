@@ -12,7 +12,7 @@ use lightshuttle_runtime::{
 use serde::Serialize;
 use tracing::warn;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorBody};
 use crate::runtime_message::{ErrorChain, public_message};
 use crate::state::ControlState;
 
@@ -30,6 +30,23 @@ struct LogFrame<'a> {
 }
 
 /// Axum handler upgrading the request to a WebSocket.
+#[utoipa::path(
+    get,
+    path = "/ws/logs/{name}",
+    tag = "websocket",
+    summary = "Stream the logs of a resource",
+    description = "WebSocket upgrade. Each text frame is a JSON object with `stream` (`stdout` or `stderr`), \
+`ts_secs`, `ts_nanos` and `data`. An unknown resource is reported after the upgrade by a close frame \
+(code 1003), not by an HTTP status. OpenAPI cannot describe the messages: `docs/spec/control-api.md` \
+is the reference.",
+    params(
+        ("name" = String, Path, description = "Manifest-declared resource name")
+    ),
+    responses(
+        (status = 101, description = "Switching Protocols: the connection is now a WebSocket"),
+        (status = 503, description = "Too many open WebSocket connections", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn logs_ws<H>(
     ws: WebSocketUpgrade,
     State(state): State<ControlState<H>>,

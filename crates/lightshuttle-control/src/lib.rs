@@ -71,11 +71,13 @@
 
 pub use crate::error::{ApiError, ApiErrorBody};
 pub use crate::metrics::{Metrics, MetricsInstallError, observe_event_duration};
+pub use crate::openapi::openapi;
 pub use crate::server::{ControlServer, bind};
 pub use crate::state::ControlState;
 
 mod error;
 mod metrics;
+mod openapi;
 mod routes;
 mod runtime_message;
 mod server;

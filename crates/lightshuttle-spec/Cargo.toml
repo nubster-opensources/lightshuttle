@@ -19,12 +19,17 @@ workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+# Derives `utoipa::ToSchema` on the wire types.
+openapi = ["dep:utoipa"]
+
 [dependencies]
 lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
 indexmap.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 rand.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 url.workspace = true

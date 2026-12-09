@@ -10,11 +10,22 @@ use lightshuttle_runtime::{
 };
 use serde::Deserialize;
 
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorBody};
 use crate::runtime_message::ErrorChain;
 use crate::state::ControlState;
 
 /// `GET /api/resources`: list every resource managed by the stack.
+#[utoipa::path(
+    get,
+    path = "/api/resources",
+    tag = "resources",
+    summary = "List every resource",
+    params(),
+    responses(
+        (status = 200, description = "Every resource managed by the stack", body = Vec<ResourceView>),
+        (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn list_resources<H>(
     State(state): State<ControlState<H>>,
 ) -> Result<Json<Vec<ResourceView>>, ApiError>
@@ -26,6 +37,18 @@ where
 }
 
 /// `GET /api/resources/:name`: fetch a single resource view.
+#[utoipa::path(
+    get,
+    path = "/api/resources/{name}",
+    tag = "resources",
+    summary = "Fetch one resource",
+    params(("name" = String, Path, description = "Manifest-declared resource name")),
+    responses(
+        (status = 200, description = "The resource", body = ResourceView),
+        (status = 404, description = "No resource has this name", body = ApiErrorBody),
+        (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn get_resource<H>(
     State(state): State<ControlState<H>>,
     Path(name): Path<String>,
@@ -43,6 +66,19 @@ where
 /// Existence of the resource is verified synchronously so the response
 /// can be `404` when the name is unknown, even though the restart
 /// itself runs in a detached task.
+#[utoipa::path(
+    post,
+    path = "/api/resources/{name}/restart",
+    tag = "resources",
+    summary = "Schedule a restart",
+    params(("name" = String, Path, description = "Manifest-declared resource name")),
+    responses(
+        (status = 202, description = "The restart is scheduled; its outcome is observable on `/ws/events`"),
+        (status = 404, description = "No resource has this name", body = ApiErrorBody),
+        (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
+        (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn restart_resource<H>(
     State(state): State<ControlState<H>>,
     Path(name): Path<String>,
@@ -70,6 +106,21 @@ pub(crate) struct StartQuery {
 /// Admitted like a restart: `404` for an unknown name, `409` when the
 /// resource, or one the start needs, is held by another operation or is not
 /// stopped, then `202` once the detached task owns the permit.
+#[utoipa::path(
+    post,
+    path = "/api/resources/{name}/start",
+    tag = "resources",
+    summary = "Schedule a start",
+    params(("name" = String, Path, description = "Manifest-declared resource name"),
+        ("cascade" = Option<bool>, Query, description = "Whether the start reaches the stopped dependents of the resource; defaults to true")
+    ),
+    responses(
+        (status = 202, description = "The start is scheduled; its outcome is observable on `/ws/events`"),
+        (status = 404, description = "No resource has this name", body = ApiErrorBody),
+        (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
+        (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn start_resource<H>(
     State(state): State<ControlState<H>>,
     Path(name): Path<String>,
@@ -93,6 +144,19 @@ where
 /// Admitted like a restart: `404` for an unknown name, `409` when an
 /// operation holds the resource or its dependents, or when it is already
 /// stopped, then `202` once the detached task owns the permit.
+#[utoipa::path(
+    post,
+    path = "/api/resources/{name}/stop",
+    tag = "resources",
+    summary = "Schedule a stop",
+    params(("name" = String, Path, description = "Manifest-declared resource name")),
+    responses(
+        (status = 202, description = "The stop is scheduled for the resource and its dependents; its outcome is observable on `/ws/events`"),
+        (status = 404, description = "No resource has this name", body = ApiErrorBody),
+        (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
+        (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+    ),
+)]
 pub(crate) async fn stop_resource<H>(
     State(state): State<ControlState<H>>,
     Path(name): Path<String>,

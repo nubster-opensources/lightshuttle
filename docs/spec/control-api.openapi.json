@@ -1,0 +1,565 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "lightshuttle control plane",
+    "description": "Local REST surface of the LightShuttle control plane. It has no authentication and is meant for loopback use only.",
+    "contact": {
+      "name": "Nubster"
+    },
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.6.0"
+  },
+  "paths": {
+    "/api/resources": {
+      "get": {
+        "tags": [
+          "resources"
+        ],
+        "summary": "List every resource",
+        "operationId": "list_resources",
+        "responses": {
+          "200": {
+            "description": "Every resource managed by the stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceView"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The runtime failed; the body holds a fixed message, the detail goes to the server log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/{name}": {
+      "get": {
+        "tags": [
+          "resources"
+        ],
+        "summary": "Fetch one resource",
+        "operationId": "get_resource",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Manifest-declared resource name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No resource has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The runtime failed; the body holds a fixed message, the detail goes to the server log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/{name}/restart": {
+      "post": {
+        "tags": [
+          "resources"
+        ],
+        "summary": "Schedule a restart",
+        "description": "Existence of the resource is verified synchronously so the response\ncan be `404` when the name is unknown, even though the restart\nitself runs in a detached task.",
+        "operationId": "restart_resource",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Manifest-declared resource name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The restart is scheduled; its outcome is observable on `/ws/events`"
+          },
+          "404": {
+            "description": "No resource has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An operation holds the resource or one it needs, or the status of the resource refuses the operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The runtime failed; the body holds a fixed message, the detail goes to the server log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/{name}/start": {
+      "post": {
+        "tags": [
+          "resources"
+        ],
+        "summary": "Schedule a start",
+        "description": "Admitted like a restart: `404` for an unknown name, `409` when the\nresource, or one the start needs, is held by another operation or is not\nstopped, then `202` once the detached task owns the permit.",
+        "operationId": "start_resource",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Manifest-declared resource name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cascade",
+            "in": "query",
+            "description": "Whether the start reaches the stopped dependents of the resource; defaults to true",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The start is scheduled; its outcome is observable on `/ws/events`"
+          },
+          "404": {
+            "description": "No resource has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An operation holds the resource or one it needs, or the status of the resource refuses the operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The runtime failed; the body holds a fixed message, the detail goes to the server log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/{name}/stop": {
+      "post": {
+        "tags": [
+          "resources"
+        ],
+        "summary": "Schedule a stop",
+        "description": "Admitted like a restart: `404` for an unknown name, `409` when an\noperation holds the resource or its dependents, or when it is already\nstopped, then `202` once the detached task owns the permit.",
+        "operationId": "stop_resource",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Manifest-declared resource name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The stop is scheduled for the resource and its dependents; its outcome is observable on `/ws/events`"
+          },
+          "404": {
+            "description": "No resource has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An operation holds the resource or one it needs, or the status of the resource refuses the operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The runtime failed; the body holds a fixed message, the detail goes to the server log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Handler for `GET /healthz`.",
+        "operationId": "healthz",
+        "responses": {
+          "200": {
+            "description": "The control plane is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthzResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "observability"
+        ],
+        "summary": "Prometheus metrics",
+        "operationId": "metrics",
+        "responses": {
+          "200": {
+            "description": "Metrics in the Prometheus text exposition format",
+            "content": {
+              "text/plain; version=0.0.4; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ws/events": {
+      "get": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "Stream lifecycle events",
+        "description": "WebSocket upgrade. Each text frame is a JSON lifecycle event. A subscriber that falls behind is closed and must reconnect. OpenAPI cannot describe the messages: `docs/spec/control-api.md` is the reference.",
+        "operationId": "events_ws",
+        "responses": {
+          "101": {
+            "description": "Switching Protocols: the connection is now a WebSocket"
+          },
+          "503": {
+            "description": "Too many open WebSocket connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ws/logs/{name}": {
+      "get": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "Stream the logs of a resource",
+        "description": "WebSocket upgrade. Each text frame is a JSON object with `stream` (`stdout` or `stderr`), `ts_secs`, `ts_nanos` and `data`. An unknown resource is reported after the upgrade by a close frame (code 1003), not by an HTTP status. OpenAPI cannot describe the messages: `docs/spec/control-api.md` is the reference.",
+        "operationId": "logs_ws",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Manifest-declared resource name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols: the connection is now a WebSocket"
+          },
+          "503": {
+            "description": "Too many open WebSocket connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiErrorBody": {
+        "type": "object",
+        "description": "Wire representation of an API error body, serialised as JSON.\n\nAll REST endpoints that can fail return this structure as their error\npayload. The `resource` field is omitted from the JSON output when it\nis not applicable (`null` would be misleading for non-resource errors).",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Short, machine-friendly slug describing the error category."
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resource name when the error is scoped to a single resource.\n\nAbsent from the serialised output when `None`\n(controlled by `#[serde(skip_serializing_if)]`)."
+          }
+        }
+      },
+      "HealthzResponse": {
+        "type": "object",
+        "description": "JSON body returned by `/healthz`.",
+        "required": [
+          "status",
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project name as declared in the manifest."
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `\"ok\"` when the server is up."
+          }
+        }
+      },
+      "PublishedAddress": {
+        "type": "object",
+        "description": "One host address at which a resource is reachable from the developer's\nmachine.\n\nDerived from the published host ports of a lowered resource, one address\nper port.",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host to connect to: `localhost`, an explicit address (IPv6 between\nbrackets), or the gateway a `process` listens on."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Port published on that host.",
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Link to open, `Some(\"http://host:port/\")` for an `http` or `https`\nscheme, `None` for `tcp`, where only `host:port` makes sense."
+          }
+        }
+      },
+      "ResourceStatus": {
+        "type": "string",
+        "description": "Coarse-grained resource status, derived from [`NodeStatus`] and\nflattened for UI consumption.",
+        "enum": [
+          "Pending",
+          "Starting",
+          "Running",
+          "Failed",
+          "Stopped"
+        ]
+      },
+      "ResourceView": {
+        "type": "object",
+        "description": "Dashboard-friendly view of a single managed resource.",
+        "required": [
+          "name",
+          "kind",
+          "status",
+          "healthy",
+          "image",
+          "addresses",
+          "start"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublishedAddress"
+            },
+            "description": "Addresses at which the resource is reachable from the developer's\nmachine. Empty until the resource has started, and again once it\nhas stopped."
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Exit code of the last run that ended on its own. `None` while the\nresource has not ended, or when it ended by a signal."
+          },
+          "healthy": {
+            "type": "boolean",
+            "description": "Whether the resource passed its healthcheck."
+          },
+          "image": {
+            "type": "string",
+            "description": "Container image reference, as resolved at start time."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Resource kind discriminant (`postgres`, `redis`, `container`, `dockerfile`)."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last terminal failure reason, when applicable."
+          },
+          "name": {
+            "type": "string",
+            "description": "Manifest-declared resource name."
+          },
+          "start": {
+            "$ref": "#/components/schemas/StartMode",
+            "description": "When `up` starts this resource, as declared in the manifest."
+          },
+          "started_at": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SystemTime",
+                "description": "Wall-clock time at which the runtime accepted the start request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResourceStatus",
+            "description": "Coarse-grained status suitable for UI rendering."
+          }
+        }
+      },
+      "StartMode": {
+        "type": "string",
+        "description": "When a resource is started by `lightshuttle up`.\n\nCorresponds to the `start:` key of a `container`, `dockerfile` or\n`process` resource. The default is [`StartMode::Automatic`].",
+        "enum": [
+          "automatic",
+          "manual"
+        ]
+      },
+      "SystemTime": {
+        "type": "object",
+        "description": "Time elapsed since the Unix epoch, the shape serde gives a system time.",
+        "required": [
+          "secs_since_epoch",
+          "nanos_since_epoch"
+        ],
+        "properties": {
+          "nanos_since_epoch": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Sub-second part, in nanoseconds.",
+            "minimum": 0
+          },
+          "secs_since_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Whole seconds since the Unix epoch.",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

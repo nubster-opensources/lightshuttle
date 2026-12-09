@@ -18,6 +18,7 @@ const LOCALHOST: &str = "localhost";
 /// Derived from the published host ports of a lowered resource, one address
 /// per port.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PublishedAddress {
     /// Host to connect to: `localhost`, an explicit address (IPv6 between
     /// brackets), or the gateway a `process` listens on.
