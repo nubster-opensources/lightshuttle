@@ -10,6 +10,7 @@ Available guides:
 - [Wire dependencies and gate on readiness](dependencies-and-health.md)
 - [Reach one resource from another](networking-and-discovery.md)
 - [Start a resource on demand](on-demand-resources.md)
+- [Entrypoint and command](entrypoint-and-command.md)
 - [Collect traces and metrics locally](observability.md)
 - [Troubleshooting and FAQ](troubleshooting.md)
 

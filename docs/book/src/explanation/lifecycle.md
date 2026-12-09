@@ -34,6 +34,10 @@ only then unblocks its dependents, when:
 - its healthcheck succeeds, if one is defined; or
 - its container reports a `running` state, if none is defined.
 
+A native `process` resource has no healthcheck: it is ready once it runs,
+and it stays `running`, never reported as healthy. A process is a
+long-running service, so any exit, whatever the status code, is a failure.
+
 The managed kinds (`postgres`, `redis`) ship a built-in healthcheck, so a
 dependent waits for a real connection rather than a started process. For a plain
 `container`, "running" is the default, which is why adding your own healthcheck
@@ -44,7 +48,11 @@ covers how to declare those edges and checks.
 ## Lifecycle events are the spine
 
 As it walks the plan, the manager emits a stream of events for each resource:
-it has *started*, it has become *healthy*, or it has *failed*. These events are
+it has *started*, it has become *healthy*, it has *failed* or it has been
+*stopped*. Three more events describe the stack as a whole: it has started
+(every resource has reached a ready state), it is stopping, and it has
+stopped. At any moment a resource also carries one of five statuses:
+`pending`, `starting`, `running`, `failed` or `stopped`. These events are
 not just logging. They are the contract the rest of the system observes: the
 control plane consumes them to drive the dashboard, and the metrics pump uses
 the started-to-healthy transition to record how long each resource took to come
@@ -61,11 +69,31 @@ out from under a still-running consumer.
 
 Each resource is given a grace window to stop cleanly. The runtime sends SIGTERM
 and waits; only if the resource overruns the window does it escalate to SIGKILL.
-The window defaults to 30 seconds and is tunable with `--grace`, which is the
+The window defaults to 10 seconds and is tunable with `--grace`, which is the
 knob you reach for when a service needs longer to flush in-flight work. After
 the containers are gone, the per-project network is removed too, so a stopped
 stack leaves no orphaned Docker resources behind. The teardown is written to
 stay idempotent: a partial shutdown can be re-run safely.
+
+## Native processes
+
+A `process` resource is a program run directly on your machine, in its own
+process group. The runtime supervises it for as long as the stack is up and,
+on shutdown, stops the whole group within the same grace window as a
+container. Its output is kept in the memory of the running `up`, so it is
+read on the dashboard rather than with `lightshuttle logs`.
+
+Containers are found again by asking the daemon what it holds. A process
+has no such registry, so the runtime records each one in
+`.lightshuttle/<project>/processes.json`. If `up` is killed and leaves a
+server holding its port, `lightshuttle down` reads that file and reclaims
+the processes, leaving alone any record whose process number no longer
+names the process it was written for.
+
+The per-project network is only created when the plan holds a container. A
+project made only of `process` resources creates no network and needs no
+Docker daemon at all; `down` then skips the container sweep and still
+reclaims the processes.
 
 ## Resources started on demand
 

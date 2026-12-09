@@ -13,6 +13,9 @@ the manifest:
   every section, resource kind and interpolation rule.
 - [Control plane API](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.md):
   the local HTTP API the dashboard and the client commands speak.
+- [Control plane OpenAPI document](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.openapi.json):
+  the machine-readable OpenAPI 3.1 description of the same API, generated from
+  the code with `cargo xtask openapi`.
 - [Observability](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/observability.md):
   the bundled OpenTelemetry collector and the metrics it exposes.
 - [Export](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/export.md):

@@ -26,7 +26,8 @@ as success, because the only thing that matters is that the network exists.
 ## Resources are addressed by name, not by port
 
 Each container joins the project network with a DNS alias equal to its resource
-name. That alias is the hostname its peers use. A resource's `host` output
+name. (A native `process` does not join it, see
+[Native processes](#native-processes-live-outside-the-network) below.) That alias is the hostname its peers use. A resource's `host` output
 resolves to exactly this alias, which is why you address a dependency by the
 name you gave it in the manifest and never by an IP address or a guessed port.
 
@@ -39,7 +40,9 @@ across restarts in a way an assigned port is not.
 ## Dependency values arrive already resolved
 
 A resolved resource exposes a set of outputs to its dependents: `host`, `port`,
-`url`, and for the managed kinds also `database`, `user` and `password`. The
+`url`, and for the managed kinds also `database`, `user` and `password`. A
+`process` exposes `host` and `port` only, and only when it declares a `port`;
+it has no `url`. The
 runtime delivers those outputs into a dependent in two forms, on purpose.
 
 The first form is explicit interpolation. When you write
@@ -55,6 +58,37 @@ example `LSH_DB_URL` or `LSH_DB_HOST`. This is a zero-configuration escape hatch
 for wiring a quick script without editing the manifest. The two coexist by
 design: reach for explicit interpolation in application code you might run
 elsewhere, and for the `LSH_*` variables for throwaway glue.
+
+## Published addresses are for you, not for peers
+
+Separately from the outputs above, a resource that publishes ports exposes
+`addresses`: where each port can be reached from your own machine, as
+`localhost:<port>` or a link for an `http` or `https` port. `lightshuttle up`
+prints them once the stack is ready, and the dashboard and
+`GET /api/resources` list them. Peers never use them: a container talks to
+another container over the project network.
+
+## Native processes live outside the network
+
+A `process` resource is a program run directly on your machine. It never joins
+the project network, so the embedded DNS that resolves `db` or `api` inside
+containers knows nothing about it, and discovery is resolved per direction
+instead of per name:
+
+- A container reaches a process at `host.docker.internal`. LightShuttle adds
+  the extra host `host.docker.internal:host-gateway` to every container so the
+  name resolves on every engine.
+- A process reaches a container through the host port that container
+  publishes, on `127.0.0.1`. A process can therefore only depend on a
+  container that publishes a port.
+- A process reaches another process at the address provided in
+  `LIGHTSHUTTLE_BIND_ADDRESS`, the address a process is expected to listen on.
+
+The consequence is that `${resources.<name>.host}` is rendered for the
+consumer, not for the resource: the same reference can read `db` in a container
+and `127.0.0.1` in a process. The how-to guide
+[Reach one resource from another](../how-to/networking-and-discovery.md#reach-a-native-process-and-be-reached-by-it)
+has the table.
 
 ## The model in one manifest
 

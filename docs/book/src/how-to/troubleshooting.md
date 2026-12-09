@@ -59,7 +59,7 @@ start, and the underlying Docker error mentions an address already in
 use, for example:
 
 ```text
-Bind for 0.0.0.0:8080 failed: port is already allocated
+Bind for 127.0.0.1:8080 failed: port is already allocated
 ```
 
 The exit code is `2`.
@@ -77,14 +77,19 @@ container `8080` on host `8081`). Postgres and Redis are reached by other
 containers over the private network by name, so you rarely need to
 publish them on the host at all.
 
+Published ports bind to `127.0.0.1` by default. A host address in a
+`ports` entry must be an IP address (IPv6 goes between brackets, as in
+`"[::1]:8080:80"`): an empty one (`":8080:80"`) or a host name is refused
+when the resource is lowered, before any container starts. Two resources
+declaring the same host port are refused at validation.
+
 ## A resource never becomes healthy
 
 **Symptom.** Boot stalls on one resource and eventually fails with a
 timeout, for example:
 
 ```text
-db: starting
-Error: timed out waiting for `db` to become healthy
+Error: resource `db` healthcheck timed out after 25s
 ```
 
 **Cause.** The resource started but its healthcheck never passed inside
@@ -104,6 +109,30 @@ resource (`healthcheck.timeout` and `healthcheck.retries`; see the
 verify the test command succeeds inside the container. A healthcheck
 whose `test` is empty is rejected earlier at validation with
 `healthcheck.test cannot be empty`.
+
+## A `process` resource: no logs, refused operations
+
+**Symptom.** `lightshuttle logs <name>` fails on a `process` resource with a
+message saying its output is held in memory by the `lightshuttle up` that
+started it.
+
+**Cause.** A native process writes to the supervisor of the running `up`,
+never to disk, so a second command has nothing to read.
+
+**Remedy.** Read the output on the dashboard that `up` serves, in the log
+pane of the resource.
+
+The same dashboard and API refuse some operations with `409 Conflict`. The
+body names the reason:
+
+| Body | Meaning |
+|---|---|
+| `{"error":"operation already in progress","resource":"<name>"}` | another start, stop or restart of that resource, or of one it needs, has not finished |
+| `{"error":"resource is <status>","resource":"<name>"}` | the operation does not apply to the current status, for example a start on a running resource |
+| ``{"error":"dependency `<dep>` is not running","resource":"<name>"}`` | a dependency is stopped or failed, so waiting for it would never end; start the dependency first |
+
+A manifest that declares the same resource name twice under `resources` is
+refused, naming the resource, instead of keeping the last declaration.
 
 ## Missing required secret
 
@@ -258,7 +287,7 @@ turns the same manifest into Compose, Kubernetes manifests or a Helm
 chart.
 
 **Can I run two projects at the same time?**
-Yes. Each project runs on its own Docker network named after
+Yes. Each project runs on its own Docker network derived from
 `project.name`, so stacks stay isolated and do not collide. See
 [Reach one resource from another](networking-and-discovery.md).
 

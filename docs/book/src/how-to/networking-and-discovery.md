@@ -47,9 +47,43 @@ uses to open a connection on the project network.
 Two projects never collide: each sits on its own
 `lightshuttle-<project>` network, so a resource named `db` in one project
 is unreachable from another. You can run several stacks side by side
-without port or name clashes. The project name is lowercased and any
-character outside letters, digits and hyphens is replaced by `-` when the
-network name is built.
+without port or name clashes. A project name that already is a DNS label
+(lowercase letters, digits and hyphens) is used as written. Any other name
+is normalised and receives a deterministic suffix derived from the original,
+so two different names never end up on the same network: `foo_bar` and
+`foo-bar` stay apart. A network named `lightshuttle-<project>` that was
+created by hand, without the `lightshuttle.project` label LightShuttle puts
+on its own, is refused rather than reused.
+
+## Reach a native process, and be reached by it
+
+A `process` resource runs on your machine, not on the project network, so
+it has no DNS alias. The `host` it advertises depends on who asks:
+
+| Consumer | Target | `${resources.<name>.host}` |
+|---|---|---|
+| Container | Container | the resource name, resolved by the project network |
+| Container | Process | `host.docker.internal` |
+| Process | Container | `127.0.0.1`, with the port the container publishes on the host |
+| Process | Process | the address in `LIGHTSHUTTLE_BIND_ADDRESS` |
+
+To make `host.docker.internal` resolve on every engine, LightShuttle adds
+the extra host `host.docker.internal:host-gateway` to every container.
+
+`LIGHTSHUTTLE_BIND_ADDRESS` is exported into the environment of each
+process. A server started as a process should listen on it: it is the
+loopback address on Docker Desktop, or when the project holds no container,
+and the project network gateway on a Linux engine, where a server bound to
+loopback would be unreachable from containers. It is never `0.0.0.0`, so a
+development service is not exposed to your local network.
+
+Three rules follow, enforced by `lightshuttle validate`:
+
+- a process declares an optional `port`; referencing the `host` or `port`
+  of a process that declares none is an error;
+- a process has no `url`: build the address from `host` and `port`;
+- a process can only depend on a container that publishes a port, because
+  that published port is how it reaches the container.
 
 ## Discover a dependency with zero configuration
 

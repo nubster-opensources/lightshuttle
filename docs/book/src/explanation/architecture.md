@@ -37,6 +37,7 @@ graph TD
     cli --> manifest
 
     control --> runtime
+    control --> manifest
     otel --> runtime
     otel --> manifest
     runtime --> spec
@@ -61,7 +62,8 @@ it, never the reverse.
 This is what lets the project stay testable and swappable. The runtime targets
 a narrow `ResourceRuntime` trait rather than Docker directly, so the lifecycle
 logic can be exercised against a mock with no daemon in sight. A second backend
-could be added without touching the manifest model. The rule is the reason a
+already exists: native processes run through their own runtime, with no change
+to the manifest model. The rule is the reason a
 change to "how we talk to Docker" cannot ripple down into "what a manifest
 means".
 
@@ -74,24 +76,34 @@ generator. `lightshuttle-secrets` is a standalone helper for loading and
 checking environment variables. Both are pure: no Docker, no network, no HTTP.
 
 **Resolution.** `lightshuttle-spec` is the bridge between intent and execution.
-It resolves one manifest resource into a `ContainerSpec`, the self-contained
-description of a container to start, together with the `outputs` that resource
-exposes to its dependents (its `host`, `port`, `url`, and so on). This is where
+It resolves one manifest resource into a `ResourceSpec`: either a
+`ContainerSpec`, the self-contained description of a container to start, or a
+`ProcessSpec`, the same for a native process. It also resolves the `outputs`
+that resource exposes to its dependents (its `host`, `port`, `url`, and so on)
+and the addresses it publishes on your machine. This is where
 a declarative `postgres:` block becomes concrete defaults like image `16`, user
 `postgres`, port `5432`.
 
 **Execution and rendering.** `lightshuttle-runtime` owns the `ResourceRuntime`
-trait, its `DockerRuntime` implementation, and the `LifecycleManager` that
-coordinates startup, supervision and shutdown of a whole stack. The same
+trait, its `DockerRuntime` and `ProcessRuntime` implementations, the
+`HostRuntime` that routes each resource to one or the other, and the
+`LifecycleManager` that coordinates startup, supervision and shutdown of a
+whole stack. The command line drives the manager through `HostRuntime`, so
+containers and native processes coexist in one plan. The same
 resolved model is reused by `lightshuttle-export`, which follows a compiler
 shape: it lowers the manifest into a neutral export model, then an emitter
 renders that model into Compose, Helm or Kubernetes artifacts. One resolution
 feeds both "run it now" and "ship it elsewhere".
 
 **Control surface.** `lightshuttle-control` is the developer-facing plane that
-runs alongside a stack: a REST API, a WebSocket log stream and a server-rendered
-dashboard, all bound to `127.0.0.1`. CLI subcommands such as `restart` are thin
-HTTP clients of these same endpoints. `lightshuttle-otel` bundles an
+runs alongside a stack: a REST API (list, inspect, start, stop and restart a
+resource), a WebSocket log stream at `/ws/logs/{name}`, a WebSocket of
+lifecycle events at `/ws/events`, a `/metrics` endpoint and a server-rendered
+dashboard, all bound to `127.0.0.1`. Its OpenAPI 3.1 description is generated
+from the code with `cargo xtask openapi` and committed as
+[`docs/spec/control-api.openapi.json`](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.openapi.json).
+The `restart` subcommand is a thin HTTP client of these same endpoints; start
+and stop are available from the dashboard and the API. `lightshuttle-otel` bundles an
 OpenTelemetry collector container and injects the environment that wires the
 stack to it. Both observe or steer the runtime; neither is on its critical path.
 
