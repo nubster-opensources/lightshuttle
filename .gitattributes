@@ -30,3 +30,8 @@
 # Windows-only scripts keep CRLF endings so cmd.exe still runs them.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Linguist: keep docs, vendored and generated files out of language stats.
+docs/** linguist-documentation
+crates/lightshuttle-control/assets/htmx.min.js linguist-vendored
+docs/spec/manifest-v0.schema.json linguist-generated
