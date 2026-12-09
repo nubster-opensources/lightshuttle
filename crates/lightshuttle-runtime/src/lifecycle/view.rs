@@ -20,6 +20,7 @@ use crate::lifecycle::status::NodeStatus;
 /// Dashboard-friendly view of a single managed resource.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ResourceView {
     /// Manifest-declared resource name.
     pub name: String,
@@ -32,6 +33,7 @@ pub struct ResourceView {
     /// Container image reference, as resolved at start time.
     pub image: String,
     /// Wall-clock time at which the runtime accepted the start request.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<SystemTimeSchema>))]
     pub started_at: Option<SystemTime>,
     /// Last terminal failure reason, when applicable.
     pub last_error: Option<String>,
@@ -77,9 +79,22 @@ impl ResourceView {
     }
 }
 
+/// Time elapsed since the Unix epoch, the shape serde gives a system time.
+#[cfg(feature = "openapi")]
+#[derive(utoipa::ToSchema)]
+#[schema(as = SystemTime)]
+#[allow(dead_code, reason = "describes the wire shape of a SystemTime only")]
+struct SystemTimeSchema {
+    /// Whole seconds since the Unix epoch.
+    secs_since_epoch: u64,
+    /// Sub-second part, in nanoseconds.
+    nanos_since_epoch: u32,
+}
+
 /// Coarse-grained resource status, derived from [`NodeStatus`] and
 /// flattened for UI consumption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ResourceStatus {
     /// Not started yet.
     Pending,

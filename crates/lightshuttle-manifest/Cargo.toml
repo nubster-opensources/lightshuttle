@@ -19,12 +19,17 @@ workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+# Derives `utoipa::ToSchema` on the wire types.
+openapi = ["dep:utoipa"]
+
 [dependencies]
 serde.workspace = true
 serde_norway.workspace = true
 schemars.workspace = true
 thiserror.workspace = true
 indexmap.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 jsonschema.workspace = true

@@ -1654,6 +1654,7 @@ dependencies = [
  "serde_norway",
  "thiserror",
  "url",
+ "utoipa",
 ]
 
 [[package]]
@@ -1716,6 +1717,7 @@ dependencies = [
  "serde",
  "thiserror",
  "url",
+ "utoipa",
 ]
 
 [[package]]

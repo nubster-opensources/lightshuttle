@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 /// Corresponds to the `start:` key of a `container`, `dockerfile` or
 /// `process` resource. The default is [`StartMode::Automatic`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum StartMode {
     /// Started by `up`, in dependency order. The default.

@@ -21,7 +21,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 # Derives `utoipa::ToSchema` on the wire types.
-openapi = ["dep:utoipa"]
+openapi = ["dep:utoipa", "lightshuttle-manifest/openapi", "lightshuttle-spec/openapi"]
 
 [dependencies]
 lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
