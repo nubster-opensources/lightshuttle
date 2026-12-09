@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 //! Container runtime backends and lifecycle manager for LightShuttle.
 //!
 //! # Crate placement in the stack

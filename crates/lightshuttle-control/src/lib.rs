@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 //! Local HTTP control plane and dashboard for LightShuttle.
 //!
 //! This crate is the developer-facing control surface that runs alongside the

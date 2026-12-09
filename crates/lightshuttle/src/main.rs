@@ -14,6 +14,8 @@
 //! | 2 | Runtime error (Docker unreachable, container failed to start) |
 //! | 130 | Interrupted (SIGINT / Ctrl+C) |
 
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
+
 use std::process::ExitCode;
 
 #[tokio::main]

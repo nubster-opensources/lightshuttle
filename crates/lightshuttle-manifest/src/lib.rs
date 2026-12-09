@@ -53,6 +53,7 @@
 //! The YAML format this crate implements is described in
 //! `docs/spec/manifest-v0.md` in the main repository.
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 
 pub use crate::canonical::{
     DnsName, DnsNameError, DurationError, ImageReference, ImageReferenceError,

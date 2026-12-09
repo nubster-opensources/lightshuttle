@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::expect_used, clippy::unwrap_used))]
 
 //! OpenTelemetry collector bundling and environment injection for LightShuttle.
 //!
