@@ -50,6 +50,7 @@ use crate::lifecycle::operation::Operation;
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
+use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
     outputs_for_consumer, pin_generated_secrets, published_addresses,
@@ -103,11 +104,7 @@ struct NodeHandle {
 impl NodeHandle {
     /// Stop watching the current run for an end of its own.
     fn abort_exit_watcher(&self) {
-        let watcher = self
-            .exit_watcher
-            .lock()
-            .expect("exit_watcher mutex poisoned")
-            .take();
+        let watcher = lock_ignoring_poison(&self.exit_watcher).take();
         if let Some(watcher) = watcher {
             watcher.abort();
         }
@@ -116,36 +113,23 @@ impl NodeHandle {
     /// Withdraws what the current run published (start instant, addresses,
     /// outputs), keeping its container so its logs stay readable.
     fn withdraw_published(&self) {
-        *self.started_at.lock().expect("started_at mutex poisoned") = None;
-        self.addresses
-            .lock()
-            .expect("addresses mutex poisoned")
-            .clear();
+        *lock_ignoring_poison(&self.started_at) = None;
+        lock_ignoring_poison(&self.addresses).clear();
         let _ = self.outputs_tx.send(None);
     }
 
     /// Whether the node still holds the run behind `id`.
     fn holds_run(&self, id: &ResourceId) -> bool {
-        self.container_id
-            .lock()
-            .expect("container_id mutex poisoned")
-            .as_ref()
-            == Some(id)
+        lock_ignoring_poison(&self.container_id).as_ref() == Some(id)
     }
 
     /// Forget everything the current run published: its container, start
     /// instant, addresses, outputs and exit code.
     fn forget_run(&self) {
-        *self
-            .container_id
-            .lock()
-            .expect("container_id mutex poisoned") = None;
-        *self.started_at.lock().expect("started_at mutex poisoned") = None;
-        self.addresses
-            .lock()
-            .expect("addresses mutex poisoned")
-            .clear();
-        *self.exit_code.lock().expect("exit_code mutex poisoned") = None;
+        *lock_ignoring_poison(&self.container_id) = None;
+        *lock_ignoring_poison(&self.started_at) = None;
+        lock_ignoring_poison(&self.addresses).clear();
+        *lock_ignoring_poison(&self.exit_code) = None;
         let _ = self.outputs_tx.send(None);
     }
 }
@@ -452,22 +436,15 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 continue;
             };
             let id = {
-                let guard = handle
-                    .container_id
-                    .lock()
-                    .expect("container_id mutex poisoned");
+                let guard = lock_ignoring_poison(&handle.container_id);
                 guard.clone()
             };
             let Some(id) = id else { continue };
             let stop_span = info_span!("stop", resource = %node.name);
             match self.runtime.stop(&id, grace).instrument(stop_span).await {
                 Ok(()) => {
-                    handle
-                        .addresses
-                        .lock()
-                        .expect("addresses mutex poisoned")
-                        .clear();
-                    *handle.started_at.lock().expect("started_at mutex poisoned") = None;
+                    lock_ignoring_poison(&handle.addresses).clear();
+                    *lock_ignoring_poison(&handle.started_at) = None;
                     let _ = handle.outputs_tx.send(None);
                     let _ = handle.status_tx.send(NodeStatus::Stopped);
                     let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
@@ -492,10 +469,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             {
                 errors.push((node.name.clone(), e));
             } else {
-                *handle
-                    .container_id
-                    .lock()
-                    .expect("container_id mutex poisoned") = None;
+                *lock_ignoring_poison(&handle.container_id) = None;
             }
         }
 
@@ -616,18 +590,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     pub(super) fn snapshot(&self, name: &str) -> Option<NodeSnapshot> {
         let handle = self.nodes.get(name)?;
         let status = handle.status_rx.borrow().clone();
-        let started_at = *handle.started_at.lock().expect("started_at mutex poisoned");
-        let container_id = handle
-            .container_id
-            .lock()
-            .expect("container_id mutex poisoned")
-            .clone();
-        let addresses = handle
-            .addresses
-            .lock()
-            .expect("addresses mutex poisoned")
-            .clone();
-        let exit_code = *handle.exit_code.lock().expect("exit_code mutex poisoned");
+        let started_at = *lock_ignoring_poison(&handle.started_at);
+        let container_id = lock_ignoring_poison(&handle.container_id).clone();
+        let addresses = lock_ignoring_poison(&handle.addresses).clone();
+        let exit_code = *lock_ignoring_poison(&handle.exit_code);
         Some(NodeSnapshot {
             status,
             started_at,
@@ -828,18 +794,14 @@ async fn start_one<R: ResourceRuntime + 'static>(
     };
 
     {
-        let mut guard = handle
-            .container_id
-            .lock()
-            .expect("container_id mutex poisoned");
+        let mut guard = lock_ignoring_poison(&handle.container_id);
         *guard = Some(id.clone());
     }
     {
-        let mut guard = handle.started_at.lock().expect("started_at mutex poisoned");
+        let mut guard = lock_ignoring_poison(&handle.started_at);
         *guard = Some(SystemTime::now());
     }
-    *handle.addresses.lock().expect("addresses mutex poisoned") =
-        published_addresses(&resolved_spec, bind_address);
+    *lock_ignoring_poison(&handle.addresses) = published_addresses(&resolved_spec, bind_address);
     let _ = handle.status_tx.send(NodeStatus::Running);
     let _ = event_tx.send(LifecycleEvent::ResourceStarted {
         name: name.clone(),
@@ -901,7 +863,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
                     exit_watch::settle_after_exit(&handle, &event_tx, &name, start_mode, exit_code);
                     return Ok(());
                 }
-                *handle.exit_code.lock().expect("exit_code mutex poisoned") = exit_code;
+                *lock_ignoring_poison(&handle.exit_code) = exit_code;
                 handle.withdraw_published();
             }
             let _ = handle.status_tx.send(NodeStatus::Failed {

@@ -57,6 +57,7 @@ use crate::docker::DockerRuntime;
 use crate::error::RuntimeError;
 use crate::host_runtime::HostRuntime;
 use crate::runtime::{ContainerStatus, LogChunk, LogChunkStream, ResourceId, ResourceRuntime};
+use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
 
 /// In-memory [`ResourceRuntime`] for tests.
@@ -140,13 +141,13 @@ impl MockRuntime {
     /// Only affects answers that genuinely differ between the two, which for
     /// now means [`ResourceRuntime::process_bind_address`].
     pub fn simulate_daemon(&self, kind: DaemonKind) {
-        *self.daemon.lock().expect("daemon mutex poisoned") = kind;
+        *lock_ignoring_poison(&self.daemon) = kind;
     }
 
     /// The daemon this runtime currently stands in for.
     #[must_use]
     pub fn simulated_daemon(&self) -> DaemonKind {
-        *self.daemon.lock().expect("daemon mutex poisoned")
+        *lock_ignoring_poison(&self.daemon)
     }
 
     /// Configure the runtime to reject `start` for the resource whose
@@ -155,7 +156,7 @@ impl MockRuntime {
     /// Only one failure target can be active at a time; calling this method
     /// again overwrites the previous value.
     pub fn fail_on(&self, name: &str) {
-        *self.fail_on.lock().expect("fail_on mutex poisoned") = Some(name.to_owned());
+        *lock_ignoring_poison(&self.fail_on) = Some(name.to_owned());
     }
 
     /// Configure the runtime to reject `stop` for the resource whose
@@ -164,10 +165,7 @@ impl MockRuntime {
     /// Only one target can be active at a time; calling this method again
     /// overwrites the previous value. The container keeps running.
     pub fn fail_stop_on(&self, name: &str) {
-        *self
-            .fail_stop_on
-            .lock()
-            .expect("fail_stop_on mutex poisoned") = Some(name.to_owned());
+        *lock_ignoring_poison(&self.fail_stop_on) = Some(name.to_owned());
     }
 
     /// End the simulated resource named `name` on its own, as if it had
@@ -180,25 +178,19 @@ impl MockRuntime {
     /// health then sees it exited instead of becoming healthy. Starting the
     /// same name again clears the recorded end.
     pub fn exit_with(&self, name: &str, code: Option<i32>) {
-        let mut state = self.state.lock().expect("state mutex poisoned");
+        let mut state = lock_ignoring_poison(&self.state);
         let Some(container) = state.values_mut().find(|container| container.name == name) else {
             return;
         };
         container.status = ContainerStatus::Stopped { exit_code: code };
-        self.exits
-            .lock()
-            .expect("exits mutex poisoned")
-            .insert(name.to_owned(), code);
+        lock_ignoring_poison(&self.exits).insert(name.to_owned(), code);
     }
 
     /// Make every later [`ResourceRuntime::stop`] also end the resource, so
     /// that [`ResourceRuntime::wait_exit`] resolves with code `0`, as a real
     /// daemon does when a container is stopped. Off by default.
     pub fn exit_on_stop(&self, enabled: bool) {
-        *self
-            .exit_on_stop
-            .lock()
-            .expect("exit_on_stop mutex poisoned") = enabled;
+        *lock_ignoring_poison(&self.exit_on_stop) = enabled;
     }
 
     /// Make [`ResourceRuntime::wait_exit`] fail for the container named
@@ -208,10 +200,7 @@ impl MockRuntime {
     /// Only one target can be active at a time; calling this method again
     /// overwrites the previous value. The container itself is untouched.
     pub fn fail_wait_exit_on(&self, name: &str) {
-        *self
-            .fail_wait_exit_on
-            .lock()
-            .expect("fail_wait_exit_on mutex poisoned") = Some(name.to_owned());
+        *lock_ignoring_poison(&self.fail_wait_exit_on) = Some(name.to_owned());
     }
 
     /// Make [`ResourceRuntime::start`] of the container named `name` take
@@ -221,10 +210,7 @@ impl MockRuntime {
     /// `name` is the container name, the same value [`Self::fail_on`] takes.
     /// The delay applies to every later start of that name.
     pub fn delay_start_of(&self, name: &str, delay: Duration) {
-        self.start_delays
-            .lock()
-            .expect("start_delays mutex poisoned")
-            .insert(name.to_owned(), delay);
+        lock_ignoring_poison(&self.start_delays).insert(name.to_owned(), delay);
     }
 
     /// Keeps `name` from becoming healthy: `wait_healthy` returns `Timeout`
@@ -234,10 +220,7 @@ impl MockRuntime {
     /// The hold applies to every later start of that name, so it survives a
     /// restart.
     pub fn hold_health_of(&self, name: &str, delay: Duration) {
-        self.health_holds
-            .lock()
-            .expect("health_holds mutex poisoned")
-            .insert(name.to_owned(), delay);
+        lock_ignoring_poison(&self.health_holds).insert(name.to_owned(), delay);
     }
 
     /// Makes the container named `name` become healthy `delay` after it
@@ -248,28 +231,19 @@ impl MockRuntime {
     /// [`Self::hold_health_of`], the resource does become healthy, provided
     /// the caller waits at least `delay`.
     pub fn healthy_after_of(&self, name: &str, delay: Duration) {
-        self.health_delays
-            .lock()
-            .expect("health_delays mutex poisoned")
-            .insert(name.to_owned(), delay);
+        lock_ignoring_poison(&self.health_delays).insert(name.to_owned(), delay);
     }
 
     /// Snapshot of the resource names in start order.
     #[must_use]
     pub fn started_resources(&self) -> Vec<String> {
-        self.start_order
-            .lock()
-            .expect("start_order mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.start_order).clone()
     }
 
     /// Snapshot of the resource names in stop order.
     #[must_use]
     pub fn stopped_resources(&self) -> Vec<String> {
-        self.stop_order
-            .lock()
-            .expect("stop_order mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.stop_order).clone()
     }
 
     /// Names passed to [`ResourceRuntime::remove`] that matched a live
@@ -280,10 +254,7 @@ impl MockRuntime {
     /// leaves no trace, so this observer reflects teardown removals alone.
     #[must_use]
     pub fn removed_resources(&self) -> Vec<String> {
-        self.remove_order
-            .lock()
-            .expect("remove_order mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.remove_order).clone()
     }
 
     /// Effective container starts and removals in the order they happened,
@@ -294,26 +265,17 @@ impl MockRuntime {
     /// can. Only calls that took effect are recorded, as for those observers.
     #[must_use]
     pub fn call_journal(&self) -> Vec<String> {
-        self.call_journal
-            .lock()
-            .expect("call_journal mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.call_journal).clone()
     }
 
     fn record_call(&self, kind: &str, name: &str) {
-        self.call_journal
-            .lock()
-            .expect("call_journal mutex poisoned")
-            .push(format!("{kind} {name}"));
+        lock_ignoring_poison(&self.call_journal).push(format!("{kind} {name}"));
     }
 
     /// Snapshot of every container spec the runtime has accepted.
     #[must_use]
     pub fn started_specs(&self) -> Vec<ContainerSpec> {
-        self.started_specs
-            .lock()
-            .expect("started_specs mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.started_specs).clone()
     }
 
     /// Projects this runtime was asked to create a bridge network for.
@@ -324,10 +286,7 @@ impl MockRuntime {
     /// true in the code and false in the product without a test noticing.
     #[must_use]
     pub fn ensured_networks(&self) -> Vec<String> {
-        self.ensured_networks
-            .lock()
-            .expect("ensured_networks mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.ensured_networks).clone()
     }
 
     /// Snapshot of every process spec the runtime has accepted.
@@ -337,10 +296,7 @@ impl MockRuntime {
     /// learn about a kind it does not handle.
     #[must_use]
     pub fn started_processes(&self) -> Vec<ProcessSpec> {
-        self.started_processes
-            .lock()
-            .expect("started_processes mutex poisoned")
-            .clone()
+        lock_ignoring_poison(&self.started_processes).clone()
     }
 
     /// Records `spec` as started and reports it running.
@@ -349,19 +305,10 @@ impl MockRuntime {
     /// probe, which is also true of the real thing in this lot.
     fn start_process(&self, spec: &ProcessSpec) -> ResourceId {
         let id = ResourceId::new(spec.name.clone());
-        self.exits
-            .lock()
-            .expect("exits mutex poisoned")
-            .remove(&spec.name);
-        self.start_order
-            .lock()
-            .expect("start_order mutex poisoned")
-            .push(spec.name.clone());
-        self.started_processes
-            .lock()
-            .expect("started_processes mutex poisoned")
-            .push(spec.clone());
-        self.state.lock().expect("state mutex poisoned").insert(
+        lock_ignoring_poison(&self.exits).remove(&spec.name);
+        lock_ignoring_poison(&self.start_order).push(spec.name.clone());
+        lock_ignoring_poison(&self.started_processes).push(spec.clone());
+        lock_ignoring_poison(&self.state).insert(
             id.as_str().to_owned(),
             MockContainer {
                 name: spec.name.clone(),
@@ -378,9 +325,7 @@ impl MockRuntime {
     /// This is what stands in for the existence of a project network, which is
     /// how the real runtime reads the same fact.
     fn project_holds_a_container(&self, project: &str) -> bool {
-        self.started_specs
-            .lock()
-            .expect("started_specs mutex poisoned")
+        lock_ignoring_poison(&self.started_specs)
             .iter()
             .any(|spec| spec.project == project)
     }
@@ -402,62 +347,36 @@ impl ResourceRuntime for MockRuntime {
             // leave exactly the routing this lot adds untested.
             ResourceSpec::Process(process) => return Ok(self.start_process(process)),
         };
-        if self
-            .fail_on
-            .lock()
-            .expect("fail_on mutex poisoned")
-            .as_deref()
-            == Some(spec.name.as_str())
-        {
+        if lock_ignoring_poison(&self.fail_on).as_deref() == Some(spec.name.as_str()) {
             return Err(RuntimeError::InvalidSpec(format!(
                 "mock failure for `{}`",
                 spec.name
             )));
         }
-        let delay = self
-            .start_delays
-            .lock()
-            .expect("start_delays mutex poisoned")
+        let delay = lock_ignoring_poison(&self.start_delays)
             .get(&spec.name)
             .copied();
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
         }
         let id = ResourceId::new(format!("mock-{}", spec.name));
-        self.exits
-            .lock()
-            .expect("exits mutex poisoned")
-            .remove(&spec.name);
-        if self
-            .state
-            .lock()
-            .expect("state mutex poisoned")
-            .contains_key(id.as_str())
-        {
+        lock_ignoring_poison(&self.exits).remove(&spec.name);
+        if lock_ignoring_poison(&self.state).contains_key(id.as_str()) {
             return Err(RuntimeError::InvalidSpec(format!(
                 "container name `{}` already in use",
                 spec.name
             )));
         }
-        self.start_order
-            .lock()
-            .expect("start_order mutex poisoned")
-            .push(spec.name.clone());
+        lock_ignoring_poison(&self.start_order).push(spec.name.clone());
         self.record_call("start", &spec.name);
-        self.started_specs
-            .lock()
-            .expect("started_specs mutex poisoned")
-            .push(spec.clone());
-        self.state.lock().expect("state mutex poisoned").insert(
+        lock_ignoring_poison(&self.started_specs).push(spec.clone());
+        lock_ignoring_poison(&self.state).insert(
             id.as_str().to_owned(),
             MockContainer {
                 name: spec.name.clone(),
                 status: ContainerStatus::Starting,
                 started_at: Instant::now(),
-                healthy_after: self
-                    .health_delays
-                    .lock()
-                    .expect("health_delays mutex poisoned")
+                healthy_after: lock_ignoring_poison(&self.health_delays)
                     .get(&spec.name)
                     .copied()
                     .unwrap_or(Duration::from_millis(30)),
@@ -467,58 +386,36 @@ impl ResourceRuntime for MockRuntime {
     }
 
     async fn stop(&self, id: &ResourceId, _grace: Duration) -> Result<(), RuntimeError> {
-        let mut state = self.state.lock().expect("state mutex poisoned");
+        let mut state = lock_ignoring_poison(&self.state);
         if let Some(c) = state.get_mut(id.as_str()) {
-            if self
-                .fail_stop_on
-                .lock()
-                .expect("fail_stop_on mutex poisoned")
-                .as_deref()
-                == Some(c.name.as_str())
-            {
+            if lock_ignoring_poison(&self.fail_stop_on).as_deref() == Some(c.name.as_str()) {
                 return Err(RuntimeError::InvalidSpec(format!(
                     "mock stop failure for `{}`",
                     c.name
                 )));
             }
             c.status = ContainerStatus::Stopped { exit_code: Some(0) };
-            self.stop_order
-                .lock()
-                .expect("stop_order mutex poisoned")
-                .push(c.name.clone());
-            if *self
-                .exit_on_stop
-                .lock()
-                .expect("exit_on_stop mutex poisoned")
-            {
-                self.exits
-                    .lock()
-                    .expect("exits mutex poisoned")
-                    .insert(c.name.clone(), Some(0));
+            lock_ignoring_poison(&self.stop_order).push(c.name.clone());
+            if *lock_ignoring_poison(&self.exit_on_stop) {
+                lock_ignoring_poison(&self.exits).insert(c.name.clone(), Some(0));
             }
         }
         Ok(())
     }
 
     async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
-        let removed = self
-            .state
-            .lock()
-            .expect("state mutex poisoned")
+        let removed = lock_ignoring_poison(&self.state)
             .remove(&format!("mock-{name}"))
             .is_some();
         if removed {
-            self.remove_order
-                .lock()
-                .expect("remove_order mutex poisoned")
-                .push(name.to_owned());
+            lock_ignoring_poison(&self.remove_order).push(name.to_owned());
             self.record_call("remove", name);
         }
         Ok(())
     }
 
     async fn inspect(&self, id: &ResourceId) -> Result<ContainerStatus, RuntimeError> {
-        let state = self.state.lock().expect("state mutex poisoned");
+        let state = lock_ignoring_poison(&self.state);
         let c = state
             .get(id.as_str())
             .ok_or_else(|| RuntimeError::NotFound(id.as_str().to_owned()))?;
@@ -533,17 +430,14 @@ impl ResourceRuntime for MockRuntime {
                 break;
             }
             {
-                let mut state = self.state.lock().expect("state mutex poisoned");
+                let mut state = lock_ignoring_poison(&self.state);
                 if let Some(c) = state.get_mut(id.as_str()) {
                     if let ContainerStatus::Stopped { exit_code } = c.status {
                         return Err(RuntimeError::InvalidSpec(format!(
                             "container `{id}` exited with code {exit_code:?} before becoming healthy"
                         )));
                     }
-                    hold = self
-                        .health_holds
-                        .lock()
-                        .expect("health_holds mutex poisoned")
+                    hold = lock_ignoring_poison(&self.health_holds)
                         .get(&c.name)
                         .copied();
                     if hold.is_none() && c.started_at.elapsed() >= c.healthy_after {
@@ -562,31 +456,19 @@ impl ResourceRuntime for MockRuntime {
 
     async fn wait_exit(&self, id: &ResourceId) -> Result<Option<i32>, RuntimeError> {
         let name = {
-            let state = self.state.lock().expect("state mutex poisoned");
+            let state = lock_ignoring_poison(&self.state);
             state
                 .get(id.as_str())
                 .map(|container| container.name.clone())
                 .ok_or_else(|| RuntimeError::NotFound(id.as_str().to_owned()))?
         };
-        if self
-            .fail_wait_exit_on
-            .lock()
-            .expect("fail_wait_exit_on mutex poisoned")
-            .as_deref()
-            == Some(name.as_str())
-        {
+        if lock_ignoring_poison(&self.fail_wait_exit_on).as_deref() == Some(name.as_str()) {
             return Err(RuntimeError::InvalidSpec(format!(
                 "mock wait_exit failure for `{name}`"
             )));
         }
         loop {
-            if let Some(code) = self
-                .exits
-                .lock()
-                .expect("exits mutex poisoned")
-                .get(&name)
-                .copied()
-            {
+            if let Some(code) = lock_ignoring_poison(&self.exits).get(&name).copied() {
                 return Ok(code);
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -600,10 +482,7 @@ impl ResourceRuntime for MockRuntime {
     }
 
     async fn ensure_project_network(&self, project: &str) -> Result<(), RuntimeError> {
-        self.ensured_networks
-            .lock()
-            .expect("ensured_networks mutex poisoned")
-            .push(project.to_owned());
+        lock_ignoring_poison(&self.ensured_networks).push(project.to_owned());
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 use crate::runtime::LogChunk;
+use crate::sync::lock_ignoring_poison;
 
 /// Number of chunks retained when no limit is given.
 pub(crate) const DEFAULT_MAX_CHUNKS: usize = 2_048;
@@ -62,7 +63,7 @@ impl ProcessLogBuffer {
     /// byte bound is broadcast to followers and retained by nobody: a bound
     /// that a single chunk could overrun would not be a bound.
     pub fn push(&self, chunk: LogChunk) {
-        let mut retained = self.retained.lock().expect("retained mutex poisoned");
+        let mut retained = lock_ignoring_poison(&self.retained);
         retained.push_back(chunk.clone());
 
         while retained.len() > self.max_chunks {
@@ -87,9 +88,7 @@ impl ProcessLogBuffer {
     /// Chunks currently retained, oldest first.
     #[must_use]
     pub fn replay(&self) -> Vec<LogChunk> {
-        self.retained
-            .lock()
-            .expect("retained mutex poisoned")
+        lock_ignoring_poison(&self.retained)
             .iter()
             .cloned()
             .collect()
@@ -116,7 +115,7 @@ impl ProcessLogBuffer {
     /// this rather than the two calls.
     #[must_use]
     pub fn replay_and_subscribe(&self) -> (Vec<LogChunk>, broadcast::Receiver<LogChunk>) {
-        let retained = self.retained.lock().expect("retained mutex poisoned");
+        let retained = lock_ignoring_poison(&self.retained);
         let history = retained.iter().cloned().collect();
         let follower = self.followers.subscribe();
         drop(retained);
