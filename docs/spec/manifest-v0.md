@@ -1,13 +1,13 @@
 # LightShuttle Manifest Specification, version `v0`
 
 This document specifies the `lightshuttle.yml` manifest format consumed by
-LightShuttle v0.1.0. It is the contract between the developer who writes
+LightShuttle. It is the contract between the developer who writes
 the manifest and the orchestrator that interprets it.
 
 ## Status
 
-`v0` is the stable manifest format shipped with LightShuttle v0.1.0 through
-v0.4.0. It is frozen: breaking changes produce a `v1` specification published
+`v0` is the stable manifest format shipped with LightShuttle v0.1.0 and
+extended without breaking change through v0.6.0. It is frozen: breaking changes produce a `v1` specification published
 alongside this one.
 
 ## Scope
@@ -91,12 +91,15 @@ resources:
       image: my-org/api:1.0
 ```
 
-Two top-level sections are recognised in `v0`:
+These top-level sections are recognised in `v0`:
 
 | Section | Required | Purpose |
 |---|---|---|
 | `project` | yes | Identity of the project as a whole. |
 | `resources` | yes | The set of declared resources. |
+| `dashboard` | no | Settings of the local control plane. See [The `dashboard` section](#the-dashboard-section). |
+| `observability` | no | Settings of the bundled collector. See [The `observability` section](#the-observability-section). |
+| `export` | no | Per-target overrides of `lightshuttle export`. See the [export spec](export.md). |
 
 A `lightshuttle` discriminator field at the top level is **OPTIONAL** in
 `v0`. When present, it **MUST** equal the string `"v0"`. When absent, the
@@ -105,8 +108,10 @@ will introduce their own discriminator (`"v1"`, `"v2"`) and the field
 will become **REQUIRED** for those versions, while remaining absent-means-v0
 for backward compatibility.
 
-Any unknown top-level field **MUST** produce a warning at validate time,
-and a hard error under `--strict`.
+Any unknown top-level field **MUST** produce a hard error at load time: the
+model denies unknown fields, so there is no warning level and `--strict`
+changes nothing. Keywords reserved for later versions are refused the same
+way (see [Forward compatibility](#forward-compatibility)).
 
 ## The `project` section
 
@@ -123,8 +128,34 @@ project:
 | `version` | string | no | none | Free-form version label. Informational only; LightShuttle does not interpret it. |
 | `description` | string | no | none | Free-form description shown in the dashboard. |
 
-Additional fields under `project` **MUST** produce a warning at validate
-time. They are reserved for future versions.
+Additional fields under `project` **MUST** produce a hard error at load time.
+They are reserved for future versions.
+
+## The `dashboard` section
+
+```yaml
+dashboard:
+  port: 7000   # optional
+```
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `port` | integer | no | random free port | Fixed TCP port of the control plane HTTP server (dashboard and API). `0` is refused; `1` to `65535` is accepted. The `--control-port` flag takes precedence over it. |
+
+When the whole section is absent, the runtime picks a random free port. The
+control plane binds to the loopback interface only.
+
+## The `observability` section
+
+```yaml
+observability:
+  otel:
+    enabled: false   # optional
+```
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `otel.enabled` | boolean | no | `true` | Whether the bundled OpenTelemetry collector starts alongside the resources. The `--no-otel` flag disables it as well. `/metrics` stays available either way. See the [observability spec](observability.md). |
 
 ## The `resources` section
 
@@ -150,7 +181,9 @@ A resource name **MUST** match the regular expression
 `^[a-z][a-z0-9_-]{0,31}$`. Lowercase, ASCII letter first, then letters,
 digits, underscores or hyphens, up to 32 characters total.
 
-A resource name **MUST** be unique within the manifest.
+A resource name **MUST** be unique within the manifest. A name declared twice
+under `resources` is a hard error naming the resource: it is never resolved by
+keeping the last declaration.
 
 ### Recognised resource kinds in `v0`
 
@@ -160,6 +193,7 @@ A resource name **MUST** be unique within the manifest.
 | `redis` | Redis key-value store. |
 | `container` | Arbitrary container pulled from an image registry. |
 | `dockerfile` | Arbitrary container built locally from a Dockerfile. |
+| `process` | Native program run on the developer's machine. See [Resource kind: `process`](#resource-kind-process). |
 
 A resource entry **MUST** contain exactly one kind key. Multiple kind keys
 under the same resource **MUST** produce a hard error at validate time.
@@ -173,7 +207,10 @@ The following fields are recognised on every resource kind:
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `depends_on` | list of strings | no | `[]` | Explicit dependency resource names. |
-| `healthcheck` | object | no | kind-specific built-in | Override the default healthcheck. See [Healthcheck](#healthcheck). |
+| `healthcheck` | object | no | kind-specific built-in | Override the default healthcheck. Accepted on `postgres`, `redis`, `container` and `dockerfile`; a `process` has no healthcheck. See [Healthcheck](#healthcheck). |
+
+Resources of kind `container`, `dockerfile` and `process` also accept `start`,
+described in [Start mode](#start-mode).
 
 Implicit dependencies are also created by `${resources.<name>.*}`
 interpolation. They are merged with `depends_on` and de-duplicated.
@@ -197,10 +234,10 @@ api_db:
 |---|---|---|---|---|
 | `version` | string | no | `"16"` | Major version. Expanded to `postgres:<version>-alpine` by the runtime. |
 | `image` | string | no | derived from `version` | Full image reference. When set, takes precedence over `version`. |
-| `database` | string | no | resource name | Initial database name. **MUST** match `^[a-z][a-z0-9_]*$`. |
+| `database` | string | no | resource name | Initial database name. **MUST** match `^[a-z][a-z0-9_]{0,62}$`: at most 63 bytes, the identifier limit of PostgreSQL. |
 | `user` | string | no | `"postgres"` | Superuser name. |
-| `password` | string | no | random | Superuser password. When omitted, the orchestrator generates a 24-character random password at `up` time and prints it on `lightshuttle ps`. |
-| `port` | integer | no | first free port from `5432` | Host port published toward the fixed container port `5432`. When unset, the first port from `5432` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused. |
+| `password` | string | no | random | Superuser password. When omitted, the orchestrator generates a 24-character random password at `up` time, drawn once per run and shared by the database and every resource that references it. |
+| `port` | integer | no | first free port from `5432` | Host port published toward the fixed container port `5432`. When unset, the first port from `5432` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused at load time. |
 | `volume` | boolean or string | no | `true` | `true` = auto-named persistent volume, `false` = ephemeral (data lost on `down`), string = explicit named volume. |
 | `healthcheck` | object | no | `pg_isready -U <user>` | Override. |
 | `depends_on` | list of strings | no | `[]` | Explicit dependencies. |
@@ -209,12 +246,12 @@ Exposed properties (consumable through `${resources.<name>.<property>}`):
 
 | Property | Description |
 |---|---|
-| `host` | Hostname reachable by other containers in the stack. |
-| `port` | Port number on the container side. |
+| `host` | Hostname reachable by the consumer. A container reads the resource name; a `process` reads `127.0.0.1`. |
+| `port` | Port reachable by the consumer. A container reads the fixed container port `5432`; a `process` reads the published host port. |
 | `database` | Database name. |
 | `user` | Username. |
 | `password` | Password. |
-| `url` | Convenience full URL `postgres://<user>:<password>@<host>:<port>/<database>`. |
+| `url` | Convenience full URL `postgres://<user>:<password>@<host>:<port>/<database>`, rendered for the consumer like `host` and `port`. The user and the password are percent encoded. |
 
 ### Resource kind: `redis`
 
@@ -243,10 +280,10 @@ Exposed properties:
 
 | Property | Description |
 |---|---|
-| `host` | Hostname. |
-| `port` | Port number. |
+| `host` | Hostname reachable by the consumer: the resource name for a container, `127.0.0.1` for a `process`. |
+| `port` | Port reachable by the consumer: `6379` for a container, the published host port for a `process`. |
 | `password` | Password (empty when auth disabled). |
-| `url` | Convenience URL `redis://[:<password>@]<host>:<port>`. |
+| `url` | Convenience URL `redis://[:<password>@]<host>:<port>`, rendered for the consumer like `host` and `port`. The password is percent encoded. |
 
 ### Resource kind: `container`
 
@@ -262,21 +299,25 @@ api:
     secrets:                     # optional
       DATABASE_URL: ${resources.api_db.url}
     volumes: []                  # optional
+    entrypoint: null             # optional
     command: null                # optional
     working_dir: null            # optional
+    start: automatic             # optional
     depends_on: []
     healthcheck: ...
 ```
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `image` | string | yes | - | Full image reference, including tag. Untagged references **MUST** produce a warning. |
+| `image` | string | yes | - | Full image reference. An untagged reference is accepted and left to the container daemon, no warning is emitted. |
 | `ports` | list | no | `[]` | Port mappings. See [Port mappings](#port-mappings). |
 | `env` | map of string to string | no | `{}` | Environment variables. Values support interpolation. |
 | `secrets` | map of string to string | no | `{}` | Sensitive environment variables. Values support interpolation and exporters never embed their resolved values. A key MUST NOT also appear in `env`. |
 | `volumes` | list of strings | no | `[]` | Volume mappings. See [Volume mappings](#volume-mappings). |
+| `entrypoint` | string or list of strings | no | image default | Entrypoint override. A list is the exec form. A string runs as `sh -c "<string>"`. An empty list and a blank string are refused. A string `entrypoint` together with a non-empty `command` is refused, because under `sh -c` the `command` would never reach the entrypoint; write the `entrypoint` as a list instead. |
 | `command` | string or list of strings | no | image default | Command override. |
 | `working_dir` | string | no | image default | Working directory inside the container. |
+| `start` | `automatic` or `manual` | no | `automatic` | See [Start mode](#start-mode). |
 | `depends_on` | list of strings | no | `[]` | Explicit dependencies. |
 | `healthcheck` | object | no | none | Optional healthcheck. |
 
@@ -284,8 +325,8 @@ Exposed properties:
 
 | Property | Description |
 |---|---|
-| `host` | Hostname reachable by other containers in the stack. |
-| `ports` | List of declared container ports. |
+| `host` | Hostname reachable by the consumer. A container reads the resource name; a `process` reads `127.0.0.1`. |
+| `ports` | Comma separated list of ports. A container consumer reads the declared container ports; a `process` consumer reads the published host ports and also gets a `port` property holding the first one. A `process` depending on a container that publishes no port is refused. |
 
 ### Resource kind: `dockerfile`
 
@@ -300,8 +341,10 @@ frontend:
     env: {}
     secrets: {}
     volumes: []
+    entrypoint: null
     command: null
     working_dir: null
+    start: automatic
     depends_on: []
     healthcheck: ...
 ```
@@ -317,6 +360,99 @@ In addition to the same fields as `container` (except `image`):
 
 Exposed properties are the same as `container`.
 
+### Resource kind: `process`
+
+A `process` runs a native program on the developer's machine, next to the
+containers of the stack: a compiler in watch mode, a worker being debugged.
+It is a long-running service. The program starts in its own process group and
+is supervised for as long as `lightshuttle up` runs.
+
+```yaml
+worker:
+  process:
+    command: ["npm", "run", "dev"]   # required
+    working_dir: ./apps/worker       # optional
+    env:                             # optional
+      DATABASE_URL: ${resources.api_db.url}
+    port: 5000                       # optional
+    start: automatic                 # optional
+    depends_on: [api_db]             # optional
+```
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `command` | list of strings | yes | - | Program followed by its arguments. Always a list, never a single string, and never run through a shell. The first element is resolved against `PATH`, honouring `PATHEXT` on Windows. An empty list is refused. |
+| `working_dir` | string | no | manifest directory | Working directory. A relative path is anchored on the manifest directory, not on the directory `lightshuttle` was invoked from. Taken literally: a value containing `${`, escaped form included, is refused. |
+| `env` | map of string to string | no | `{}` | Environment variables injected on top of those the runtime provides. Values support interpolation. A reference to another resource is rendered from the point of view of a host process (see [Discovery between containers and processes](#discovery-between-containers-and-processes)). |
+| `port` | integer or object | no | none | Port the process listens on. Either an integer from `1` to `65535`, or `{ port: 5000, scheme: tcp }` with `scheme` one of `http`, `https` or `tcp`. `0` is refused in both forms. Without a declared scheme the address is presented as `http`. |
+| `start` | `automatic` or `manual` | no | `automatic` | See [Start mode](#start-mode). |
+| `depends_on` | list of strings | no | `[]` | Explicit dependencies. |
+
+A `process` accepts no other field: there is no `image`, `ports`, `volumes`,
+`secrets`, `entrypoint` or `healthcheck`, and any of them is a hard error.
+
+A process carries no health probe. It is reported `running`, never `healthy`,
+and a dependent starts once it is running. Any exit of the program, whatever
+its status, is a failure: a dependent waits for its antecedent to stand up,
+not to finish. The only exception is a `manual` process, which becomes
+`stopped` when it exits with status `0`.
+
+`down`, `ps` and `restart` cover a process as they cover a container. Its
+output is kept in a bounded in-memory buffer of the supervisor, never written
+to disk, and is read from the dashboard served by the `lightshuttle up` that
+started it; `lightshuttle logs` refuses a process and says so. Native processes
+started by `up` are recorded in `.lightshuttle/<project>/processes.json` next
+to the manifest, so the next `up` or `down` reclaims a process group left
+behind by an aborted run. A project made only of `process` resources needs no
+container daemon.
+
+The runtime provides every process the variable `LIGHTSHUTTLE_BIND_ADDRESS`,
+the address a server started as a process **SHOULD** bind to. It is the
+loopback address on Docker Desktop and in a project holding no container, and
+the project network gateway on a Linux engine, where a container cannot reach
+the host loopback.
+
+Exposed properties (consumable through `${resources.<name>.<property>}`),
+only when `port` is declared:
+
+| Property | Description |
+|---|---|
+| `host` | Address of the process as seen by the consumer. |
+| `port` | The declared port number, whichever form declared it. |
+
+A `process` exposes no `url`: it declares a port, never a protocol. A process
+declaring no `port` exposes no property at all, so a bare `depends_on` on it
+only waits.
+
+The following are hard errors naming the resources involved:
+
+- a reference to the `url` of a process;
+- a reference to the `host` or the `port` of a process declaring no `port`;
+- a `process` depending on a `container` or `dockerfile` that publishes no
+  port, since a process reaches a container only through a published port;
+- an empty `command`, a `port` of `0`, a `${` in `working_dir`.
+
+`lightshuttle export` refuses any manifest holding a `process`, naming every
+such resource.
+
+### Discovery between containers and processes
+
+A `${resources.<name>.host}` reference is rendered for the kind of resource
+that reads it, because a container and a native process do not reach a service
+by the same address. A native process is not attached to the project network.
+
+| Reader | Target | `host` |
+|---|---|---|
+| container | container, `postgres`, `redis` | the resource name, resolved by the project network |
+| container | process | `host.docker.internal` |
+| process | container, `postgres`, `redis` | `127.0.0.1`, with the port published on the host |
+| process | process | the bind address of the project (see `LIGHTSHUTTLE_BIND_ADDRESS`), with the port of the process |
+
+Every container started by `lightshuttle up` carries the extra host
+`host.docker.internal:host-gateway`, which is what lets a container reach a
+process on a Linux engine. The measurements behind this model are in the
+[process networking note](../design/process-networking.md).
+
 ### Port mappings
 
 A port mapping entry **MAY** be:
@@ -325,9 +461,26 @@ A port mapping entry **MAY** be:
   container port. This is the recommended form.
 - A **string** `"9090:9090"`: explicit host:container mapping.
 - A **string** `"127.0.0.1:9090:9090"`: explicit bind address and mapping.
+  The host address **MUST** be an IP address, a host name is refused naming
+  it. An IPv6 address is written between brackets: `"[::1]:8080:80"`. An
+  empty host address such as `":8080:80"` is refused.
+- An **object** `{ mapping: "9000:9000", scheme: tcp }`: the same mapping,
+  integer or string, plus the scheme the published address is presented under.
+  `mapping` and `scheme` are both required, and `scheme` is one of `http`,
+  `https` or `tcp`. An unknown scheme is refused naming the resource and the
+  field.
 
-The runtime **MAY** rewrite a clashing host port and report the rewrite
-through `lightshuttle ps`, except under `--strict`.
+A port without a host address is published on `127.0.0.1`, never on every
+interface.
+
+The `scheme` only decides how the address is shown on the dashboard, in
+`GET /api/resources` and by `lightshuttle up`: `http` and `https` give a link,
+`tcp` gives `host:port` text. Without a declaration the scheme is `https` when
+the container port is `443` or `8443`, and `http` otherwise; `postgres` and
+`redis` are always `tcp`. Exports ignore the scheme.
+
+Two resources declaring the same host port are refused at load time, naming
+both; the runtime never rewrites a clashing host port.
 
 ### Volume mappings
 
@@ -406,11 +559,14 @@ Shutdown follows the reverse order.
 Since v0.4.0, each project runs on a dedicated Docker bridge network
 created at `up` time and removed at `down` time. The network is named
 `lightshuttle-<project>`, where `<project>` is the project name
-lowercased with any character outside letters, digits and hyphens
-replaced by `-`.
+normalised to a DNS label. A name that already is a DNS label is kept as
+it is; any other name (an underscore, an upper case letter, a trailing
+separator) receives a deterministic suffix derived from it, so two distinct
+project names never share a network.
 
 Every container joins the project network with a DNS alias equal to its
-resource name. Containers of the same project therefore reach each
+resource name. A native `process` does not join it: see
+[Discovery between containers and processes](#discovery-between-containers-and-processes). Containers of the same project therefore reach each
 other by resource name, which is what the `host` property of a resource
 resolves to. Containers of different projects are isolated by
 construction: they sit on different networks.
@@ -493,8 +649,24 @@ For every resource, the default startup policy is `wait_for_health`:
 Dependent resources **MUST NOT** start before their dependencies are
 ready.
 
-Additional startup policies are planned for v0.7.0 and are out of
-scope of `v0`.
+A resource declared `start: manual` is the exception: see
+[Start mode](#start-mode).
+
+### Start mode
+
+`container`, `dockerfile` and `process` accept `start: automatic` (the
+default) or `start: manual`. `postgres` and `redis` are always `automatic`.
+
+A `manual` resource is registered by `lightshuttle up` but left `stopped`
+until it is started on request, through the dashboard or
+`POST /api/resources/{name}/start`; the stack is considered started without
+waiting for it. A resource that ends on its own is followed: a `manual`
+resource exiting with status `0` becomes `stopped`, any other end, and any end
+of an `automatic` resource, is `failed`.
+
+An `automatic` resource **MUST NOT** depend on a `manual` one, whether through
+`depends_on` or through a `${resources.<name>.*}` reference: such a manifest is
+a hard error naming both resources.
 
 ### Shutdown
 
@@ -513,17 +685,16 @@ to every running resource.
 The `lightshuttle validate` command parses, type-checks and
 interpolates the manifest without starting anything. Its outputs are:
 
-- Exit code `0` and no output: the manifest is valid.
-- Exit code `0` with warnings on stderr: the manifest is valid but
-  uses defaults or carries fields that may surprise the user.
+- Exit code `0` and a one-line summary on stdout: the manifest is valid.
 - Exit code `1` and a diagnostic on stderr: the manifest is invalid.
 
-Under the `--strict` flag, every warning is upgraded to an error.
-Continuous integration pipelines **SHOULD** use `--strict`.
+The reference implementation has no warning level: every condition it would
+warn about is already a hard error, so the `--strict` flag is accepted and
+changes nothing. It stays on the command line so that it keeps its meaning the
+day a warning is introduced. Continuous integration pipelines **MAY** pass it.
 
-The exact list of warnings is implementation-defined. The list of
-errors is normative and defined throughout this specification by the
-keywords MUST and MUST NOT.
+The list of errors is normative and defined throughout this specification by
+the keywords MUST and MUST NOT.
 
 ## Conformance
 
@@ -536,8 +707,7 @@ A conformant implementation of `v0`:
   [Recognised resource kinds in v0](#recognised-resource-kinds-in-v0).
 - **MUST** support the `lightshuttle: "v0"` discriminator and the
   absent-means-v0 default.
-- **SHOULD** emit a warning for every SHOULD or SHOULD NOT rule
-  violation.
+- **MAY** emit a warning for a SHOULD or SHOULD NOT rule violation.
 - **MAY** emit additional warnings beyond those defined here.
 
 ## Examples
@@ -603,7 +773,7 @@ resources:
 
 ### See also
 
-- [Getting started tutorial](../tutorial/getting-started.md), a
+- [Getting started tutorial](../book/src/tutorials/getting-started.md), a
   ten-minute walkthrough of the install, the first manifest and a
   multi-resource stack.
 - [`examples/`](../../examples/), six runnable manifests of growing
@@ -612,22 +782,24 @@ resources:
 ## Forward compatibility
 
 Several optional extensions have shipped since `v0` without breaking
-it: the `dashboard:` and `observability:` top-level sections (see the
-[observability spec](observability.md)), the `export:` top-level
-section (see the [export spec](export.md)), and the
+it: the `dashboard:` and `observability:` top-level sections, the `export:`
+top-level section (see the [export spec](export.md)), the
 [environment resolution](#environment-resolution) and
-[networking](#networking) behaviours introduced in v0.4.0.
+[networking](#networking) behaviours introduced in v0.4.0, and, in v0.6.0,
+the [`process` resource kind](#resource-kind-process), the
+[`start` mode](#start-mode), `entrypoint`, `secrets` and the object form of
+[port mappings](#port-mappings).
 
 The following are explicitly **not** part of `v0` but are reserved for
-later versions. Until they ship, using their keywords at the top level
-or inside a resource produces a warning at validate time. The releases
-named below follow the [roadmap](../explanation/roadmap.md).
+later versions. Until they ship, using their keywords at the top level or
+inside a resource is a hard error at load time, like any unknown field. No
+release of the [roadmap](../explanation/roadmap.md) commits to them yet.
 
-| Planned release | Keyword | Topic |
-|---|---|---|
-| `v0.6.0` | resource kinds `mysql`, `mariadb`, `mongodb`, `static`, `process` | Additional resource kinds. |
-| `v0.7.0` | `hooks:` (top-level) | Global lifecycle hooks. |
-| reserved | `${secret.*}` (interpolation) | Secret store integration beyond dotenv files. |
+| Keyword | Topic |
+|---|---|
+| resource kinds `mysql`, `mariadb`, `mongodb`, `static` | Additional resource kinds. |
+| `hooks:` (top-level) | Global lifecycle hooks. |
+| `${secret.*}` (interpolation) | Secret store integration beyond dotenv files. |
 
 Future versions of this specification **MUST NOT** remove or repurpose
 any keyword defined in `v0`. They **MAY** extend resource kinds with

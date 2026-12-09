@@ -1,7 +1,8 @@
 # Process resources: networking and discovery
 
-This note locks the discovery model between containers and native processes before any
-implementation of the `process` resource kind. It exists because the naive answer, "give the
+This note records the discovery model between containers and native processes, implemented in
+0.6.0. The manifest shape of the `process` kind is specified in
+[the manifest specification](../spec/manifest-v0.md#resource-kind-process). The model exists because the naive answer, "give the
 process a hostname like every other resource", cannot work: a native process never joins the
 project bridge network, so the embedded DNS server that resolves `db` or `api` inside containers
 knows nothing about it.
@@ -99,9 +100,7 @@ development service to every machine on the local network, which is what binding
 loopback exists to prevent.
 
 The contract has a limit worth stating plainly: LightShuttle cannot force a program to honour the
-variable. A server hardcoding `127.0.0.1` stays unreachable from containers on a Linux engine. The
-runtime therefore probes the process once it is up, and reports a failure that names the address it
-provided, the address the process actually listened on, and the fix.
+variable. A server hardcoding `127.0.0.1` stays unreachable from containers on a Linux engine. The runtime does not probe the process: a `process` carries no health probe, so it is reported `Running` and never `Healthy`, and a server that ignores the variable shows up as a connection failure on the side that reaches it. Probing the listening address and naming it in a diagnostic is not implemented.
 
 ## Reference rendering
 
@@ -112,7 +111,7 @@ provided, the address the process actually listened on, and the fix.
 | Container | Container | The resource name, resolved by the bridge DNS |
 | Container | Process | `host.docker.internal` |
 | Process | Container | `127.0.0.1` with the published host port |
-| Process | Process | `127.0.0.1` with the process port |
+| Process | Process | The address `process_bind_address` answers (loopback on Docker Desktop or without container, project gateway on a Linux engine once the project holds a container), with the process port |
 
 A reference therefore no longer renders identically everywhere, which is a real cost of this model:
 reading a manifest no longer tells you the address a given service sees without knowing which side
@@ -125,21 +124,22 @@ whenever something breaks.
 
 | Symptom | Cause | What LightShuttle reports |
 | --- | --- | --- |
-| Container cannot reach the process, Linux engine only | Process bound to loopback rather than the provided address | The provided address, the observed one, and the fix |
-| Process cannot reach a container | The container publishes no port | Refusal naming the dependent process and the container |
-| Host port already taken | Another project or a stray process holds it | The port, the resource claiming it, and the holder if it can be identified |
-| Works on one machine, fails on another | Platform difference documented above | The daemon platform, in the same diagnostic |
+| Container cannot reach the process, Linux engine only | Process bound to loopback rather than the provided address | Nothing: there is no probe, the connection fails on the container side |
+| Process depends on a container publishing no port | No address to hand out | Refusal at validation naming the dependent process and the container |
+| Reference to `host` or `port` of a process declaring no `port` | No address exists | Refusal at validation naming both resources |
+| Reference to the `url` of a process | A process declares a port, never a protocol | Refusal at validation naming both resources |
+| Two resources declare the same host port | Fixed host ports must be unique | Refusal at parse time |
 
 ## Export targets
 
-An export of a manifest holding a `process` resource is refused, naming that resource. A native
+An export of a manifest holding a `process` resource is refused, naming every such resource. A native
 process has no equivalent in Compose, Kubernetes or Helm, and emitting the rest as if the project
 were complete would produce an artifact that misrepresents it. This follows the rule already
 applied to a Compose service depending on a resource excluded from the export.
 
 ## Out of scope
 
-- The `process` resource kind itself: its manifest shape, lifecycle, logs and health probing.
+- Health probing of a process, and probing the address it actually listens on.
 - Reaching a process from a container on a network LightShuttle did not create.
 - Rootless daemons and remote daemons, where the host a container reaches is not the machine
-  running the process. Both are refused rather than guessed at, until someone measures them.
+  running the process. Neither is measured nor handled specially, until someone measures them.

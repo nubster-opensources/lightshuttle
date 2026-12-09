@@ -1,4 +1,4 @@
-# Export specification (v0.3.0)
+# Export specification
 
 `lightshuttle export <target>` turns a `lightshuttle.yml` manifest into
 deployment artifacts. The same typed manifest that boots the stack
@@ -93,8 +93,16 @@ These hold for every target.
   treated as sensitive when their name contains `PASSWORD`, `PASSWD`, `PASS`,
   `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL`, `AUTH`, `CERT` or `PWD`,
   case-insensitively. Kubernetes and Helm route them to a `Secret` using a
-  placeholder value; Compose emits a `${KEY}` reference. Exported artifacts
-  therefore require those values to be provisioned separately.
+  placeholder value; Compose emits a `${<RESOURCE>_<KEY>}` reference, the
+  resource name and the key joined by an underscore, uppercased, any other
+  character replaced by `_` (key `POSTGRES_PASSWORD` of resource `db` gives
+  `${DB_POSTGRES_PASSWORD}`). Two sources producing the same variable name
+  are refused at export, naming each of them. Exported artifacts therefore
+  require those values to be provisioned separately.
+- **Native processes.** A manifest holding a `process` resource is refused,
+  naming every such resource at once, sorted. A native process has no
+  equivalent in Compose, Kubernetes or Helm, and exporting the rest would
+  produce an artifact that misrepresents the project.
 - **Built images.** A `dockerfile` resource has no registry image, so the
   generated build tag is emitted as the image reference. You are
   responsible for building and pushing that tag before applying a
@@ -127,7 +135,7 @@ silent lie.
 | `${env.N:-d}` | `${N:-d}` | `d`, frozen in place | `{{ .Values.variables.N \| default "d" }}` |
 | `${resources.X.host}` | `X` | `dns_name(X)` | `dns_name(X)` |
 | `${resources.X.port}`, and any other non-sensitive property | the value | the value | the value |
-| `${resources.X.password}` or `.url`, in an `env:` value | secret key: `${KEY}` | secret key: `'***'` in the `Secret` | secret key: `'***'` in `stringData` |
+| `${resources.X.password}` or `.url`, in an `env:` value | secret key: `${<RESOURCE>_<KEY>}` | secret key: `'***'` in the `Secret` | secret key: `'***'` in `stringData` |
 | the same, anywhere else | export refused | export refused | export refused |
 | a literal `$` | `$$` | unchanged | unchanged |
 | the escape `${{ x }}` | `$${ x }` | `${ x }` | `${ x }` |
@@ -166,8 +174,9 @@ One service per enabled resource, keyed by the resource name.
   `--profile manual`.
 - `depends_on` uses the long form with `condition: service_healthy`.
 - Named volumes are declared in the top-level `volumes:` block.
-- Sensitive environment keys use `${KEY}` references and must be supplied to
-  Compose by the caller.
+- Sensitive environment keys use `${<RESOURCE>_<KEY>}` references and must be
+  supplied to Compose by the caller, through the environment or a `.env` file
+  next to the generated file.
 - `working_dir` is emitted. An unresolved `${env.NAME}` becomes the `${NAME}`
   form Compose understands, and a literal `$` is escaped to `$$` so Compose's
   own interpolation pass leaves it alone.
@@ -244,5 +253,5 @@ The checks run `docker compose config`, `kubeconform -strict` and
 `helm lint` against generated output, skipping any tool that is not
 installed.
 
-See the [export tutorial](../tutorial/export.md) for a step-by-step
+See the [export tutorial](../book/src/tutorials/export.md) for a step-by-step
 walkthrough.
