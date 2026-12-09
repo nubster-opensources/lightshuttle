@@ -27,7 +27,7 @@ $ lightshuttle --version
 lightshuttle 0.4.0
 ```
 
-## Quickstart
+## Quick start
 
 Create a `lightshuttle.yml` at the root of your project:
 

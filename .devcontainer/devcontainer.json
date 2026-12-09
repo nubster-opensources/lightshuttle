@@ -1,6 +1,6 @@
 {
   "name": "lightshuttle dev container",
-  "image": "mcr.microsoft.com/devcontainers/rust:1-1.94-bookworm",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
