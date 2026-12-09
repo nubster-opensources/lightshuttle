@@ -391,8 +391,8 @@ worker:
 A `process` accepts no other field: there is no `image`, `ports`, `volumes`,
 `secrets`, `entrypoint` or `healthcheck`, and any of them is a hard error.
 
-A process carries no health probe. It is reported `running`, never `healthy`,
-and a dependent starts once it is running. Any exit of the program, whatever
+A process carries no health probe. Once started, it is reported `healthy` as
+soon as it is seen still alive, and a dependent starts then. Any exit of the program, whatever
 its status, is a failure: a dependent waits for its antecedent to stand up,
 not to finish. The only exception is a `manual` process, which becomes
 `stopped` when it exits with status `0`.

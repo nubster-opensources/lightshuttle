@@ -100,7 +100,7 @@ development service to every machine on the local network, which is what binding
 loopback exists to prevent.
 
 The contract has a limit worth stating plainly: LightShuttle cannot force a program to honour the
-variable. A server hardcoding `127.0.0.1` stays unreachable from containers on a Linux engine. The runtime does not probe the process: a `process` carries no health probe, so it is reported `Running` and never `Healthy`, and a server that ignores the variable shows up as a connection failure on the side that reaches it. Probing the listening address and naming it in a diagnostic is not implemented.
+variable. A server hardcoding `127.0.0.1` stays unreachable from containers on a Linux engine. The runtime does not probe the process: a `process` carries no health probe, so it is reported `Healthy` as soon as it is seen still alive after its start, whatever address it listens on, and a server that ignores the variable shows up as a connection failure on the side that reaches it. Probing the listening address and naming it in a diagnostic is not implemented.
 
 ## Reference rendering
 
