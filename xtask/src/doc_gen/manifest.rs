@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
-use super::{cell, page, write_or_check};
+use super::{cell, page, plain_links, write_or_check};
 
 /// Canonical JSON Schema, relative to the workspace root.
 const SCHEMA_PATH: &str = "docs/spec/manifest-v0.schema.json";
@@ -168,7 +168,7 @@ fn render_type(
     {
         let trimmed = desc.trim();
         if !trimmed.is_empty() {
-            out.push_str(trimmed);
+            out.push_str(&plain_links(trimmed));
             out.push_str("\n\n");
         }
     }

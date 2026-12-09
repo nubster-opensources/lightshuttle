@@ -608,7 +608,7 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "description": "Whether the bundled OpenTelemetry collector is active.\n\n- `None` or `Some(true)`: the collector starts and OTLP environment\n  variables are injected into every container.\n- `Some(false)`: `lightshuttle up` skips the collector and does not\n  inject any OTLP variables.",
+          "description": "Whether the bundled OpenTelemetry collector is active.\n\n- `None` or `Some(true)`: the collector starts and OTLP environment\n  variables are injected into every container and every `process`\n  resource (a process is given the collector's loopback address).\n- `Some(false)`: `lightshuttle up` skips the collector and does not\n  inject any OTLP variables.",
           "type": [
             "boolean",
             "null"
@@ -755,7 +755,7 @@
       "additionalProperties": false
     },
     "ProcessConfig": {
-      "description": "Configuration of a `process` resource executed natively on the host.\n\nCorresponds to the `process:` key in a resource entry. The runtime\nresolves the executable, starts it in its own process group, injects the\ndeclared environment on top of what it provides itself, and supervises it\nfor as long as the stack is up.\n\nA `process` is a long-running service. Any exit, whatever the status code,\nis a failure: a dependent does not wait for its antecedent to finish, it\nwaits for it to stand up.",
+      "description": "Configuration of a `process` resource executed natively on the host.\n\nCorresponds to the `process:` key in a resource entry. The runtime\nresolves the executable, starts it in its own process group, injects the\ndeclared environment on top of what it provides itself, and supervises it\nfor as long as the stack is up.\n\nA `process` is a long-running service. Any exit, whatever the status code,\nis a failure: a dependent does not wait for its antecedent to finish, it\nwaits for it to stand up.\n\nA manifest holding a `process` resource cannot be exported:\n`lightshuttle export` refuses it and names every `process` resource at\nonce, because a native process has no container image to deploy.",
       "type": "object",
       "properties": {
         "command": {

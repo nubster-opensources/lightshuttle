@@ -17,7 +17,7 @@ These pages are generated from the `clap` command definitions by `cargo xtask do
 | Command | Description |
 | --- | --- |
 | [up](up.md) | Boot the stack and supervise it until interrupted |
-| [down](down.md) | Stop every container managed by this project |
+| [down](down.md) | Stop every container and native process managed by this project |
 | [ps](ps.md) | List managed resources and their status |
 | [logs](logs.md) | Stream logs of a single resource |
 | [validate](validate.md) | Parse and validate the manifest without starting anything |

@@ -2,7 +2,9 @@
 
 # export
 
-Generate deployment artifacts from the manifest
+Generate deployment artifacts from the manifest.
+
+Refused when the manifest declares a `process` resource: a native process cannot be exported, and every such resource is named at once.
 
 ## Usage
 

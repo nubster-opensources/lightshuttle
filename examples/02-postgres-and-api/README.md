@@ -10,7 +10,7 @@ It demonstrates:
 - The implicit dependency it creates: `app` is gated on `db` becoming
   healthy.
 - The dual environment-variable contract: the explicit `DATABASE_URL`
-  declared in `env`, and the automatic `LSH_DB_*` family injected by
+  declared in `secrets`, and the automatic `LSH_DB_*` family injected by
   the runtime.
 
 ## Run it

@@ -66,6 +66,11 @@ A resource is *ready*, and therefore unblocks its dependents, when:
 - its healthcheck succeeds, if one is defined; or
 - the container reports a `running` state, if no healthcheck is defined.
 
+A native `process` resource has no `healthcheck` field. It counts as ready
+once it is running, and any exit of the process, whatever its status
+code, is a failure rather than a completion: a process is meant to be a
+long-running service.
+
 The managed resource kinds (`postgres`, `redis`) ship with a built-in
 healthcheck, so a dependent waits for a real connection, not just a started
 process. Independent resources start in parallel; only dependency edges
@@ -98,17 +103,29 @@ readiness. The fields mirror Docker Compose:
 ## Let `validate` catch wiring mistakes
 
 `lightshuttle validate` checks the dependency graph without touching
-Docker. Two mistakes are hard errors at validate time:
+Docker. These mistakes are hard errors at validate time:
 
-- a dependency on a resource that does not exist; and
+- a dependency on a resource that does not exist;
 - a dependency cycle, with every resource in the cycle named in the
-  message.
+  message;
+- an automatic resource that depends, directly or through a
+  `${resources.<name>.*}` reference, on a `start: manual` resource
+  (`AutomaticDependsOnManual`);
+- a reference to `host` or `port` of a `process` that declares no `port`
+  (`ProcessReferenceWithoutPort`);
+- a reference to `url` of a `process`, which has none
+  (`ProcessUrlReference`); and
+- a `process` that depends on a container or Dockerfile resource
+  publishing no port (`ProcessDependencyWithoutPublishedPort`).
 
-Run it in CI with `--strict` to fail the build on either:
+Run it in CI to fail the build on any of them:
 
 ```sh
-$ lightshuttle validate --strict
+$ lightshuttle validate
 ```
+
+The `--strict` flag is accepted but has no extra effect today: the parser
+already refuses everything that could have been a warning.
 
 Shutdown follows the reverse order: dependents stop before the resources
 they relied on.

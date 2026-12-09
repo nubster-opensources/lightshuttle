@@ -64,12 +64,15 @@ pub(crate) enum Command {
         env_file: Option<PathBuf>,
     },
 
-    /// Stop every container managed by this project.
+    /// Stop every container and native process managed by this project.
+    ///
+    /// Containers are removed and the project network is deleted; native
+    /// `process` resources are stopped too. Named volumes are preserved.
     #[command(after_long_help = "Examples:
-  # Stop every container, allowing 30s for graceful shutdown
+  # Stop the whole project, allowing 30s for graceful shutdown
   lightshuttle down --grace 30s")]
     Down {
-        /// SIGTERM-to-SIGKILL grace window per container.
+        /// SIGTERM-to-SIGKILL grace window per container or process.
         #[arg(long, default_value = "10s", value_parser = parse_duration)]
         grace: Duration,
     },
@@ -81,6 +84,9 @@ pub(crate) enum Command {
     Ps,
 
     /// Stream logs of a single resource.
+    ///
+    /// Refused for a `process` resource: its output is held in memory by the
+    /// `lightshuttle up` that started it, so read it on that dashboard.
     #[command(after_long_help = "Examples:
   # Show the recent logs of the `api` resource
   lightshuttle logs api
@@ -152,6 +158,9 @@ pub(crate) enum Command {
     },
 
     /// Generate deployment artifacts from the manifest.
+    ///
+    /// Refused when the manifest declares a `process` resource: a native
+    /// process cannot be exported, and every such resource is named at once.
     #[command(after_long_help = "Examples:
   # Generate a docker-compose.yml under ./export/compose
   lightshuttle export compose

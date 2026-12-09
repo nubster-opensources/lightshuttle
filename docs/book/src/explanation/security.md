@@ -7,7 +7,8 @@ control plane assumes, what it protects against, and what it does not.
 ## A single-user workstation
 
 The control plane listens on the loopback address only, on a port chosen at
-startup. It has no authentication and no CSRF token. A request that reaches the
+startup: `--control-port` if you pass it, else `dashboard.port` from the
+manifest, else a free port picked by the operating system. It has no authentication and no CSRF token. A request that reaches the
 port is trusted.
 
 That is acceptable for one reason: LightShuttle is a development orchestrator
@@ -24,6 +25,8 @@ Loopback does not stop a web page you visit from sending requests to
 `localhost`. Three checks cover that case, in `routes/mod.rs`:
 
 - The `Host` header must name a loopback address. This blocks DNS rebinding.
+  A request that carries no `Host` header at all (an in-process or HTTP/2
+  client; browsers always send one) is not refused on that ground.
 - A request marked `Sec-Fetch-Site: cross-site` is refused.
 - An `Origin` header, when present, must be a loopback address that matches the
   `Host` header.
@@ -38,6 +41,13 @@ Every response also carries these headers:
 - `X-Frame-Options: DENY` and `frame-ancestors 'none'`, so no page can frame the
   dashboard.
 - `X-Content-Type-Options: nosniff`.
+
+## Native processes run without isolation
+
+A `process` resource is a program started on your machine with your rights.
+Unlike a container, nothing isolates it: it sees your files, your environment
+and your network. Treat the `command` of a `process` like any command you would
+type in your own terminal, and do not run a manifest you have not read.
 
 ## A host shared with other users
 

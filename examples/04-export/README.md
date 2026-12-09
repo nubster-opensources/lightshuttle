@@ -10,8 +10,11 @@ It demonstrates:
   chart from one manifest with `lightshuttle export <target>`.
 - Per-target overrides: a Kubernetes namespace and replica counts, a Helm
   chart name and version, and a resource excluded from the compose output.
-- The split between plain environment (a `ConfigMap`) and secret-looking
-  keys (a `Secret`), driven by the key name.
+- The split between plain environment (a `ConfigMap`) and secrets (a
+  `Secret`), driven by the `secrets:` map: `API_TOKEN` is declared there, and
+  key names such as `PASSWORD` or `TOKEN` only act as a safety net for a
+  sensitive value left in `env:`. Compose writes each secret as a
+  `${<RESOURCE>_<KEY>}` reference, for example `${API_API_TOKEN}`.
 
 ## Try it
 

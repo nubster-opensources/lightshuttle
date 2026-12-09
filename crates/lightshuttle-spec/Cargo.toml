@@ -1,6 +1,6 @@
 [package]
 name = "lightshuttle-spec"
-description = "Manifest to container specification resolution for LightShuttle"
+description = "Manifest to container and process specification resolution for LightShuttle"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

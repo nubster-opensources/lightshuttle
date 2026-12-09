@@ -21,6 +21,24 @@ cargo xtask openapi
 OpenAPI cannot describe WebSocket messages, so the prose below stays the
 reference for them.
 
+## Origin and Host guard
+
+Binding to loopback does not stop a hostile web page from reaching the API, so
+the control plane also checks the request headers, on every route including the
+WebSocket upgrades. A request is refused with `403 Forbidden` and the plain text
+body `forbidden cross-origin request` when any of the following holds:
+
+- the `Host` header is present and is not a loopback authority (`127.0.0.1`,
+  `[::1]` or `localhost`);
+- `Sec-Fetch-Site` is `cross-site`;
+- an `Origin` header is present and is not an `http` or `https` loopback
+  authority equal to the `Host` header.
+
+Clients that send neither `Origin` nor Fetch Metadata headers, such as the
+`lightshuttle` CLI, are unaffected provided their `Host` targets loopback. The
+`403` is not described in the OpenAPI document, which lists the responses of
+each handler only.
+
 ## Status mapping reference
 
 | `LifecycleHandleError` variant | HTTP status | `error` body slug          |
@@ -62,7 +80,10 @@ bring it back. The body is
 
 ### `GET /ws/logs/{name}`
 
-Streams container logs as JSON text frames. See the `LogFrame` shape
+Streams the logs of a resource as JSON text frames, whatever its kind. For a
+container the stream comes from the container daemon; for a native `process`
+resource it comes from the bounded in-memory buffer kept by the supervisor,
+which is never written to disk. See the `LogFrame` shape
 in `lightshuttle-control/src/routes/logs_ws.rs`. Unknown resources
 close with code `1003`. A runtime failure while opening the stream closes
 with code `1011` and the same fixed message as a `500` body.

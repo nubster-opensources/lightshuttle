@@ -5,7 +5,7 @@
 Project metadata, corresponding to the `project:` section of the manifest.
 
 The `name` field must match the pattern `^[a-z][a-z0-9_-]{0,31}$` and is
-validated by [`Manifest::validate`]. It is used by the runtime as a prefix
+validated by `Manifest::validate`. It is used by the runtime as a prefix
 for container and network names, and by `lightshuttle-export` as the
 default Helm chart name and Kubernetes namespace.
 
