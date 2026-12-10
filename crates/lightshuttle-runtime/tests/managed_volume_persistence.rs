@@ -93,7 +93,11 @@ async fn postgres_data_survives_down_and_up() {
         .start(&spec_of(&project, yaml))
         .await
         .expect("first up");
-    wait_until_ready(&container, &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).await;
+    wait_until_ready(
+        &container,
+        &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+    )
+    .await;
     let (written, _) = docker(&[
         "exec",
         &container,
@@ -116,7 +120,11 @@ async fn postgres_data_survives_down_and_up() {
         .start(&spec_of(&project, yaml))
         .await
         .expect("second up");
-    wait_until_ready(&container, &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).await;
+    wait_until_ready(
+        &container,
+        &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+    )
+    .await;
     let (_, value) = docker(&[
         "exec",
         &container,
@@ -144,7 +152,11 @@ async fn up_and_down_cycles_leave_no_dangling_volume() {
     let mut anonymous = Vec::new();
     for _ in 0..CYCLES {
         let id = runtime.start(&spec_of(&project, yaml)).await.expect("up");
-        wait_until_ready(&container, &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).await;
+        wait_until_ready(
+            &container,
+            &["pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+        )
+        .await;
         anonymous.extend(anonymous_volumes_of(&container));
         runtime
             .stop(&id, Duration::from_secs(5))
