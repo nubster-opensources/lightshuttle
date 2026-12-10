@@ -206,6 +206,7 @@ resources:
   db:
     postgres:
       version: "16"
+      port: 15433
   api:
     container:
       image: postgres:16-alpine
