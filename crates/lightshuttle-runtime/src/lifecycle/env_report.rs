@@ -276,4 +276,54 @@ mod tests {
             }
         );
     }
+
+    const ISSUE_MANIFEST: &str = r#"
+project:
+  name: app
+resources:
+  app:
+    container:
+      image: "app:${env.ZZ_TAG}"
+      working_dir: "${env.ZZ_WD}"
+      entrypoint: ["${env.ZZ_ENTRY}"]
+      healthcheck:
+        test: ["CMD", "${env.ZZ_HC}"]
+      env:
+        X: "${env.ZZ_ENVVAR}"
+"#;
+
+    #[test]
+    fn env_report_names_every_interpolated_field_of_the_issue_manifest() {
+        let manifest = Manifest::parse(ISSUE_MANIFEST).expect("valid manifest");
+        let plan = LifecyclePlan::from_manifest(&manifest).expect("valid plan");
+        let ctx_env = HashMap::new();
+        let report = plan.env_report(&ctx_env);
+
+        assert_eq!(
+            report.missing(),
+            vec!["ZZ_ENTRY", "ZZ_ENVVAR", "ZZ_HC", "ZZ_TAG", "ZZ_WD"],
+            "every reference the runtime resolves must be reported"
+        );
+    }
+
+    #[test]
+    fn env_report_marks_a_defaulted_image_reference_as_defaulted() {
+        let yaml = "project:\n  name: app\nresources:\n  app:\n    container:\n      image: \"app:${env.LS_TEST_UNSET_IMAGE_TAG:-latest}\"\n";
+        let manifest = Manifest::parse(yaml).expect("valid manifest");
+        let plan = LifecyclePlan::from_manifest(&manifest).expect("valid plan");
+        let report = plan.env_report(&HashMap::new());
+
+        let status = report
+            .vars
+            .iter()
+            .find(|v| v.name == "LS_TEST_UNSET_IMAGE_TAG")
+            .map(|v| &v.status);
+        assert_eq!(
+            status,
+            Some(&EnvVarStatus::Defaulted {
+                defaults: vec!["latest".to_owned()]
+            }),
+            "a defaulted reference in the image must be reported as defaulted"
+        );
+    }
 }

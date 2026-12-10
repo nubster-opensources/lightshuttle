@@ -71,8 +71,8 @@ resources:
         LOG_LEVEL: "${env.LOG_LEVEL:-info}"
 "#;
 
-/// A reference in an image tag: not an interpolated site, so it must not be
-/// reported by `secrets check`.
+/// A reference in an image tag: an interpolated site, so `secrets check` must
+/// report it (#452).
 const MANIFEST_IMAGE_REF: &str = r#"
 project:
   name: app
@@ -80,6 +80,23 @@ resources:
   app:
     container:
       image: "myapp:${env.APP_VERSION}"
+"#;
+
+/// One `${env.*}` reference in each of five interpolated fields, the
+/// reproduction of #452.
+const MANIFEST_EVERY_FIELD: &str = r#"
+project:
+  name: app
+resources:
+  app:
+    container:
+      image: "app:${env.ZZ_TAG}"
+      working_dir: "${env.ZZ_WD}"
+      entrypoint: ["${env.ZZ_ENTRY}"]
+      healthcheck:
+        test: ["CMD", "${env.ZZ_HC}"]
+      env:
+        X: "${env.ZZ_ENVVAR}"
 "#;
 
 // ── No references ────────────────────────────────────────────────────────────
@@ -99,21 +116,45 @@ fn secrets_check_no_refs_succeeds() {
         .stdout(predicate::str::contains("no `${env.*}` references found"));
 }
 
-// ── Scope: image references are not checked (regression for F3) ──────────────
+// ── Scope: every interpolated field is checked (#452) ────────────────────────
 
 #[test]
-fn secrets_check_ignores_references_in_image_tag() {
+fn secrets_check_reports_references_in_image_tag() {
     let manifest = write_temp_manifest(MANIFEST_IMAGE_REF);
     let empty = write_temp_env("");
     Command::cargo_bin("lightshuttle")
         .unwrap()
+        .env_remove("APP_VERSION")
         .arg("--file")
         .arg(manifest.path())
         .args(["secrets", "check", "--env-file"])
         .arg(empty.path())
         .assert()
-        .success()
-        .stdout(predicate::str::contains("no `${env.*}` references found"));
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("APP_VERSION"))
+        .stdout(predicate::str::contains("missing"));
+}
+
+#[test]
+fn secrets_check_reports_references_in_every_interpolated_field() {
+    let manifest = write_temp_manifest(MANIFEST_EVERY_FIELD);
+    let empty = write_temp_env("");
+    let mut command = Command::cargo_bin("lightshuttle").unwrap();
+    for name in ["ZZ_TAG", "ZZ_WD", "ZZ_ENTRY", "ZZ_HC", "ZZ_ENVVAR"] {
+        command.env_remove(name);
+    }
+    let mut assertion = command
+        .arg("--file")
+        .arg(manifest.path())
+        .args(["secrets", "check", "--env-file"])
+        .arg(empty.path())
+        .assert()
+        .failure()
+        .code(1);
+    for name in ["ZZ_TAG", "ZZ_WD", "ZZ_ENTRY", "ZZ_HC", "ZZ_ENVVAR"] {
+        assertion = assertion.stdout(predicate::str::contains(name));
+    }
 }
 
 // ── Required variable ────────────────────────────────────────────────────────
