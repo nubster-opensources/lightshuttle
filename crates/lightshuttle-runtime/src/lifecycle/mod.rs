@@ -26,6 +26,7 @@ pub use crate::lifecycle::handle::{LifecycleHandle, LifecycleHandleError, Manage
 pub use crate::lifecycle::manager::LifecycleManager;
 pub use crate::lifecycle::operation::{Operation, OperationPermit, StartScope};
 pub use crate::lifecycle::plan::{LifecyclePlan, PlanNode};
+pub use crate::lifecycle::shutdown_listener::{ShutdownListener, ShutdownSignal};
 pub use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 pub use crate::lifecycle::view::{ResourceStatus, ResourceView};
 
@@ -39,5 +40,6 @@ mod manager;
 mod operation;
 mod persistent_data;
 mod plan;
+mod shutdown_listener;
 mod status;
 mod view;

@@ -27,6 +27,7 @@
 //! is torn down.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -42,6 +43,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 mod admission;
 mod execution;
 mod exit_watch;
+mod shutdown;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
@@ -193,6 +195,7 @@ pub struct LifecycleManager<R: ResourceRuntime + 'static> {
     event_tx: broadcast::Sender<LifecycleEvent>,
     extra_env: Arc<HashMap<String, String>>,
     generated_secrets: Arc<dyn GeneratedSecretStore>,
+    admission_closed: Arc<AtomicBool>,
 }
 
 impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
@@ -234,6 +237,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             event_tx,
             extra_env: Arc::new(HashMap::new()),
             generated_secrets: Arc::new(InMemoryGeneratedSecretStore::new()),
+            admission_closed: Arc::new(AtomicBool::new(false)),
         };
         (manager, event_rx)
     }

@@ -99,7 +99,8 @@ pub use crate::lifecycle::{
     EnvReport, EnvSource, EnvVarReport, EnvVarStatus, FileGeneratedSecretStore, GeneratedPassword,
     GeneratedSecretStore, InMemoryGeneratedSecretStore, LifecycleError, LifecycleEvent,
     LifecycleHandle, LifecycleHandleError, LifecycleManager, LifecyclePlan, ManagerHandle,
-    NodeStatus, Operation, OperationPermit, PlanNode, ResourceStatus, ResourceView, StartScope,
+    NodeStatus, Operation, OperationPermit, PlanNode, ResourceStatus, ResourceView,
+    ShutdownListener, ShutdownSignal, StartScope,
 };
 pub use crate::process::{
     BIND_ADDRESS_VARIABLE, ProcessExit, ProcessLogBuffer, ProcessRecord, ProcessRegistry,
