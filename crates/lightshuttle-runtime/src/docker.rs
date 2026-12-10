@@ -61,7 +61,7 @@ use lightshuttle_manifest::{DnsName, ImageReference};
 use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
-use crate::host_reachability::HostReachability;
+use crate::host_reachability::{HostReachability, MissingGateway};
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
@@ -100,9 +100,44 @@ pub struct DockerRuntime {
 
 impl DockerRuntime {
     /// Decides how containers of `project` reach the host.
-    #[allow(clippy::unused_async)]
-    async fn host_reachability(&self, _project: &str) -> Result<HostReachability> {
-        Ok(HostReachability::LoopbackOnly)
+    ///
+    /// The one decision behind both the address a native process binds to and
+    /// the alias every container receives, so the two cannot diverge. Without
+    /// a project network nothing is asking to reach the process and the
+    /// loopback is the most closed address that meets the need.
+    async fn host_reachability(&self, project: &str) -> Result<HostReachability> {
+        let name = network_name(project)?;
+        let (project_gateway, has_project_network) =
+            match self.client.inspect_network(&name, None).await {
+                Ok(existing) => (project_network_gateway(&existing), true),
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => (None, false),
+                Err(source) => return Err(RuntimeError::NetworkCreate { name, source }),
+            };
+
+        // Measured on 2026-09-26: a Docker Desktop daemon reports
+        // `Docker Desktop` here, on Windows as on macOS. `OSType` does not
+        // discriminate, because Desktop runs a Linux virtual machine and
+        // reports `linux` too. A daemon that does not identify itself as
+        // Desktop is treated as a bare Linux engine: if that guess is wrong
+        // the bind fails loudly instead of leaving the process unreachable.
+        let is_docker_desktop = self
+            .client
+            .info()
+            .await
+            .map_err(RuntimeError::Connect)?
+            .operating_system
+            .as_deref()
+            .is_some_and(|system| system.contains("Docker Desktop"));
+
+        HostReachability::decide(is_docker_desktop, project_gateway, has_project_network).map_err(
+            |MissingGateway| {
+                RuntimeError::InvalidSpec(format!(
+                    "the project network `{name}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
+                ))
+            },
+        )
     }
 
     /// Connect to the local Docker daemon using the platform default transport.
@@ -368,46 +403,10 @@ impl ResourceRuntime for DockerRuntime {
     }
 
     async fn process_bind_address(&self, project: &str) -> Result<IpAddr> {
-        let name = network_name(project)?;
-
-        // No project network means the project holds no container, so nothing
-        // is asking to reach the process. The loopback is then the most closed
-        // address that meets the need, which is the same reasoning that refused
-        // `0.0.0.0` outright.
-        let gateway = match self.client.inspect_network(&name, None).await {
-            Ok(existing) => project_network_gateway(&existing),
-            Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => return Ok(LOOPBACK),
-            Err(source) => return Err(RuntimeError::NetworkCreate { name, source }),
-        };
-
-        // Measured on 2026-09-26: a Docker Desktop daemon reports
-        // `Docker Desktop` here, on Windows as on macOS. `OSType` does not
-        // discriminate, because Desktop runs a Linux virtual machine and
-        // reports `linux` too.
-        //
-        // Desktop proxies the host loopback into every container by itself, and
-        // its project gateway is not an address the host can bind to, so
-        // loopback is both sufficient and the only thing that works. A daemon
-        // that does not identify itself as Desktop is treated as a bare Linux
-        // engine: binding the gateway there is required for a container to
-        // reach the process, and if that guess is wrong the bind fails loudly
-        // instead of leaving the process quietly unreachable.
-        let info = self.client.info().await.map_err(RuntimeError::Connect)?;
-        let is_docker_desktop = info
-            .operating_system
-            .as_deref()
-            .is_some_and(|system| system.contains("Docker Desktop"));
-
-        if is_docker_desktop {
-            return Ok(LOOPBACK);
-        }
-        gateway.ok_or_else(|| {
-            RuntimeError::InvalidSpec(format!(
-                "the project network `{name}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
-            ))
-        })
+        Ok(self
+            .host_reachability(project)
+            .await?
+            .process_bind_address())
     }
 
     async fn start(&self, spec: &ResourceSpec) -> Result<ResourceId> {
@@ -781,22 +780,6 @@ fn build_exposed_ports(ports: &[PortBinding]) -> Vec<String> {
 /// the `address:host:container` port mapping form.
 const DEFAULT_HOST_BIND_ADDRESS: &str = "127.0.0.1";
 
-/// Host alias entry giving every managed container a route back to the
-/// developer's machine, and therefore to the native `process` resources
-/// running on it.
-///
-/// Set unconditionally, on every container, including in projects that
-/// declare no `process` resource at all. Docker Desktop wires this alias in
-/// by itself, a bare Linux engine does not, and conditioning it on the
-/// composition of the project would mean two code paths where one suffices.
-/// The cost is accepted: the configuration of every started container gains
-/// this entry.
-const HOST_GATEWAY_ALIAS: &str = "host.docker.internal:host-gateway";
-
-/// Address a native process binds to when no container needs to reach it, and
-/// the only one a Docker Desktop daemon makes reachable from a container.
-const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
 /// Gateway address of a project network, as the daemon reports it.
 ///
 /// A bridge network carries one IPAM configuration per address family. The
@@ -815,10 +798,16 @@ fn project_network_gateway(network: &bollard::models::NetworkInspect) -> Option<
         .find(IpAddr::is_ipv4)
 }
 
+/// Host configuration of a project container.
+///
+/// `host_alias` is set unconditionally, on every container, including in
+/// projects that declare no `process` resource: it is the `extra_hosts` entry
+/// that makes `host.docker.internal` resolve to the host, decided once per
+/// project by [`HostReachability`].
 fn build_host_config(
     ports: &[PortBinding],
     volumes: &[VolumeBinding],
-    _host_alias: &str,
+    host_alias: &str,
 ) -> HostConfig {
     let port_bindings = ports
         .iter()
@@ -847,7 +836,7 @@ fn build_host_config(
     HostConfig {
         port_bindings: Some(port_bindings),
         binds: if binds.is_empty() { None } else { Some(binds) },
-        extra_hosts: Some(vec![HOST_GATEWAY_ALIAS.to_owned()]),
+        extra_hosts: Some(vec![host_alias.to_owned()]),
         ..Default::default()
     }
 }

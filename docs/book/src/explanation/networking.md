@@ -76,8 +76,9 @@ containers knows nothing about it, and discovery is resolved per direction
 instead of per name:
 
 - A container reaches a process at `host.docker.internal`. LightShuttle adds
-  the extra host `host.docker.internal:host-gateway` to every container so the
-  name resolves on every engine.
+  an extra host for `host.docker.internal` to every container so the name
+  resolves on every engine: `host-gateway` on Docker Desktop, and the project
+  network gateway on a Linux engine, the address the process listens on.
 - A process reaches a container through the host port that container
   publishes, on `127.0.0.1`. A process can therefore only depend on a
   container that publishes a port.

@@ -5,6 +5,8 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use lightshuttle_spec::HOST_GATEWAY_NAME;
+
 /// How containers of a project reach the host, and where a native process
 /// must listen to be reachable from them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,31 +25,57 @@ pub(crate) enum HostReachability {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MissingGateway;
 
+/// Address a native process binds to when no container needs to reach it, and
+/// the only one a Docker Desktop daemon makes reachable from a container.
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// Alias target understood by the daemon: the engine resolves it itself.
+const ENGINE_HOST_GATEWAY: &str = "host-gateway";
+
 impl HostReachability {
     /// Decides from what the daemon reports.
+    ///
+    /// Docker Desktop proxies the host loopback into every container and its
+    /// project gateway is not an address the host can bind to, so it keeps the
+    /// loopback. A bare engine resolves `host-gateway` to the default bridge
+    /// gateway, not to the project network one, so the alias must name the
+    /// project gateway explicitly.
     ///
     /// # Errors
     ///
     /// Returns [`MissingGateway`] when a bare engine has a project network
     /// that carries no IPv4 gateway.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn decide(
-        _is_docker_desktop: bool,
-        _project_gateway: Option<IpAddr>,
-        _has_project_network: bool,
+        is_docker_desktop: bool,
+        project_gateway: Option<IpAddr>,
+        has_project_network: bool,
     ) -> Result<Self, MissingGateway> {
-        Ok(Self::LoopbackOnly)
+        if !has_project_network {
+            return Ok(Self::LoopbackOnly);
+        }
+        if is_docker_desktop {
+            return Ok(Self::DesktopProxy);
+        }
+        project_gateway
+            .map(Self::ProjectGateway)
+            .ok_or(MissingGateway)
     }
 
     /// Address a native process binds to.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn process_bind_address(self) -> IpAddr {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        match self {
+            Self::LoopbackOnly | Self::DesktopProxy => LOOPBACK,
+            Self::ProjectGateway(gateway) => gateway,
+        }
     }
 
     /// `extra_hosts` entry given to every container of the project.
     pub(crate) fn container_host_alias(self) -> String {
-        String::new()
+        let target = match self {
+            Self::LoopbackOnly | Self::DesktopProxy => ENGINE_HOST_GATEWAY.to_owned(),
+            Self::ProjectGateway(gateway) => gateway.to_string(),
+        };
+        format!("{HOST_GATEWAY_NAME}:{target}")
     }
 }
 

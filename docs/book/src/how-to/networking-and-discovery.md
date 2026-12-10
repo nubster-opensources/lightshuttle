@@ -68,7 +68,9 @@ it has no DNS alias. The `host` it advertises depends on who asks:
 | Process | Process | the address in `LIGHTSHUTTLE_BIND_ADDRESS` |
 
 To make `host.docker.internal` resolve on every engine, LightShuttle adds
-the extra host `host.docker.internal:host-gateway` to every container.
+an extra host for `host.docker.internal` to every container: `host-gateway`
+on Docker Desktop, and the project network gateway on a Linux engine, the
+address the process listens on (`LIGHTSHUTTLE_BIND_ADDRESS`).
 
 `LIGHTSHUTTLE_BIND_ADDRESS` is exported into the environment of each
 process. A server started as a process should listen on it: it is the
