@@ -84,6 +84,10 @@ pub struct MockRuntime {
     fail_wait_exit_on: Arc<Mutex<Option<String>>>,
     health_holds: Arc<Mutex<HashMap<String, Duration>>>,
     health_delays: Arc<Mutex<HashMap<String, Duration>>>,
+    stop_holds: Arc<Mutex<HashMap<String, Duration>>>,
+    create_suspensions: Arc<Mutex<HashMap<String, Duration>>>,
+    stop_graces: Arc<Mutex<Vec<(String, Duration)>>>,
+    torn_down_networks: Arc<Mutex<Vec<String>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -133,6 +137,10 @@ impl MockRuntime {
             fail_wait_exit_on: Arc::new(Mutex::new(None)),
             health_holds: Arc::new(Mutex::new(HashMap::new())),
             health_delays: Arc::new(Mutex::new(HashMap::new())),
+            stop_holds: Arc::new(Mutex::new(HashMap::new())),
+            create_suspensions: Arc::new(Mutex::new(HashMap::new())),
+            stop_graces: Arc::new(Mutex::new(Vec::new())),
+            torn_down_networks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -232,6 +240,38 @@ impl MockRuntime {
     /// the caller waits at least `delay`.
     pub fn healthy_after_of(&self, name: &str, delay: Duration) {
         lock_ignoring_poison(&self.health_delays).insert(name.to_owned(), delay);
+    }
+
+    /// Makes [`ResourceRuntime::stop`] of the container named `name` take
+    /// `delay` to return, as a container that ignores `SIGTERM` does, but
+    /// never longer than the grace the caller allows: the end is forced then.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// The delay applies to every later stop of that name.
+    pub fn hold_stop_of(&self, name: &str, delay: Duration) {
+        lock_ignoring_poison(&self.stop_holds).insert(name.to_owned(), delay);
+    }
+
+    /// Makes [`ResourceRuntime::start`] of the container named `name` create
+    /// it, then take `delay` to return its id, so a test can cancel a start
+    /// between the creation and the moment the caller learns the id.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn suspend_after_create_of(&self, name: &str, delay: Duration) {
+        lock_ignoring_poison(&self.create_suspensions).insert(name.to_owned(), delay);
+    }
+
+    /// Projects whose bridge network this runtime was asked to tear down.
+    #[must_use]
+    pub fn torn_down_networks(&self) -> Vec<String> {
+        lock_ignoring_poison(&self.torn_down_networks).clone()
+    }
+
+    /// The grace each [`ResourceRuntime::stop`] call received, as
+    /// `(container name, grace)` in call order.
+    #[must_use]
+    pub fn stop_graces(&self) -> Vec<(String, Duration)> {
+        lock_ignoring_poison(&self.stop_graces).clone()
     }
 
     /// Snapshot of the resource names in start order.
@@ -382,10 +422,34 @@ impl ResourceRuntime for MockRuntime {
                     .unwrap_or(Duration::from_millis(30)),
             },
         );
+        let suspension = lock_ignoring_poison(&self.create_suspensions)
+            .get(&spec.name)
+            .copied();
+        if let Some(suspension) = suspension {
+            tokio::time::sleep(suspension).await;
+        }
         Ok(id)
     }
 
-    async fn stop(&self, id: &ResourceId, _grace: Duration) -> Result<(), RuntimeError> {
+    async fn stop(&self, id: &ResourceId, grace: Duration) -> Result<(), RuntimeError> {
+        let (name, hold) = {
+            let state = lock_ignoring_poison(&self.state);
+            match state.get(id.as_str()) {
+                Some(container) => (
+                    Some(container.name.clone()),
+                    lock_ignoring_poison(&self.stop_holds)
+                        .get(&container.name)
+                        .copied(),
+                ),
+                None => (None, None),
+            }
+        };
+        if let Some(name) = name {
+            lock_ignoring_poison(&self.stop_graces).push((name, grace));
+        }
+        if let Some(hold) = hold {
+            tokio::time::sleep(hold.min(grace)).await;
+        }
         let mut state = lock_ignoring_poison(&self.state);
         if let Some(c) = state.get_mut(id.as_str()) {
             if lock_ignoring_poison(&self.fail_stop_on).as_deref() == Some(c.name.as_str()) {
@@ -486,7 +550,8 @@ impl ResourceRuntime for MockRuntime {
         Ok(())
     }
 
-    async fn teardown_project_network(&self, _project: &str) -> Result<(), RuntimeError> {
+    async fn teardown_project_network(&self, project: &str) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.torn_down_networks).push(project.to_owned());
         Ok(())
     }
 

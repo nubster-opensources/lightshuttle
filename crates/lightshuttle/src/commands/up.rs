@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_event_duration};
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
-    HostRuntime, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle,
+    HostRuntime, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle, ShutdownListener,
 };
 use owo_colors::OwoColorize;
 use tokio::sync::broadcast::error::RecvError;
@@ -37,6 +37,11 @@ pub(crate) async fn run(
     no_otel: bool,
     env_file: Option<PathBuf>,
 ) -> Result<ExitOutcome> {
+    // Before anything is created: a signal received from here on is observed
+    // and tears down what exists, instead of ending the process as it is.
+    let shutdown_listener =
+        ShutdownListener::install().context("failed to install the signal handlers")?;
+
     let mut manifest = load_manifest(file)?;
     let collector = CollectorConfig::defaults();
     let otel_on = !no_otel && is_enabled(&manifest);
@@ -124,7 +129,9 @@ pub(crate) async fn run(
     });
 
     info!(project = %project, "stack starting");
-    let stack_result = manager.run_until_signal(grace).await;
+    let stack_result = manager
+        .run_until_signal_with(shutdown_listener, grace)
+        .await;
     info!(project = %project, "stack stopped");
 
     let _ = shutdown_tx.send(());

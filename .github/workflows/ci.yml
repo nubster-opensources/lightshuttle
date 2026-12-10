@@ -223,6 +223,8 @@ jobs:
       # would report green without running anything.
       - if: matrix.os != 'windows-latest'
         run: cargo test -p lightshuttle --test process_lifecycle -- --ignored --nocapture
+      - if: matrix.os != 'windows-latest'
+        run: cargo test -p lightshuttle --test up_signal_cleanup -- --ignored --nocapture
       # Real container boot: Linux is the only runner with a Docker daemon.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test -p lightshuttle --test cli_smoke -- --ignored --nocapture

@@ -27,6 +27,7 @@
 //! is torn down.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -42,6 +43,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 mod admission;
 mod execution;
 mod exit_watch;
+mod shutdown;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
@@ -52,6 +54,7 @@ use crate::lifecycle::health_budget::health_budget;
 use crate::lifecycle::operation::Operation;
 use crate::lifecycle::persistent_data::has_persistent_data;
 use crate::lifecycle::plan::LifecyclePlan;
+use crate::lifecycle::shutdown_listener::ShutdownListener;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
@@ -193,6 +196,7 @@ pub struct LifecycleManager<R: ResourceRuntime + 'static> {
     event_tx: broadcast::Sender<LifecycleEvent>,
     extra_env: Arc<HashMap<String, String>>,
     generated_secrets: Arc<dyn GeneratedSecretStore>,
+    admission_closed: Arc<AtomicBool>,
 }
 
 impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
@@ -234,6 +238,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             event_tx,
             extra_env: Arc::new(HashMap::new()),
             generated_secrets: Arc::new(InMemoryGeneratedSecretStore::new()),
+            admission_closed: Arc::new(AtomicBool::new(false)),
         };
         (manager, event_rx)
     }
@@ -338,8 +343,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         self.ensure_network_if_the_project_holds_a_container()
             .await?;
 
-        let mut handles: Vec<tokio::task::JoinHandle<Result<(), LifecycleError>>> =
-            Vec::with_capacity(self.plan.nodes().len());
+        // A `JoinSet` aborts its tasks when it is dropped, so dropping the
+        // future of `start_all` cancels the startup instead of leaving the
+        // boot tasks running detached.
+        let mut tasks: tokio::task::JoinSet<Result<(), LifecycleError>> =
+            tokio::task::JoinSet::new();
 
         for node in self
             .plan
@@ -369,7 +377,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             let extra_env = Arc::clone(&self.extra_env);
             let generated_secrets = Arc::clone(&self.generated_secrets);
 
-            let task = tokio::spawn(async move {
+            tasks.spawn(async move {
                 start_one(
                     name,
                     resource,
@@ -385,12 +393,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 )
                 .await
             });
-            handles.push(task);
         }
 
         let mut first_error: Option<LifecycleError> = None;
-        for handle in handles {
-            match handle.await {
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     if first_error.is_none() {
@@ -435,6 +442,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// Removal is attempted even for a container whose stop failed, so a single
     /// unresponsive container cannot strand the whole network.
     ///
+    /// Admission is closed first: once shutdown has begun, a start, a stop or a
+    /// restart is refused. The operations already in flight are awaited, for at
+    /// most `grace`, and what they started is removed. Every resource ends with
+    /// a terminal status: a stop that failed is published as failed, and a
+    /// resource that never started is published as stopped.
+    ///
     /// # Errors
     ///
     /// Returns the first stop or remove failure encountered as a
@@ -443,77 +456,16 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// is logged, never returned.
     #[instrument(skip_all, fields(resources = self.plan.nodes().len()))]
     pub async fn stop_all(&self, grace: Duration) -> Result<(), LifecycleError> {
-        let _ = self.event_tx.send(LifecycleEvent::StackStopping);
-        for handle in self.nodes.values() {
-            handle.abort_exit_watcher();
-        }
-
-        let mut errors: Vec<(String, RuntimeError)> = Vec::new();
-        for node in self.plan.nodes().iter().rev() {
-            let Some(handle) = self.nodes.get(&node.name) else {
-                continue;
-            };
-            let id = {
-                let guard = lock_ignoring_poison(&handle.container_id);
-                guard.clone()
-            };
-            let Some(id) = id else { continue };
-            let stop_span = info_span!("stop", resource = %node.name);
-            match self.runtime.stop(&id, grace).instrument(stop_span).await {
-                Ok(()) => {
-                    lock_ignoring_poison(&handle.addresses).clear();
-                    *lock_ignoring_poison(&handle.started_at) = None;
-                    let _ = handle.outputs_tx.send(None);
-                    let _ = handle.status_tx.send(NodeStatus::Stopped);
-                    let _ = self.event_tx.send(LifecycleEvent::ResourceStopped {
-                        name: node.name.clone(),
-                    });
-                }
-                Err(e) => errors.push((node.name.clone(), e)),
-            }
-
-            // Remove the container (force) so it releases its endpoint on the
-            // project network. Without this the network teardown below is
-            // rejected while stopped containers stay attached, leaving both the
-            // containers and the network behind. Removal is attempted even when
-            // the stop above failed, so a container that refused `SIGTERM`
-            // cannot strand the network. Named volumes are preserved.
-            let remove_span = info_span!("remove", resource = %node.name);
-            if let Err(e) = self
-                .runtime
-                .remove(&node.container_name())
-                .instrument(remove_span)
-                .await
-            {
-                errors.push((node.name.clone(), e));
-            } else {
-                *lock_ignoring_poison(&handle.container_id) = None;
-            }
-        }
-
-        let _ = self.event_tx.send(LifecycleEvent::StackStopped);
-
-        // Remove the per-project bridge network. Containers that failed
-        // to stop may still hold endpoints, causing Docker to reject the
-        // request: log the failure and continue so callers always see
-        // the primary stop errors, not a secondary network error.
-        if let Some(project) = self.plan.nodes().first().map(|n| n.project.as_str())
-            && let Err(e) = self.runtime.teardown_project_network(project).await
-        {
-            warn!(error = %e, "could not remove project network");
-        }
-
-        if let Some((resource, source)) = errors.into_iter().next() {
-            return Err(LifecycleError::Stop { resource, source });
-        }
-        Ok(())
+        self.stop_all_hurried(grace, std::future::pending()).await
     }
 
     /// Start the stack, wait for `SIGINT` or `SIGTERM`, then stop cleanly.
     ///
     /// This is the opinionated entry point for the `lightshuttle up` command.
-    /// It calls [`Self::start_all`], blocks until a shutdown signal is received,
-    /// then calls [`Self::stop_all`] with the provided `grace` window.
+    /// It installs the signal handlers before anything starts, so a signal
+    /// received during the startup cancels it and tears down what was created.
+    /// A second signal during the teardown stops what is left with no grace.
+    /// See [`Self::run_until_signal_with`] to supply the source of signals.
     ///
     /// On Unix, both `SIGINT` (Ctrl+C) and `SIGTERM` trigger the teardown.
     /// On Windows, only `Ctrl+C` is intercepted.
@@ -543,11 +495,15 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     ///
     /// # Errors
     ///
-    /// Propagates errors from [`Self::start_all`] or [`Self::stop_all`].
+    /// Returns [`LifecycleError::Start`] when the signal handlers cannot be
+    /// registered, and otherwise propagates the errors of
+    /// [`Self::run_until_signal_with`].
     pub async fn run_until_signal(&self, grace: Duration) -> Result<(), LifecycleError> {
-        self.start_all().await?;
-        wait_for_shutdown_signal().await;
-        self.stop_all(grace).await
+        let listener = ShutdownListener::install().map_err(|source| LifecycleError::Start {
+            resource: "signal handlers".to_owned(),
+            source: RuntimeError::InvalidSpec(source.to_string()),
+        })?;
+        self.run_until_signal_with(listener, grace).await
     }
 
     /// Restart a single resource without touching its dependents.
@@ -988,27 +944,4 @@ fn interpolate_lower_and_inject(
     }
 
     Ok((resolved, resolved_resource))
-}
-
-#[cfg(unix)]
-async fn wait_for_shutdown_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut sigterm = match signal(SignalKind::terminate()) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("failed to install SIGTERM handler: {e}");
-            let _ = tokio::signal::ctrl_c().await;
-            return;
-        }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => info!("received SIGINT"),
-        _ = sigterm.recv() => info!("received SIGTERM"),
-    }
-}
-
-#[cfg(windows)]
-async fn wait_for_shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("received Ctrl+C");
 }
