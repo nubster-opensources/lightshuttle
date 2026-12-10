@@ -1,7 +1,8 @@
 //! Grammar of the `.env` file format.
-
-// The skeleton is not wired into `EnvFileSource` yet (removed in the Green phase).
-#![allow(dead_code)]
+//!
+//! The parser walks the whole content with a cursor instead of splitting it into lines, so a
+//! quoted value can span several lines. Every error message comes from [`SyntaxProblem`], whose
+//! texts are fixed: file content is never interpolated into a message.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -22,45 +23,195 @@ pub(super) enum SyntaxProblem {
 }
 
 impl std::fmt::Display for SyntaxProblem {
-    fn fmt(&self, _formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Ok(())
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::MissingSeparator => "expected KEY=VALUE",
+            Self::EmptyKey => "empty key",
+            Self::UnterminatedQuote => "unterminated quoted value (opened at this line)",
+            Self::TrailingContentAfterQuote => "unexpected content after closing quote",
+        };
+        formatter.write_str(text)
     }
 }
 
 /// Parses the whole content of a `.env` file into its entries.
 ///
-/// Later duplicates of a key replace earlier ones. `path` is only used to build errors.
+/// Later duplicates of a key replace earlier ones. `path` is only used to build errors. The
+/// line reported for an error is the line where the offending entry starts.
 pub(super) fn parse_env_content(
-    _content: &str,
-    _path: &Path,
+    content: &str,
+    path: &Path,
 ) -> Result<HashMap<String, String>, SecretError> {
-    Ok(HashMap::new())
+    let mut entries = HashMap::new();
+    let mut rest = content;
+
+    loop {
+        rest = rest.trim_start_matches(is_blank);
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after_newline) = skip_empty_line(rest) {
+            rest = after_newline;
+            continue;
+        }
+
+        let entry_start = rest;
+        let outcome = parse_entry(rest);
+        match outcome {
+            Ok((key, value, next)) => {
+                entries.insert(key, value);
+                rest = next;
+            }
+            Err(problem) => {
+                let offset = content.len() - entry_start.len();
+                let line = content[..offset].matches('\n').count() + 1;
+                return Err(SecretError::InvalidSyntax {
+                    path: path.to_path_buf(),
+                    line,
+                    message: problem.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(entries)
+}
+
+/// Returns the input after a line break or a comment line, or `None` for an entry.
+fn skip_empty_line(input: &str) -> Option<&str> {
+    if input.starts_with('#') || input.starts_with('\n') || input.starts_with("\r\n") {
+        Some(after_line(input))
+    } else {
+        None
+    }
+}
+
+/// Reads one `KEY=VALUE` entry, with its optional `export` prefix.
+fn parse_entry(input: &str) -> Result<(String, String, &str), SyntaxProblem> {
+    let input = strip_export_prefix(input);
+    let line_end = input.find('\n').unwrap_or(input.len());
+    let Some(separator) = input[..line_end].find('=') else {
+        return Err(SyntaxProblem::MissingSeparator);
+    };
+    let key = input[..separator].trim();
+    if key.is_empty() {
+        return Err(SyntaxProblem::EmptyKey);
+    }
+    let (value, rest) = parse_value(&input[separator + 1..])?;
+    Ok((key.to_owned(), value, rest))
+}
+
+/// Strips an optional `export` keyword followed by horizontal whitespace.
+///
+/// `export KEY=VALUE` and `export<TAB>KEY=VALUE` both yield `KEY=VALUE`, while
+/// `exportKEY=VALUE` is left untouched because `export` is part of the key.
+fn strip_export_prefix(input: &str) -> &str {
+    input
+        .strip_prefix("export")
+        .filter(|rest| rest.starts_with(is_blank))
+        .map_or(input, |rest| rest.trim_start_matches(is_blank))
 }
 
 /// Reads one value starting right after `=`; returns the value and the rest of the input
 /// positioned at the next line.
 fn parse_value(input: &str) -> Result<(String, &str), SyntaxProblem> {
-    Ok((String::new(), input))
+    let input = input.trim_start_matches(is_blank);
+    if input.starts_with('"') {
+        parse_double_quoted(input)
+    } else if input.starts_with('\'') {
+        parse_single_quoted(input)
+    } else {
+        Ok(parse_unquoted(input))
+    }
 }
 
 /// Reads a double-quoted value, interpreting `\"`, `\\`, `\n`, `\r` and `\t`.
+///
+/// Any other backslash sequence keeps the backslash, so `C:\data` stays readable.
 fn parse_double_quoted(input: &str) -> Result<(String, &str), SyntaxProblem> {
-    Ok((String::new(), input))
+    let body = &input[1..];
+    let mut value = String::new();
+    let mut characters = body.char_indices().peekable();
+
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '"' => {
+                let rest = expect_end_of_line(&body[index + 1..])?;
+                return Ok((value, rest));
+            }
+            '\\' => {
+                let escaped = match characters.peek().map(|&(_, next)| next) {
+                    Some('"') => Some('"'),
+                    Some('\\') => Some('\\'),
+                    Some('n') => Some('\n'),
+                    Some('r') => Some('\r'),
+                    Some('t') => Some('\t'),
+                    _ => None,
+                };
+                if let Some(escaped) = escaped {
+                    characters.next();
+                    value.push(escaped);
+                } else {
+                    value.push('\\');
+                }
+            }
+            '\r' if characters.peek().is_some_and(|&(_, next)| next == '\n') => {}
+            other => value.push(other),
+        }
+    }
+
+    Err(SyntaxProblem::UnterminatedQuote)
 }
 
 /// Reads a single-quoted value verbatim.
 fn parse_single_quoted(input: &str) -> Result<(String, &str), SyntaxProblem> {
-    Ok((String::new(), input))
+    let body = &input[1..];
+    let Some(end) = body.find('\'') else {
+        return Err(SyntaxProblem::UnterminatedQuote);
+    };
+    let value = body[..end].replace("\r\n", "\n");
+    let rest = expect_end_of_line(&body[end + 1..])?;
+    Ok((value, rest))
 }
 
 /// Reads an unquoted value up to an inline comment or the end of the line.
 fn parse_unquoted(input: &str) -> (String, &str) {
-    (String::new(), input)
+    let line_end = input.find('\n').unwrap_or(input.len());
+    let line = &input[..line_end];
+    let mut value_end = line.len();
+    let mut previous_is_blank = true;
+    for (index, character) in line.char_indices() {
+        if character == '#' && previous_is_blank {
+            value_end = index;
+            break;
+        }
+        previous_is_blank = is_blank(character);
+    }
+    let value = line[..value_end].trim_end_matches(|c: char| is_blank(c) || c == '\r');
+    (value.to_owned(), after_line(input))
 }
 
 /// Accepts only blanks and an optional comment up to the end of the line.
 fn expect_end_of_line(input: &str) -> Result<&str, SyntaxProblem> {
-    Ok(input)
+    let line_end = input.find('\n').unwrap_or(input.len());
+    let line = input[..line_end].trim_end_matches('\r');
+    let after_blanks = line.trim_start_matches(is_blank);
+    let has_blank = after_blanks.len() < line.len();
+    if after_blanks.is_empty() || (has_blank && after_blanks.starts_with('#')) {
+        Ok(after_line(input))
+    } else {
+        Err(SyntaxProblem::TrailingContentAfterQuote)
+    }
+}
+
+/// Returns the input after the next line break, or an empty slice at the end of the input.
+fn after_line(input: &str) -> &str {
+    input.find('\n').map_or("", |index| &input[index + 1..])
+}
+
+/// A space or a tab: the only blanks the grammar knows.
+fn is_blank(character: char) -> bool {
+    character == ' ' || character == '\t'
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::SecretError;
 use crate::source::SecretSource;
+use crate::source::env_syntax;
 
 /// Loads secrets from a `.env` file.
 ///
@@ -14,15 +15,19 @@ use crate::source::SecretSource;
 ///
 /// # Supported syntax
 ///
-/// - `KEY=VALUE`: plain value
-/// - `KEY="quoted value"`: double-quoted values with quotes stripped
-/// - `KEY='quoted value'`: single-quoted values with quotes stripped
-/// - `export KEY=VALUE`: optional `export` prefix followed by whitespace (ignored)
-/// - `# comment`: lines starting with `#` are skipped
-/// - Blank lines: ignored
-/// - Inline comments: `KEY=VALUE # comment` (trailing comments on unquoted values only;
-///   quoted values preserve all characters including `#`)
+/// - `KEY=VALUE`: plain value, read up to an inline comment or the end of the line
+/// - `KEY="quoted value"`: the escapes `\"`, `\\`, `\n`, `\r` and `\t` are interpreted; any
+///   other backslash is kept as is
+/// - `KEY='quoted value'`: literal, no escape sequence
+/// - Quoted values may span several lines (a PEM key, for instance)
+/// - `export KEY=VALUE`: optional `export` prefix followed by a space or a tab (ignored)
+/// - `# comment`: lines starting with `#` are skipped; blank lines are ignored
+/// - Inline comments: a `#` that is the first character of the value or follows a space or a
+///   tab, outside quotes. Only blanks and a comment may follow a closing quote
 /// - UTF-8 BOM: stripped from the start of the file if present
+///
+/// An unterminated quote or content after a closing quote is a syntax error. Errors name the
+/// file and the line and never echo file content.
 ///
 /// # Errors
 ///
@@ -139,70 +144,7 @@ fn parse_env_file(path: &Path) -> Result<HashMap<String, String>, SecretError> {
     // so the first key is not silently misnamed with a leading `\u{feff}`.
     let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
 
-    let mut map = HashMap::new();
-
-    for (idx, raw) in content.lines().enumerate() {
-        let line = raw.trim();
-
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        let line = strip_export_prefix(line);
-
-        let Some((key, raw_value)) = line.split_once('=') else {
-            return Err(SecretError::InvalidSyntax {
-                path: path.to_path_buf(),
-                line: idx + 1,
-                message: format!("expected KEY=VALUE, got `{line}`"),
-            });
-        };
-
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(SecretError::InvalidSyntax {
-                path: path.to_path_buf(),
-                line: idx + 1,
-                message: "empty key".to_owned(),
-            });
-        }
-
-        let value = unescape_value(raw_value.trim());
-        map.insert(key.to_owned(), value);
-    }
-
-    Ok(map)
-}
-
-/// Strip an optional `export` keyword followed by horizontal whitespace.
-///
-/// `export KEY=VALUE` and `export<TAB>KEY=VALUE` both yield `KEY=VALUE`, while
-/// `exportKEY=VALUE` is left untouched because `export` is part of the key.
-fn strip_export_prefix(line: &str) -> &str {
-    line.strip_prefix("export")
-        .filter(|rest| rest.starts_with([' ', '\t']))
-        .map_or(line, |rest| rest.trim_start_matches([' ', '\t']))
-}
-
-fn unescape_value(s: &str) -> String {
-    let s = s.trim();
-
-    // Quoted value: return the span between the opening quote and its first
-    // matching closing quote, discarding any trailing inline comment. This
-    // lets a quoted value contain ` #` without being truncated.
-    if let Some(quote) = s.chars().next().filter(|c| *c == '"' || *c == '\'')
-        && let Some(end) = s[1..].find(quote)
-    {
-        return s[1..=end].to_owned();
-    }
-    // No closing quote: fall through and treat the value literally.
-
-    // Unquoted value: strip a trailing ` #` inline comment.
-    if let Some((value, _comment)) = s.split_once(" #") {
-        value.trim_end().to_owned()
-    } else {
-        s.to_owned()
-    }
+    env_syntax::parse_env_content(content, path)
 }
 
 #[cfg(test)]
