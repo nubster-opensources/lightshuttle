@@ -57,7 +57,7 @@ use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
-    outputs_for_consumer, pin_generated_secrets, published_addresses,
+    outputs_for_consumer, published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -929,7 +929,6 @@ fn interpolate_lower_and_inject(
     consumer: ConsumerKind,
     secrets: &dyn GeneratedSecretStore,
 ) -> std::result::Result<(ResolvedResource, ResourceKind), String> {
-    let _ = (secrets, has_persistent_data(resource));
     // `consumer` says which side is asking. This is the whole reason the
     // rendering happens here, in the consumer, rather than once in each
     // producer: the same reference on the same dependency renders to two
@@ -957,9 +956,16 @@ fn interpolate_lower_and_inject(
         .interpolate_in_place(&interpolator)
         .map_err(|e| e.to_string())?;
 
-    // Draw the generated password now, once for this run: the lowering below
+    // Pin the generated password now through the store, so a restart reuses it: the lowering below
     // and every consumer rendering the stored resource then read the same one.
-    pin_generated_secrets(&mut resolved_resource);
+    secrets
+        .pin(
+            project,
+            name,
+            &mut resolved_resource,
+            has_persistent_data(resource),
+        )
+        .map_err(|e| e.to_string())?;
 
     // Lower the fully resolved resource to its spec and outputs.
     let mut resolved =

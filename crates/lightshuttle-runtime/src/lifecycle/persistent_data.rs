@@ -1,10 +1,24 @@
 //! Whether a resource keeps its data across runs.
 
-use lightshuttle_manifest::ResourceKind;
+use lightshuttle_manifest::{ResourceKind, Volume};
 
 /// Whether the resource keeps its data across runs (a named or bind volume).
-pub(super) fn has_persistent_data(_kind: &ResourceKind) -> bool {
-    false
+pub(super) fn has_persistent_data(kind: &ResourceKind) -> bool {
+    match kind {
+        ResourceKind::Postgres(config) => is_volume_persistent(config.volume.as_ref()),
+        ResourceKind::Redis(config) => is_volume_persistent(config.volume.as_ref()),
+        ResourceKind::Container(config) => !config.volumes.is_empty(),
+        ResourceKind::Dockerfile(config) => !config.volumes.is_empty(),
+        ResourceKind::Process(_) => false,
+    }
+}
+
+/// An absent volume setting means the default auto-named volume.
+fn is_volume_persistent(volume: Option<&Volume>) -> bool {
+    match volume {
+        None | Some(Volume::Named(_)) => true,
+        Some(Volume::Boolean(is_enabled)) => *is_enabled,
+    }
 }
 
 #[cfg(test)]

@@ -356,9 +356,17 @@ async fn stop_clears_outputs_and_restarted_dependent_reads_new_ones() {
         urls.iter().all(|url| url.starts_with("postgres://")),
         "got {urls:?}"
     );
-    assert_ne!(
-        urls[0], urls[1],
-        "the url embeds a password drawn at each resolution, so an equal value is a stale read"
+    let database_password = fixture
+        .runtime
+        .started_specs()
+        .into_iter()
+        .rev()
+        .find(|spec| spec.name == "app_postgres")
+        .and_then(|spec| spec.env.get("POSTGRES_PASSWORD").cloned())
+        .expect("the database starts with a password");
+    assert!(
+        urls[1].contains(&database_password),
+        "the restarted api must read the password of the restarted database"
     );
     assert_eq!(fixture.status("api").await, ResourceStatus::Running);
 }
