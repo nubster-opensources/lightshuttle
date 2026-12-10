@@ -25,7 +25,7 @@ fn write_manifest(directory: &Path, shell_script: &str) {
     let manifest = format!(
         "project:\n  name: signalcleanup\nresources:\n  worker:\n    process:\n      command: [\"sh\", \"-c\", {shell_script:?}]\n"
     );
-    std::fs::write(directory.join("lightshuttle.yaml"), manifest).expect("manifest is written");
+    std::fs::write(directory.join("lightshuttle.yml"), manifest).expect("manifest is written");
 }
 
 fn spawn_up(directory: &Path, grace: &str) -> Child {
