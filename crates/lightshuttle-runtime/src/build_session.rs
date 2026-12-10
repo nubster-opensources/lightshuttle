@@ -3,22 +3,35 @@
 //! The daemon keys sessions globally, so two `lightshuttle up` processes that
 //! share a daemon must never produce the same identifier.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 /// Returns the next session identifier for this process.
 ///
 /// The prefix (process id and start time) is computed once; a counter keeps
 /// identifiers distinct within the process.
-#[allow(dead_code)] // Skeleton: wired into `build_image` in the Green phase.
 pub(crate) fn next_build_session_id() -> String {
-    String::new()
+    static STARTED_AT_NANOS: OnceLock<u128> = OnceLock::new();
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    let started_at_nanos = *STARTED_AT_NANOS.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    });
+    build_session_id(
+        std::process::id(),
+        started_at_nanos,
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    )
 }
 
 /// Formats a session identifier from its three components.
 ///
 /// Pure so that it can be exercised across simulated processes.
-#[allow(dead_code)] // Skeleton: used by `next_build_session_id` in the Green phase.
 pub(crate) fn build_session_id(process_id: u32, started_at_nanos: u128, sequence: u64) -> String {
-    let _ = (process_id, started_at_nanos, sequence);
-    String::new()
+    format!("lightshuttle-build-{process_id}-{started_at_nanos:x}-{sequence}")
 }
 
 #[cfg(test)]

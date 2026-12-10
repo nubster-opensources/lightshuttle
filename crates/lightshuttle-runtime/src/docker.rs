@@ -40,7 +40,6 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use bollard::Docker;
@@ -59,6 +58,8 @@ use futures::stream::{Stream, StreamExt};
 
 use lightshuttle_manifest::{DnsName, ImageReference};
 
+use crate::build_context::build_tar_archive;
+use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{
@@ -118,6 +119,25 @@ impl DockerRuntime {
     /// Makes `image` available locally: inspects the local store first and
     /// pulls only when the daemon reports the image as missing.
     async fn ensure_image(&self, image: &str) -> Result<()> {
+        let local_reference = local_image_reference(image)?;
+        match self
+            .client
+            .inspect_image(
+                &local_reference,
+                None::<bollard::query_parameters::InspectImageOptions>,
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error) if is_image_missing(&error) => {}
+            Err(source) => {
+                return Err(RuntimeError::Inspect {
+                    id: image.to_owned(),
+                    source,
+                });
+            }
+        }
+
         let (from_image, tag) = split_image_ref(image)?;
         let options = CreateImageOptionsBuilder::default()
             .from_image(&from_image)
@@ -198,25 +218,17 @@ impl DockerRuntime {
         target: Option<&str>,
         tag: &str,
     ) -> Result<()> {
-        // A process-unique id keeps concurrent BuildKit builds from
-        // colliding on the same gRPC session.
-        static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
-
         let context_owned = context.to_owned();
-        let tar_bytes =
-            tokio::task::spawn_blocking(move || build_tar_archive(Path::new(&context_owned)))
-                .await
-                .map_err(|join_err| {
-                    RuntimeError::InvalidSpec(format!("tar build task panicked: {join_err}"))
-                })?
-                .map_err(|io_err| {
-                    RuntimeError::InvalidSpec(format!("failed to build tar archive: {io_err}"))
-                })?;
+        let dockerfile_owned = dockerfile.to_owned();
+        let tar_bytes = tokio::task::spawn_blocking(move || {
+            build_tar_archive(Path::new(&context_owned), &dockerfile_owned)
+        })
+        .await
+        .map_err(|join_err| {
+            RuntimeError::InvalidSpec(format!("tar build task panicked: {join_err}"))
+        })??;
 
-        let session_id = format!(
-            "lightshuttle-build-{}",
-            SESSION_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
+        let session_id = next_build_session_id();
 
         let options = BuildImageOptionsBuilder::default()
             .dockerfile(dockerfile)
@@ -244,53 +256,6 @@ impl DockerRuntime {
         }
         Ok(())
     }
-}
-
-/// Build a tar archive from `context`, respecting `.dockerignore`
-/// patterns found within. Returns the raw tar bytes (uncompressed).
-///
-/// Symbolic links are archived as links with their target unchanged, never
-/// followed, exactly as `docker build` sends them. A target outside the
-/// context, absolute or missing is kept as written: the daemon resolves links
-/// within the context root, so it cannot reach host files through one.
-fn build_tar_archive(context: &Path) -> std::io::Result<Vec<u8>> {
-    use ignore::WalkBuilder;
-
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut builder = tar::Builder::new(&mut buf);
-        builder.follow_symlinks(false);
-
-        let walker = WalkBuilder::new(context)
-            .add_custom_ignore_filename(".dockerignore")
-            .git_ignore(false)
-            .git_exclude(false)
-            .git_global(false)
-            .hidden(false)
-            .build();
-
-        for entry in walker {
-            let entry = entry.map_err(|e| std::io::Error::other(format!("walk error: {e}")))?;
-            let path = entry.path();
-            let relative = match path.strip_prefix(context) {
-                Ok(p) if !p.as_os_str().is_empty() => p,
-                _ => continue,
-            };
-            let Some(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                builder.append_dir(relative, path)?;
-            } else if file_type.is_file() {
-                let mut file = std::fs::File::open(path)?;
-                builder.append_file(relative, &mut file)?;
-            } else if file_type.is_symlink() {
-                builder.append_path_with_name(path, relative)?;
-            }
-        }
-        builder.finish()?;
-    }
-    Ok(buf)
 }
 
 /// Build the Docker network name for a project.
@@ -699,17 +664,25 @@ fn split_image_ref(image: &str) -> Result<(String, String)> {
 }
 
 /// True when the daemon answered 404 for an image inspection.
-#[allow(dead_code)] // Skeleton: used by `ensure_image` in the Green phase.
 fn is_image_missing(error: &bollard::errors::Error) -> bool {
-    let _ = error;
-    false
+    matches!(
+        error,
+        bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
 }
 
 /// Reference used to inspect the local store: `repo:tag` or `repo@digest`.
-#[allow(dead_code)] // Skeleton: used by `ensure_image` in the Green phase.
 fn local_image_reference(image: &str) -> Result<String> {
-    let _ = image;
-    Ok(String::new())
+    let reference = ImageReference::parse(image)
+        .map_err(|source| RuntimeError::InvalidSpec(source.to_string()))?;
+    let repository = reference.qualified_repository();
+    Ok(match reference.digest() {
+        Some(digest) => format!("{repository}@{digest}"),
+        None => format!("{repository}:{}", reference.tag().unwrap_or(DEFAULT_TAG)),
+    })
 }
 
 fn build_env(env: &HashMap<String, String>) -> Vec<String> {
@@ -1227,204 +1200,5 @@ mod tests {
             error.to_string().contains("REDIS_PASSWORD"),
             "the diagnostic should name the missing key, got: {error}"
         );
-    }
-
-    /// `build_tar_archive` walks the context with `follow_links(false)`, so a
-    /// symlink entry must be read back from the produced tar rather than
-    /// resolved from the source tree: only the archive proves what a build
-    /// actually sends to the daemon.
-    ///
-    /// Symlink creation is a Unix filesystem call; the whole module is
-    /// skipped on Windows rather than left to fail there.
-    #[cfg(unix)]
-    mod symlink_archive {
-        use super::super::build_tar_archive;
-        use std::borrow::Cow;
-        use std::collections::HashMap;
-        use std::io::Read;
-        use std::os::unix::fs::symlink;
-        use std::path::{Path, PathBuf};
-
-        /// A single entry read back from a tar archive: its type, its link
-        /// target when it is a symlink, and its raw content bytes.
-        struct ArchivedEntry {
-            entry_type: tar::EntryType,
-            link_name: Option<PathBuf>,
-            contents: Vec<u8>,
-        }
-
-        /// Parses every entry out of a tar archive built by
-        /// `build_tar_archive`, keyed by its path within the archive.
-        fn read_archive(bytes: &[u8]) -> HashMap<PathBuf, ArchivedEntry> {
-            let mut archive = tar::Archive::new(bytes);
-            let mut entries = HashMap::new();
-            for entry in archive.entries().expect("tar archive is readable") {
-                let mut entry = entry.expect("tar entry is readable");
-                let entry_type = entry.header().entry_type();
-                let link_name = entry
-                    .link_name()
-                    .expect("link name is readable")
-                    .map(Cow::into_owned);
-                let path = entry.path().expect("entry path is readable").into_owned();
-                let mut contents = Vec::new();
-                entry
-                    .read_to_end(&mut contents)
-                    .expect("entry contents are readable");
-                entries.insert(
-                    path,
-                    ArchivedEntry {
-                        entry_type,
-                        link_name,
-                        contents,
-                    },
-                );
-            }
-            entries
-        }
-
-        #[test]
-        fn file_symlink_is_archived_as_a_link_to_its_target() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            std::fs::write(context.path().join("real.txt"), b"real").expect("target written");
-            symlink("real.txt", context.path().join("file_link")).expect("symlink created");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("file_link"))
-                .expect("file_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new("real.txt")));
-
-            let target = entries
-                .get(Path::new("real.txt"))
-                .expect("real.txt is archived");
-            assert_eq!(target.entry_type, tar::EntryType::Regular);
-        }
-
-        #[test]
-        fn directory_symlink_is_archived_as_a_link_and_not_descended() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            std::fs::create_dir(context.path().join("realdir")).expect("realdir created");
-            std::fs::write(context.path().join("realdir").join("a.txt"), b"a")
-                .expect("a.txt written");
-            symlink("realdir", context.path().join("dir_link")).expect("symlink created");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("dir_link"))
-                .expect("dir_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new("realdir")));
-
-            assert!(
-                entries
-                    .keys()
-                    .all(|path| !path.to_string_lossy().starts_with("dir_link/")),
-                "no entry should descend into the linked directory"
-            );
-        }
-
-        #[test]
-        fn symlink_leaving_the_context_is_archived_verbatim() {
-            let parent = tempfile::tempdir().expect("temp dir created");
-            let context_path = parent.path().join("ctx");
-            std::fs::create_dir(&context_path).expect("context dir created");
-
-            let marker = b"outside-context-marker";
-            std::fs::write(parent.path().join("outside.txt"), marker)
-                .expect("outside file written");
-            symlink("../outside.txt", context_path.join("up_link")).expect("symlink created");
-
-            let archive = build_tar_archive(&context_path).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("up_link"))
-                .expect("up_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new("../outside.txt")));
-
-            for entry in entries.values() {
-                assert!(
-                    !entry
-                        .contents
-                        .windows(marker.len())
-                        .any(|window| window == marker),
-                    "outside.txt content must never enter the archive"
-                );
-            }
-        }
-
-        #[test]
-        fn absolute_symlink_is_archived_verbatim() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            let target = "/etc/os-release";
-            symlink(target, context.path().join("abs_link")).expect("symlink created");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("abs_link"))
-                .expect("abs_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new(target)));
-        }
-
-        #[test]
-        fn broken_symlink_is_archived_verbatim() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            symlink("missing.txt", context.path().join("broken_link")).expect("symlink created");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds without error");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("broken_link"))
-                .expect("broken_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new("missing.txt")));
-        }
-
-        #[test]
-        fn dockerignore_excludes_a_symlink_path() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            std::fs::write(context.path().join("real.txt"), b"real").expect("target written");
-            symlink("real.txt", context.path().join("file_link")).expect("symlink created");
-            std::fs::write(context.path().join(".dockerignore"), b"file_link\n")
-                .expect("dockerignore written");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            assert!(
-                !entries.contains_key(Path::new("file_link")),
-                "an ignored symlink must not be archived"
-            );
-            assert!(
-                entries.contains_key(Path::new("real.txt")),
-                "the ignore pattern must not remove the linked file itself"
-            );
-        }
-
-        #[test]
-        fn long_symlink_target_is_archived() {
-            let context = tempfile::tempdir().expect("temp dir created");
-            let target = "a".repeat(150);
-            symlink(&target, context.path().join("long_link")).expect("symlink created");
-
-            let archive = build_tar_archive(context.path()).expect("archive builds");
-            let entries = read_archive(&archive);
-
-            let link = entries
-                .get(Path::new("long_link"))
-                .expect("long_link is archived");
-            assert_eq!(link.entry_type, tar::EntryType::Symlink);
-            assert_eq!(link.link_name.as_deref(), Some(Path::new(target.as_str())));
-        }
     }
 }
