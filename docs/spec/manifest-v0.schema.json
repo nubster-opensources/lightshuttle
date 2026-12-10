@@ -273,7 +273,7 @@
           }
         },
         "dockerfile": {
-          "description": "Path to the Dockerfile within `context`. Defaults to `\"Dockerfile\"`.",
+          "description": "Path to the Dockerfile within `context`. Defaults to `\"Dockerfile\"`.\n\nIt must stay inside `context`. The Dockerfile and the `.dockerignore`\nare always sent to the builder, even when a `.dockerignore` pattern\nlists them. A per-Dockerfile ignore file (`<dockerfile>.dockerignore`)\nis not honoured: only the `.dockerignore` at the root of `context`\napplies.",
           "type": "string",
           "default": "Dockerfile"
         },

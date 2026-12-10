@@ -32,6 +32,12 @@ pub struct DockerfileConfig {
     pub context: String,
 
     /// Path to the Dockerfile within `context`. Defaults to `"Dockerfile"`.
+    ///
+    /// It must stay inside `context`. The Dockerfile and the `.dockerignore`
+    /// are always sent to the builder, even when a `.dockerignore` pattern
+    /// lists them. A per-Dockerfile ignore file (`<dockerfile>.dockerignore`)
+    /// is not honoured: only the `.dockerignore` at the root of `context`
+    /// applies.
     #[serde(default = "default_dockerfile")]
     pub dockerfile: String,
 
