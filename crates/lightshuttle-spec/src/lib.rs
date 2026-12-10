@@ -54,6 +54,7 @@
 mod consumer;
 mod error;
 mod generated_secret;
+mod managed_volume;
 mod process_spec;
 mod published_address;
 mod resource_spec;

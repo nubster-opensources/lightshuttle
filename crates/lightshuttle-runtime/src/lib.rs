@@ -92,7 +92,9 @@
 //! See `docs/spec/manifest-v0.md` in the main repository for the full
 //! manifest specification.
 
-pub use crate::docker::{DockerRuntime, LABEL_PROJECT, LABEL_RESOURCE, ManagedContainer};
+pub use crate::docker::{
+    DockerRuntime, LABEL_MANAGED_VOLUME, LABEL_PROJECT, LABEL_RESOURCE, ManagedContainer,
+};
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;
 pub use crate::lifecycle::{

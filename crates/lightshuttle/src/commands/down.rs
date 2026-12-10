@@ -26,7 +26,11 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 /// and a single pass would leave it, and the network it is attached to,
 /// behind. Containers are removed (not merely stopped) so they release their
 /// network endpoints. Named volumes are preserved throughout.
-pub(crate) async fn run(file: &Path, grace: Duration) -> Result<ExitOutcome> {
+pub(crate) async fn run(
+    file: &Path,
+    grace: Duration,
+    _should_discard_volumes: bool,
+) -> Result<ExitOutcome> {
     let manifest = load_manifest(file)?;
     let project = &manifest.project.name;
 

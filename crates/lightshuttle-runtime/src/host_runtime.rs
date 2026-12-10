@@ -38,6 +38,24 @@ pub struct HostRuntime {
 }
 
 impl HostRuntime {
+    /// Removes every managed data volume of `project`; returns their names.
+    ///
+    /// Without a reachable daemon there is nothing to remove: `Ok(vec![])`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon answers but a volume cannot be
+    /// listed or removed.
+    #[allow(
+        clippy::unused_async,
+        reason = "skeleton body, replaced by the implementation"
+    )]
+    pub async fn discard_managed_volumes(&self, _project: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+impl HostRuntime {
     /// Builds a runtime for the machine, keeping process state under
     /// `state_root`.
     ///

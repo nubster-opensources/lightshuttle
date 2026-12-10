@@ -75,6 +75,10 @@ pub(crate) enum Command {
         /// SIGTERM-to-SIGKILL grace window per container or process.
         #[arg(long, default_value = "10s", value_parser = parse_duration)]
         grace: Duration,
+
+        /// Also delete the data volumes of managed resources.
+        #[arg(long, short = 'v')]
+        volumes: bool,
     },
 
     /// List managed resources and their status.

@@ -141,9 +141,9 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitOutcome> {
             let manifest = resolve_manifest(cli.file.as_deref())?;
             commands::up::run(&manifest, grace, control_port, no_otel, env_file).await
         }
-        Command::Down { grace } => {
+        Command::Down { grace, volumes } => {
             let manifest = resolve_manifest(cli.file.as_deref())?;
-            commands::down::run(&manifest, grace).await
+            commands::down::run(&manifest, grace, volumes).await
         }
         Command::Ps => {
             let manifest = resolve_manifest(cli.file.as_deref())?;

@@ -154,3 +154,57 @@ fn a_host_path_mount_target_survives_in_helm() {
         "the host path was not mounted where the manifest asked:\n{rendered}"
     );
 }
+
+const DEFAULT_POSTGRES: &str = r"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+";
+
+#[test]
+fn default_postgres_exports_a_persistent_claim() {
+    let kubernetes = rendered(&KubernetesEmitter, DEFAULT_POSTGRES);
+    let helm = rendered(&HelmEmitter, DEFAULT_POSTGRES);
+    for (target, text) in [("kubernetes", &kubernetes), ("helm", &helm)] {
+        assert!(
+            text.contains("persistentVolumeClaim"),
+            "{target}: the default data volume is not a claim:\n{text}"
+        );
+        assert!(
+            !text.contains("emptyDir"),
+            "{target}: the default data volume is still an emptyDir:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn default_postgres_exports_a_compose_named_volume() {
+    let compose = rendered(&lightshuttle_export::ComposeEmitter, DEFAULT_POSTGRES);
+    assert!(
+        compose.contains("lightshuttle_shop_db_data"),
+        "compose lost the managed volume:\n{compose}"
+    );
+    assert!(
+        compose.contains("\nvolumes:"),
+        "compose declares no top-level volume:\n{compose}"
+    );
+}
+
+#[test]
+fn underscored_project_still_exports() {
+    let yaml = DEFAULT_POSTGRES.replace("name: shop", "name: my_app");
+    let manifest = Manifest::parse(&yaml).expect("manifest parses");
+    let model = lower(&manifest).expect("lowering succeeds");
+    for emitter in [
+        &KubernetesEmitter as &dyn Emitter,
+        &HelmEmitter as &dyn Emitter,
+    ] {
+        assert!(
+            emitter.emit(&model).is_ok(),
+            "a project name with an underscore must still export"
+        );
+    }
+}

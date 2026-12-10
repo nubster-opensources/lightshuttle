@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::consumer::HOST_GATEWAY_NAME;
+use crate::managed_volume::managed_volume_name;
 use crate::process_spec::ProcessSpec;
 use crate::resource_spec::ResourceSpec;
 use indexmap::IndexMap;
@@ -723,7 +724,11 @@ fn spec_postgres(
         scheme: resolve_scheme(None, POSTGRES_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
-    let volumes = volume_to_binding(c.volume.as_ref(), "/var/lib/postgresql/data");
+    let volumes = volume_to_binding(
+        c.volume.as_ref(),
+        "/var/lib/postgresql/data",
+        &managed_volume_name(project, resource_name),
+    );
 
     let healthcheck = c
         .healthcheck
@@ -826,7 +831,11 @@ fn spec_redis(
         scheme: resolve_scheme(None, REDIS_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
-    let volumes = volume_to_binding(c.volume.as_ref(), "/data");
+    let volumes = volume_to_binding(
+        c.volume.as_ref(),
+        "/data",
+        &managed_volume_name(project, resource_name),
+    );
 
     let healthcheck = c
         .healthcheck
@@ -1020,7 +1029,11 @@ fn spec_dockerfile(
     })
 }
 
-fn volume_to_binding(volume: Option<&Volume>, target: &str) -> Vec<VolumeBinding> {
+fn volume_to_binding(
+    volume: Option<&Volume>,
+    target: &str,
+    _managed_name: &str,
+) -> Vec<VolumeBinding> {
     match volume {
         None | Some(Volume::Boolean(true)) => vec![VolumeBinding {
             source: VolumeSource::Anonymous,

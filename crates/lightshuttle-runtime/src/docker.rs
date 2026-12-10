@@ -529,7 +529,7 @@ impl ResourceRuntime for DockerRuntime {
     }
 
     async fn remove(&self, name: &str) -> Result<()> {
-        let options = RemoveContainerOptionsBuilder::default().force(true).build();
+        let options = remove_options();
         match self.client.remove_container(name, Some(options)).await {
             Ok(())
             | Err(bollard::errors::Error::DockerResponseServerError {
@@ -935,6 +935,45 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + Duration::new(secs, subsec))
 }
 
+/// Docker label marking a volume created for a managed resource.
+pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
+
+/// Options every container removal uses.
+///
+/// The removal is forced and deletes the anonymous volumes of the container.
+/// A named volume is never deleted by this option, so managed data survives.
+fn remove_options() -> bollard::query_parameters::RemoveContainerOptions {
+    RemoveContainerOptionsBuilder::default().force(true).build()
+}
+
+impl DockerRuntime {
+    /// Lists the managed data volumes of `project`, by label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon cannot list volumes.
+    #[allow(
+        clippy::unused_async,
+        reason = "skeleton body, replaced by the implementation"
+    )]
+    pub async fn list_managed_volumes(&self, _project: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Removes one managed volume. An absent volume is `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::RemoveVolume`] when the daemon refuses.
+    #[allow(
+        clippy::unused_async,
+        reason = "skeleton body, replaced by the implementation"
+    )]
+    pub async fn remove_volume(&self, _name: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -969,6 +1008,13 @@ mod tests {
 
         let untagged = local_image_reference("myapp").expect("bare reference resolves");
         assert!(untagged.ends_with("myapp:latest"), "got: {untagged}");
+    }
+
+    #[test]
+    fn remove_options_delete_anonymous_volumes() {
+        let options = super::remove_options();
+        assert!(options.v, "anonymous volumes must go with the container");
+        assert!(options.force);
     }
 
     fn network_for(project: &str) -> String {

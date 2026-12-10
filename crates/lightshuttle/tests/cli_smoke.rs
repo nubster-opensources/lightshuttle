@@ -295,3 +295,81 @@ resources:
         "down must reclaim the orphaned network `lightshuttle-{project}`"
     );
 }
+
+/// Lists the volumes the project's managed resources own, by label.
+fn managed_volumes(project: &str) -> Vec<String> {
+    let output = Command::new("docker")
+        .args([
+            "volume",
+            "ls",
+            "-q",
+            "--filter",
+            &format!("label=lightshuttle.project={project}"),
+            "--filter",
+            "label=lightshuttle.managed-volume=true",
+        ])
+        .output()
+        .expect("docker volume ls runs");
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `down --volumes` after `up` leaves zero managed volume of the project,
+/// while a plain `down` keeps it.
+#[test]
+#[ignore = "requires a running Docker daemon"]
+fn down_volumes_leaves_no_volume_of_the_project() {
+    if !docker_available() {
+        eprintln!("skipping: docker not available");
+        return;
+    }
+
+    let project = unique_project("vol");
+    let _guard = ProjectCleanup::new(project.clone());
+
+    let manifest = format!(
+        r"
+project:
+  name: {project}
+resources:
+  db:
+    redis:
+      version: '7'
+      port: 15470
+"
+    );
+    let manifest_file = write_temp_manifest(&manifest);
+    let path = manifest_file.path().to_str().expect("path is UTF-8");
+
+    let mut up = Command::new(cargo_bin("lightshuttle"))
+        .args(["--file", path, "up"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("lightshuttle up spawns");
+    wait_for_running(&project, "db", Duration::from_secs(60));
+
+    assert_cmd::Command::new(cargo_bin("lightshuttle"))
+        .args(["--file", path, "down"])
+        .assert()
+        .success();
+    assert_eq!(
+        managed_volumes(&project).len(),
+        1,
+        "a plain down must keep the managed volume"
+    );
+
+    assert_cmd::Command::new(cargo_bin("lightshuttle"))
+        .args(["--file", path, "down", "--volumes"])
+        .assert()
+        .success();
+    assert!(
+        managed_volumes(&project).is_empty(),
+        "down --volumes must delete the managed volume"
+    );
+
+    let _ = up.kill();
+    let _ = up.wait();
+}
