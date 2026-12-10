@@ -99,6 +99,21 @@ pub(crate) fn remove(cwd: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the discovery file only when it still holds `url`, the address
+/// this supervisor wrote. Returns whether the file was removed.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "reads the file in the Green phase"
+)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into `up` in the Green phase")
+)]
+pub(crate) fn remove_if_written_by(cwd: &Path, url: &str) -> io::Result<bool> {
+    let _ = (cwd, url);
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +188,40 @@ mod tests {
         // Genuine loopback URLs still pass.
         assert!(is_loopback_url("http://127.0.0.1:8080/"));
         assert!(is_loopback_url("http://[::1]:8080/"));
+    }
+
+    #[test]
+    fn remove_if_written_by_removes_own_url() {
+        let dir = tempdir().expect("tempdir");
+        let url = "http://127.0.0.1:54321/";
+        let written = write(dir.path(), url).expect("write");
+
+        let removed = remove_if_written_by(dir.path(), url).expect("remove");
+
+        assert!(removed);
+        assert!(!written.exists());
+    }
+
+    #[test]
+    fn remove_if_written_by_keeps_a_foreign_url() {
+        let dir = tempdir().expect("tempdir");
+        let written = write(dir.path(), "http://127.0.0.1:2222/").expect("write");
+
+        let removed = remove_if_written_by(dir.path(), "http://127.0.0.1:1111/").expect("remove");
+
+        assert!(!removed);
+        assert_eq!(
+            fs::read_to_string(&written).expect("read"),
+            "http://127.0.0.1:2222/\n"
+        );
+    }
+
+    #[test]
+    fn remove_if_written_by_is_a_noop_when_missing() {
+        let dir = tempdir().expect("tempdir");
+
+        let removed = remove_if_written_by(dir.path(), "http://127.0.0.1:1111/").expect("no error");
+
+        assert!(!removed);
     }
 }

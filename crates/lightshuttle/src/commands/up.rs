@@ -79,6 +79,7 @@ pub(crate) async fn run(
     // not contact the daemon here, so a project made only of `process` resources
     // starts without one running at all.
     let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
+    reclaim_leftovers(&runtime, &manifest.project.name, grace).await?;
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     let manager = manager
         .with_env(env_map)
@@ -148,6 +149,16 @@ pub(crate) async fn run(
 
     stack_result?;
     Ok(ExitOutcome::Success)
+}
+
+/// Reclaims what a dead supervisor left, before anything starts.
+#[expect(
+    clippy::unused_async,
+    reason = "awaits the registry in the Green phase"
+)]
+async fn reclaim_leftovers(runtime: &HostRuntime, project: &str, grace: Duration) -> Result<()> {
+    let _ = (runtime, project, grace);
+    Ok(())
 }
 
 /// Spawn a task that prints where the resources can be reached, once, when

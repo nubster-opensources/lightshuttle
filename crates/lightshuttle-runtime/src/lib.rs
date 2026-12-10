@@ -107,7 +107,8 @@ pub use crate::lifecycle::{
 };
 pub use crate::process::{
     BIND_ADDRESS_VARIABLE, ProcessExit, ProcessLogBuffer, ProcessRecord, ProcessRegistry,
-    ProcessRuntime, RecordedProcess, RunningProcess,
+    ProcessRuntime, RecordedProcess, RunningProcess, SupervisorIdentity, SupervisorLock,
+    SupervisorLockError, SupervisorStatus,
 };
 pub use crate::project_sweep::{
     ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_project,
