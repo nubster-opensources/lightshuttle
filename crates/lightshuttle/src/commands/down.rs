@@ -252,12 +252,37 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
-    use lightshuttle_runtime::ProcessSpec;
+    use lightshuttle_manifest::{PostgresConfig, ResourceKind};
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
+    use lightshuttle_runtime::{FileGeneratedSecretStore, GeneratedSecretStore, ProcessSpec};
 
     use lightshuttle_runtime::{SweepFailure, SweepPassOutcome, SweepReport};
 
-    use super::{ExitOutcome, NO_DAEMON_NOTE, format_pass_line, format_summary, run_with};
+    use super::{
+        ExitOutcome, NO_DAEMON_NOTE, discard_volumes, format_pass_line, format_summary, run_with,
+    };
+
+    /// Without a daemon no volume is removed, so no generated password is
+    /// erased: the next `up` still opens the data.
+    #[tokio::test]
+    async fn discarding_volumes_without_a_daemon_keeps_the_generated_passwords() {
+        let tmp = tempfile::tempdir().expect("temp state root is created");
+        let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
+        let secrets = FileGeneratedSecretStore::for_project(tmp.path(), "keepsecrets");
+        let mut kind = ResourceKind::Postgres(PostgresConfig::default());
+        secrets
+            .pin("keepsecrets", "db", &mut kind, true)
+            .expect("a password is persisted");
+
+        discard_volumes(&runtime, tmp.path(), "keepsecrets")
+            .await
+            .expect("no daemon is not an error");
+
+        assert!(
+            secrets.path().exists(),
+            "the password of data that was not deleted must stay"
+        );
+    }
 
     #[cfg(unix)]
     fn long_running_command() -> Vec<String> {

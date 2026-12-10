@@ -29,9 +29,20 @@ fn docker(arguments: &[&str]) -> (bool, String) {
     )
 }
 
-fn dangling_volume_count() -> usize {
-    let (_, listed) = docker(&["volume", "ls", "-q", "-f", "dangling=true"]);
-    listed.lines().filter(|line| !line.is_empty()).count()
+/// Names of the volumes mounted on `container` that this tool did not name:
+/// the anonymous ones the daemon creates for an image `VOLUME`.
+fn anonymous_volumes_of(container: &str) -> Vec<String> {
+    let (_, listed) = docker(&[
+        "inspect",
+        "-f",
+        "{{range .Mounts}}{{.Name}}\n{{end}}",
+        container,
+    ]);
+    listed
+        .lines()
+        .filter(|name| !name.is_empty() && !name.starts_with("lightshuttle_"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn spec_of(project: &str, yaml_resource: &str) -> ResourceSpec {
@@ -130,21 +141,23 @@ async fn up_and_down_cycles_leave_no_dangling_volume() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     let yaml = "    postgres:\n      version: '16'\n      password: pw\n      port: 15451\n";
 
-    let before = dangling_volume_count();
+    let mut anonymous = Vec::new();
     for _ in 0..CYCLES {
         let id = runtime.start(&spec_of(&project, yaml)).await.expect("up");
         wait_until_ready(&container, &["pg_isready", "-U", "postgres"]).await;
+        anonymous.extend(anonymous_volumes_of(&container));
         runtime
             .stop(&id, Duration::from_secs(5))
             .await
             .expect("stop");
         runtime.remove(&container).await.expect("down");
     }
-    assert_eq!(
-        dangling_volume_count(),
-        before,
-        "a dangling volume was left behind by an up/down cycle"
-    );
+    for name in &anonymous {
+        assert!(
+            !docker(&["volume", "inspect", name]).0,
+            "the anonymous volume {name} was left behind by an up/down cycle"
+        );
+    }
 }
 
 #[tokio::test]

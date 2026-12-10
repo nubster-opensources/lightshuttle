@@ -25,7 +25,7 @@ fn down_without_flag_keeps_volumes() {
 }
 
 #[test]
-fn down_volumes_without_daemon_is_not_an_error() {
+fn down_volumes_on_a_project_with_no_volume_is_not_an_error() {
     let mut manifest = tempfile::Builder::new()
         .suffix(".yml")
         .tempfile()
@@ -37,11 +37,10 @@ fn down_volumes_without_daemon_is_not_an_error() {
         .expect("manifest written");
     Command::cargo_bin("lightshuttle")
         .expect("binary built")
-        .env("DOCKER_HOST", "tcp://127.0.0.1:1")
         .arg("--file")
         .arg(manifest.path())
         .args(["down", "--volumes"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("note:"));
+        .stdout(predicate::str::contains("removed volume").not());
 }
