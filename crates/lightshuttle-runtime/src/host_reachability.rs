@@ -69,6 +69,21 @@ impl HostReachability {
         }
     }
 
+    /// Alias for a container that must start whatever the network reports.
+    ///
+    /// A container never depends on the project gateway to start: when a bare
+    /// engine reports a network without an IPv4 gateway, the container keeps
+    /// the engine `host-gateway` alias, exactly as before the gateway was
+    /// read. Only a native process, which has to bind somewhere, treats the
+    /// missing gateway as an error.
+    pub(crate) fn container_host_alias_or_default(
+        decision: Result<Self, MissingGateway>,
+    ) -> String {
+        decision
+            .unwrap_or(Self::LoopbackOnly)
+            .container_host_alias()
+    }
+
     /// `extra_hosts` entry given to every container of the project.
     pub(crate) fn container_host_alias(self) -> String {
         let target = match self {
@@ -149,6 +164,24 @@ mod tests {
         assert_eq!(
             HostReachability::decide(false, None, true),
             Err(MissingGateway)
+        );
+    }
+
+    #[test]
+    fn a_container_falls_back_to_the_engine_alias_when_the_gateway_is_missing() {
+        let decision = HostReachability::decide(false, None, true);
+        assert_eq!(
+            HostReachability::container_host_alias_or_default(decision),
+            "host.docker.internal:host-gateway"
+        );
+    }
+
+    #[test]
+    fn a_container_keeps_the_project_gateway_alias_when_it_is_known() {
+        let decision = HostReachability::decide(false, Some(gateway(172, 18, 0, 1)), true);
+        assert_eq!(
+            HostReachability::container_host_alias_or_default(decision),
+            "host.docker.internal:172.18.0.1"
         );
     }
 }

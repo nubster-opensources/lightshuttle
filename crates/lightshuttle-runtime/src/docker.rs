@@ -105,39 +105,47 @@ impl DockerRuntime {
     /// the alias every container receives, so the two cannot diverge. Without
     /// a project network nothing is asking to reach the process and the
     /// loopback is the most closed address that meets the need.
-    async fn host_reachability(&self, project: &str) -> Result<HostReachability> {
+    async fn host_reachability(
+        &self,
+        project: &str,
+    ) -> Result<std::result::Result<HostReachability, MissingGateway>> {
         let name = network_name(project)?;
         let (project_gateway, has_project_network) =
-            match self.client.inspect_network(&name, None).await {
-                Ok(existing) => (project_network_gateway(&existing), true),
-                Err(bollard::errors::Error::DockerResponseServerError {
-                    status_code: 404, ..
-                }) => (None, false),
-                Err(source) => return Err(RuntimeError::NetworkCreate { name, source }),
-            };
+            probe_project_network(self.client.inspect_network(&name, None).await)
+                .map_err(|source| RuntimeError::NetworkCreate { name, source })?;
 
-        // Measured on 2026-09-26: a Docker Desktop daemon reports
-        // `Docker Desktop` here, on Windows as on macOS. `OSType` does not
-        // discriminate, because Desktop runs a Linux virtual machine and
-        // reports `linux` too. A daemon that does not identify itself as
-        // Desktop is treated as a bare Linux engine: if that guess is wrong
-        // the bind fails loudly instead of leaving the process unreachable.
-        let is_docker_desktop = self
-            .client
-            .info()
-            .await
-            .map_err(RuntimeError::Connect)?
-            .operating_system
-            .as_deref()
-            .is_some_and(|system| system.contains("Docker Desktop"));
+        let is_docker_desktop = is_docker_desktop(
+            self.client
+                .info()
+                .await
+                .map_err(RuntimeError::Connect)?
+                .operating_system
+                .as_deref(),
+        );
 
-        HostReachability::decide(is_docker_desktop, project_gateway, has_project_network).map_err(
-            |MissingGateway| {
+        Ok(HostReachability::decide(
+            is_docker_desktop,
+            project_gateway,
+            has_project_network,
+        ))
+    }
+
+    /// Address a native process of `project` binds to.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`RuntimeError::InvalidSpec`] when a bare engine reports a
+    /// project network with no IPv4 gateway: a process then has nothing to
+    /// bind to that a container could reach.
+    async fn bind_address_for(&self, project: &str) -> Result<IpAddr> {
+        self.host_reachability(project)
+            .await?
+            .map(HostReachability::process_bind_address)
+            .map_err(|MissingGateway| {
                 RuntimeError::InvalidSpec(format!(
-                    "the project network `{name}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
+                    "the project network of `{project}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
                 ))
-            },
-        )
+            })
     }
 
     /// Connect to the local Docker daemon using the platform default transport.
@@ -403,10 +411,7 @@ impl ResourceRuntime for DockerRuntime {
     }
 
     async fn process_bind_address(&self, project: &str) -> Result<IpAddr> {
-        Ok(self
-            .host_reachability(project)
-            .await?
-            .process_bind_address())
+        self.bind_address_for(project).await
     }
 
     async fn start(&self, spec: &ResourceSpec) -> Result<ResourceId> {
@@ -454,10 +459,9 @@ impl ResourceRuntime for DockerRuntime {
             endpoints_config: Some(endpoints),
         };
 
-        let host_alias = self
-            .host_reachability(&spec.project)
-            .await?
-            .container_host_alias();
+        let host_alias = HostReachability::container_host_alias_or_default(
+            self.host_reachability(&spec.project).await?,
+        );
         let host_config = build_host_config(&spec.ports, &spec.volumes, &host_alias);
         let exposed_ports = build_exposed_ports(&spec.ports);
         let env = build_env(&spec.env);
@@ -779,6 +783,35 @@ fn build_exposed_ports(ports: &[PortBinding]) -> Vec<String> {
 /// manifest that needs a broader bind must request it explicitly via
 /// the `address:host:container` port mapping form.
 const DEFAULT_HOST_BIND_ADDRESS: &str = "127.0.0.1";
+
+/// Reads what a network inspection says about the project network: its IPv4
+/// gateway, and whether the network exists at all.
+///
+/// A 404 means the network is not created yet, which is a normal state before
+/// the first container starts; any other failure is a daemon problem.
+fn probe_project_network(
+    inspected: std::result::Result<bollard::models::NetworkInspect, bollard::errors::Error>,
+) -> std::result::Result<(Option<IpAddr>, bool), bollard::errors::Error> {
+    match inspected {
+        Ok(existing) => Ok((project_network_gateway(&existing), true)),
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => Ok((None, false)),
+        Err(source) => Err(source),
+    }
+}
+
+/// Whether the daemon identifies itself as Docker Desktop.
+///
+/// Measured on 2026-09-26: a Docker Desktop daemon reports `Docker Desktop`
+/// as its operating system, on Windows as on macOS. `OSType` does not
+/// discriminate, because Desktop runs a Linux virtual machine and reports
+/// `linux` too. A daemon that does not identify itself as Desktop is treated
+/// as a bare Linux engine: if that guess is wrong the bind fails loudly
+/// instead of leaving the process unreachable.
+fn is_docker_desktop(operating_system: Option<&str>) -> bool {
+    operating_system.is_some_and(|system| system.contains("Docker Desktop"))
+}
 
 /// Gateway address of a project network, as the daemon reports it.
 ///
@@ -1119,6 +1152,59 @@ mod tests {
             config.extra_hosts.as_deref(),
             Some([TEST_ALIAS.to_owned()].as_slice())
         );
+    }
+
+    fn network_with_gateway(gateway: Option<&str>) -> bollard::models::NetworkInspect {
+        bollard::models::NetworkInspect {
+            ipam: Some(bollard::models::Ipam {
+                config: Some(vec![bollard::models::IpamConfig {
+                    gateway: gateway.map(str::to_owned),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn server_error(status_code: u16) -> bollard::errors::Error {
+        bollard::errors::Error::DockerResponseServerError {
+            status_code,
+            message: "test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_existing_network_reports_its_gateway() {
+        let probe = super::probe_project_network(Ok(network_with_gateway(Some("172.18.0.1"))))
+            .expect("an existing network is probed");
+        assert_eq!(probe, (Some("172.18.0.1".parse().expect("valid")), true));
+    }
+
+    #[test]
+    fn an_existing_network_without_gateway_is_still_present() {
+        let probe = super::probe_project_network(Ok(network_with_gateway(None)))
+            .expect("an existing network is probed");
+        assert_eq!(probe, (None, true));
+    }
+
+    #[test]
+    fn a_missing_network_is_absent_not_an_error() {
+        let probe = super::probe_project_network(Err(server_error(404)))
+            .expect("a 404 means the network does not exist yet");
+        assert_eq!(probe, (None, false));
+    }
+
+    #[test]
+    fn any_other_daemon_failure_is_propagated() {
+        assert!(super::probe_project_network(Err(server_error(500))).is_err());
+    }
+
+    #[test]
+    fn docker_desktop_is_recognised_by_the_operating_system_label() {
+        assert!(super::is_docker_desktop(Some("Docker Desktop")));
+        assert!(!super::is_docker_desktop(Some("Ubuntu 24.04 LTS")));
+        assert!(!super::is_docker_desktop(None));
     }
 
     #[test]
