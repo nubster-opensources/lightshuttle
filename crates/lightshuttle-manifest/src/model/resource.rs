@@ -234,47 +234,14 @@ impl ResourceKind {
         out
     }
 
-    /// Interpolatable strings that become container environment variables or
-    /// command arguments at runtime: environment and secret values, the
-    /// command, and the connection parameters of a managed resource.
-    ///
-    /// This is the narrower scope that `secrets check` and the `up` preflight
-    /// report against. Image references, volume mappings, the working directory,
-    /// build inputs and healthcheck commands are deliberately excluded: an
-    /// `${env.*}` reference there is resolved at start time but is not surfaced
-    /// as a required secret (regression guard F3).
+    /// Every interpolatable string of this resource, in the order of the
+    /// canonical field walk. Same fields as [`Self::interpolate_in_place`], so
+    /// the `secrets check` report and the `up` preflight cover every
+    /// reference the runtime will resolve (#452). Kept for API compatibility;
+    /// it is equivalent to [`Self::interpolatable_strings`].
     #[must_use]
     pub fn environment_reference_strings(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        match self {
-            Self::Container(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.secrets.values().cloned());
-                if let Some(command) = &c.command {
-                    out.extend(command_strings(command));
-                }
-            }
-            Self::Dockerfile(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.secrets.values().cloned());
-                if let Some(command) = &c.command {
-                    out.extend(command_strings(command));
-                }
-            }
-            Self::Postgres(c) => {
-                out.extend(c.password.clone());
-                out.extend(c.user.clone());
-                out.extend(c.database.clone());
-            }
-            Self::Redis(c) => {
-                out.extend(c.password.clone());
-            }
-            Self::Process(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.command.iter().cloned());
-            }
-        }
-        out
+        self.interpolatable_strings()
     }
 
     /// Resolve every interpolatable field in place, using `interpolator` to
@@ -353,13 +320,6 @@ fn command_fields_mut(command: &mut Command) -> Vec<&mut String> {
     match command {
         Command::Single(s) => vec![s],
         Command::Args(args) => args.iter_mut().collect(),
-    }
-}
-
-fn command_strings(command: &Command) -> Vec<String> {
-    match command {
-        Command::Single(s) => vec![s.clone()],
-        Command::Args(args) => args.clone(),
     }
 }
 
@@ -629,6 +589,122 @@ resources:
                 kind.implicit_dependencies().is_empty(),
                 "a volume must not create an implicit dependency, got {:?}",
                 kind.implicit_dependencies()
+            );
+        }
+    }
+
+    const ISSUE_CONTAINER: &str = r#"
+project:
+  name: app
+resources:
+  app:
+    container:
+      image: "app:${env.ZZ_TAG}"
+      working_dir: "${env.ZZ_WD}"
+      entrypoint: ["${env.ZZ_ENTRY}"]
+      healthcheck:
+        test: ["CMD", "${env.ZZ_HC}"]
+      env:
+        X: "${env.ZZ_ENVVAR}"
+"#;
+
+    const FULL_POSTGRES: &str = r#"
+project:
+  name: app
+resources:
+  db:
+    postgres:
+      password: "${env.PG_PASSWORD}"
+      user: "${env.PG_USER}"
+      database: "appdb"
+      healthcheck:
+        test: ["CMD", "${env.PG_PROBE}"]
+"#;
+
+    const FULL_REDIS: &str = r#"
+project:
+  name: app
+resources:
+  cache:
+    redis:
+      password: "${env.REDIS_PASSWORD}"
+      healthcheck:
+        test: ["CMD", "${env.REDIS_PROBE}"]
+"#;
+
+    const FULL_PROCESS: &str = r#"
+project:
+  name: app
+resources:
+  worker:
+    process:
+      command: ["node", "${env.SCRIPT}"]
+      env:
+        MODE: "${env.MODE}"
+"#;
+
+    fn sorted(mut values: Vec<String>) -> Vec<String> {
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn environment_reference_strings_matches_interpolatable_strings_for_every_kind() {
+        for (yaml, name) in [
+            (FULL_CONTAINER, "app"),
+            (FULL_DOCKERFILE, "builder"),
+            (FULL_POSTGRES, "db"),
+            (FULL_REDIS, "cache"),
+            (FULL_PROCESS, "worker"),
+        ] {
+            let manifest = Manifest::parse(yaml).expect("manifest parses");
+            let kind = &manifest.resources[name];
+            assert_eq!(
+                sorted(kind.environment_reference_strings()),
+                sorted(kind.interpolatable_strings()),
+                "the preflight list must equal the canonical walk for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_reference_strings_includes_image_working_dir_entrypoint_and_healthcheck() {
+        let manifest = Manifest::parse(ISSUE_CONTAINER).expect("manifest parses");
+        let strings = manifest.resources["app"].environment_reference_strings();
+
+        for needle in [
+            "${env.ZZ_TAG}",
+            "${env.ZZ_WD}",
+            "${env.ZZ_ENTRY}",
+            "${env.ZZ_HC}",
+            "${env.ZZ_ENVVAR}",
+        ] {
+            assert!(
+                strings.iter().any(|s| s.contains(needle)),
+                "{needle} must be listed for the preflight, got {strings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_reference_strings_never_lists_a_volume() {
+        use crate::model::{ContainerConfig, DockerfileConfig, ResourceKind};
+
+        let mut container = ContainerConfig::new("alpine".to_owned());
+        container.volumes = vec!["${env.X}:/x".to_owned(), "./data:/app".to_owned()];
+        let mut dockerfile = DockerfileConfig::new(".".to_owned());
+        dockerfile.volumes = vec!["${env.X}:/x".to_owned(), "./data:/app".to_owned()];
+
+        for kind in [
+            ResourceKind::Container(container),
+            ResourceKind::Dockerfile(dockerfile),
+        ] {
+            let strings = kind.environment_reference_strings();
+            assert!(
+                strings
+                    .iter()
+                    .all(|s| !s.ends_with(":/x") && s != "./data:/app"),
+                "a volume must never be listed, got {strings:?}"
             );
         }
     }
