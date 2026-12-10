@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use lightshuttle_runtime::{
-    HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport,
-    sweep_project_observed,
+    FileGeneratedSecretStore, HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome,
+    SweepPolicy, SweepReport, sweep_project_observed,
 };
 use tracing::{info, warn};
 
@@ -25,17 +25,41 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 /// starting the stack can create a container right after the first listing,
 /// and a single pass would leave it, and the network it is attached to,
 /// behind. Containers are removed (not merely stopped) so they release their
-/// network endpoints. Named volumes are preserved throughout.
+/// network endpoints. Named volumes are preserved unless
+/// `should_discard_volumes` is set, in which case the data volumes this tool
+/// created for the project are deleted once every container is gone, together
+/// with the generated passwords that belonged to that data.
 pub(crate) async fn run(
     file: &Path,
     grace: Duration,
-    _should_discard_volumes: bool,
+    should_discard_volumes: bool,
 ) -> Result<ExitOutcome> {
     let manifest = load_manifest(file)?;
     let project = &manifest.project.name;
 
-    let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
-    run_with(&runtime, project, grace).await
+    let base_dir = super::manifest_base_dir(file);
+    let runtime = HostRuntime::connect(&base_dir)?;
+    let outcome = run_with(&runtime, project, grace).await?;
+    if should_discard_volumes && matches!(outcome, ExitOutcome::Success) {
+        discard_volumes(&runtime, &base_dir, project).await?;
+    }
+    Ok(outcome)
+}
+
+/// Deletes the managed data volumes of `project` and, when a daemon answered,
+/// the passwords generated for them. Only volume names are printed.
+async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) -> Result<()> {
+    let removed = runtime.discard_managed_volumes(project).await?;
+    for name in &removed {
+        info!(volume = name.as_str(), "removed volume");
+        println!("removed volume {name}");
+    }
+    // Without a daemon the volumes are still there: keeping their password is
+    // what lets the next `up` open them.
+    if runtime.list_managed(project).await.is_ok() {
+        FileGeneratedSecretStore::for_project(base_dir, project).erase()?;
+    }
+    Ok(())
 }
 
 /// The body of [`run`], over a runtime the caller built.

@@ -24,7 +24,7 @@ services:
     ports:
     - 127.0.0.1:6379:6379
     volumes:
-    - /data
+    - lightshuttle_shop_cache_data:/data
     command:
     - redis-server
     healthcheck:
@@ -57,3 +57,4 @@ services:
     image: alpine:3.20
 volumes:
   dbdata: {}
+  lightshuttle_shop_cache_data: {}

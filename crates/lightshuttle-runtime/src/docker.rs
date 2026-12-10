@@ -46,12 +46,13 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::models::{
     ContainerCreateBody, ContainerSummaryStateEnum, EndpointSettings, HealthConfig, HostConfig,
-    NetworkCreateRequest, NetworkingConfig, PortBinding as BollardPortBinding,
+    NetworkCreateRequest, NetworkingConfig, PortBinding as BollardPortBinding, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, BuilderVersion, CreateContainerOptionsBuilder,
-    CreateImageOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StartContainerOptions, StopContainerOptionsBuilder,
+    CreateImageOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+    StopContainerOptionsBuilder,
 };
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -67,7 +68,8 @@ use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
 use lightshuttle_spec::{
-    Argument, HealthcheckSpec, ImageSource, PortBinding, ResourceSpec, VolumeBinding, VolumeSource,
+    Argument, HealthcheckSpec, ImageSource, MANAGED_VOLUME_PREFIX, PortBinding, ResourceSpec,
+    VolumeBinding, VolumeSource,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -445,6 +447,8 @@ impl ResourceRuntime for DockerRuntime {
         };
 
         self.ensure_project_network(&spec.project).await?;
+        self.ensure_managed_volumes(&spec.project, &spec.volumes)
+            .await?;
 
         let net = network_name(&spec.project)?;
         let mut endpoints = HashMap::new();
@@ -943,7 +947,10 @@ pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
 /// The removal is forced and deletes the anonymous volumes of the container.
 /// A named volume is never deleted by this option, so managed data survives.
 fn remove_options() -> bollard::query_parameters::RemoveContainerOptions {
-    RemoveContainerOptionsBuilder::default().force(true).build()
+    RemoveContainerOptionsBuilder::default()
+        .force(true)
+        .v(true)
+        .build()
 }
 
 impl DockerRuntime {
@@ -952,12 +959,34 @@ impl DockerRuntime {
     /// # Errors
     ///
     /// Returns an error when the daemon cannot list volumes.
-    #[allow(
-        clippy::unused_async,
-        reason = "skeleton body, replaced by the implementation"
-    )]
-    pub async fn list_managed_volumes(&self, _project: &str) -> Result<Vec<String>> {
-        Ok(Vec::new())
+    pub async fn list_managed_volumes(&self, project: &str) -> Result<Vec<String>> {
+        let mut filters: HashMap<String, Vec<String>> = HashMap::new();
+        filters.insert(
+            "label".to_owned(),
+            vec![
+                format!("{LABEL_PROJECT}={project}"),
+                format!("{LABEL_MANAGED_VOLUME}=true"),
+            ],
+        );
+        let options = ListVolumesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let listing = self
+            .client
+            .list_volumes(Some(options))
+            .await
+            .map_err(|source| RuntimeError::Inspect {
+                id: format!("volumes of project={project}"),
+                source,
+            })?;
+        let mut names: Vec<String> = listing
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|volume| volume.name)
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     /// Removes one managed volume. An absent volume is `Ok`.
@@ -965,11 +994,48 @@ impl DockerRuntime {
     /// # Errors
     ///
     /// Returns [`RuntimeError::RemoveVolume`] when the daemon refuses.
-    #[allow(
-        clippy::unused_async,
-        reason = "skeleton body, replaced by the implementation"
-    )]
-    pub async fn remove_volume(&self, _name: &str) -> Result<()> {
+    pub async fn remove_volume(&self, name: &str) -> Result<()> {
+        match self
+            .client
+            .remove_volume(name, None::<bollard::query_parameters::RemoveVolumeOptions>)
+            .await
+        {
+            Ok(())
+            | Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(source) => Err(RuntimeError::RemoveVolume {
+                name: name.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// Creates, with the labels that make it discoverable, every managed
+    /// volume `volumes` binds. A volume that already exists is kept as it is,
+    /// so the data survives; a bind to a plain `name:target` would create it
+    /// without labels.
+    async fn ensure_managed_volumes(&self, project: &str, volumes: &[VolumeBinding]) -> Result<()> {
+        for binding in volumes {
+            let VolumeSource::Named(name) = &binding.source else {
+                continue;
+            };
+            if !name.starts_with(MANAGED_VOLUME_PREFIX) {
+                continue;
+            }
+            let mut labels = HashMap::new();
+            labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
+            labels.insert(LABEL_MANAGED_VOLUME.to_owned(), "true".to_owned());
+            let request = VolumeCreateRequest {
+                name: Some(name.clone()),
+                labels: Some(labels),
+                ..Default::default()
+            };
+            self.client
+                .create_volume(request)
+                .await
+                .map_err(RuntimeError::Start)?;
+        }
         Ok(())
     }
 }

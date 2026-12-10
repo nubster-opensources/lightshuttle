@@ -1,7 +1,7 @@
 //! Naming of the data volume LightShuttle manages for a resource.
 
 /// Prefix of every volume the runtime creates for a managed resource.
-pub(crate) const MANAGED_VOLUME_PREFIX: &str = "lightshuttle_";
+pub const MANAGED_VOLUME_PREFIX: &str = "lightshuttle_";
 
 /// Deterministic name of the data volume of a managed resource:
 /// `lightshuttle_<project>_<resource>_data`.
@@ -9,8 +9,8 @@ pub(crate) const MANAGED_VOLUME_PREFIX: &str = "lightshuttle_";
 /// The prefix keeps the name apart from a volume another tool created, and
 /// the project keeps two stacks apart, since a named volume is global to the
 /// daemon.
-pub(crate) fn managed_volume_name(_project: &str, _resource: &str) -> String {
-    String::from(MANAGED_VOLUME_PREFIX)
+pub(crate) fn managed_volume_name(project: &str, resource: &str) -> String {
+    format!("{MANAGED_VOLUME_PREFIX}{project}_{resource}_data")
 }
 
 #[cfg(test)]

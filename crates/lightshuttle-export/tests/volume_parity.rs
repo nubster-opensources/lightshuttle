@@ -11,11 +11,13 @@
 
 use lightshuttle_export::{Emitter, ExportArtifacts, HelmEmitter, KubernetesEmitter, lower};
 use lightshuttle_manifest::Manifest;
+use lightshuttle_spec::VolumeSource;
 
 /// One stack carrying all three volume sources at once: a named volume, a
-/// host path, and the anonymous volume a `postgres` resource resolves to when
-/// it persists without naming its volume. `volume: false` is not that case:
-/// it declares no volume at all, so the data stays in the container layer.
+/// host path, and an anonymous volume. A manifest can no longer produce an
+/// anonymous volume (the default data volume of `postgres` is a managed named
+/// volume), so [`rendered_with_anonymous_data`] turns the `db` data volume into
+/// one after lowering, the way a third-party model could carry it.
 const EVERY_VOLUME_SOURCE: &str = r"
 project:
   name: shop
@@ -44,12 +46,34 @@ fn rendered(emitter: &impl Emitter, yaml: &str) -> String {
         .join("\n")
 }
 
+/// Like [`rendered`], but the `db` data volume is made anonymous first.
+fn rendered_with_anonymous_data(emitter: &impl Emitter, yaml: &str) -> String {
+    let manifest = Manifest::parse(yaml).expect("manifest parses");
+    let mut model = lower(&manifest).expect("lowering succeeds");
+    for service in model
+        .services
+        .iter_mut()
+        .filter(|service| service.spec.resource == "db")
+    {
+        for binding in &mut service.spec.volumes {
+            binding.source = VolumeSource::Anonymous;
+        }
+    }
+    let artifacts: ExportArtifacts = emitter.emit(&model).expect("emit succeeds");
+    artifacts
+        .files
+        .iter()
+        .map(|file| file.contents.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn kubernetes() -> String {
-    rendered(&KubernetesEmitter, EVERY_VOLUME_SOURCE)
+    rendered_with_anonymous_data(&KubernetesEmitter, EVERY_VOLUME_SOURCE)
 }
 
 fn helm() -> String {
-    rendered(&HelmEmitter, EVERY_VOLUME_SOURCE)
+    rendered_with_anonymous_data(&HelmEmitter, EVERY_VOLUME_SOURCE)
 }
 
 /// Counts how many times a marker occurs, so a target that emits a volume

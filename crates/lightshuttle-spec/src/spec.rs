@@ -1032,11 +1032,11 @@ fn spec_dockerfile(
 fn volume_to_binding(
     volume: Option<&Volume>,
     target: &str,
-    _managed_name: &str,
+    managed_name: &str,
 ) -> Vec<VolumeBinding> {
     match volume {
         None | Some(Volume::Boolean(true)) => vec![VolumeBinding {
-            source: VolumeSource::Anonymous,
+            source: VolumeSource::Named(managed_name.to_owned()),
             target: target.to_owned(),
         }],
         Some(Volume::Boolean(false)) => Vec::new(),

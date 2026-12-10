@@ -68,6 +68,21 @@ impl FileGeneratedSecretStore {
         &self.path
     }
 
+    /// Deletes the persisted passwords of the project, for the `down
+    /// --volumes` that also deletes the data they belong to. An absent file
+    /// is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file exists but cannot be removed.
+    pub fn erase(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(self.failure(&format!("cannot remove the file: {source}"))),
+        }
+    }
+
     /// Builds the error reported for any failure touching the file. The
     /// reason is a fixed sentence: it never echoes parsed content.
     fn failure(&self, reason: &str) -> RuntimeError {
