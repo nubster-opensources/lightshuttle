@@ -26,10 +26,10 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static TEMPORARY_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// How many times an open or a replacement refused by the platform is attempted again.
-const REPLACE_RETRY_LIMIT: u32 = 10;
+pub(super) const REPLACE_RETRY_LIMIT: u32 = 10;
 
 /// Pause between two attempts to open or replace the registry file.
-const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(5);
+pub(super) const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(5);
 
 /// Takes the in-process write lock.
 ///

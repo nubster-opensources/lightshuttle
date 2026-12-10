@@ -223,6 +223,9 @@ jobs:
       # would report green without running anything.
       - if: matrix.os != 'windows-latest'
         run: cargo test -p lightshuttle --test process_lifecycle -- --ignored --nocapture
+      # One supervisor per project: the refusal and the takeover run on every
+      # OS, the cases needing a signal are `cfg(unix)` inside the file.
+      - run: cargo test -p lightshuttle --test up_lock -- --ignored --nocapture
       - if: matrix.os != 'windows-latest'
         run: cargo test -p lightshuttle --test up_signal_cleanup -- --ignored --nocapture
       # Real container boot: Linux is the only runner with a Docker daemon.

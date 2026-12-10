@@ -7,10 +7,14 @@
 //! holder.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use super::launcher;
+use super::registry::{REPLACE_RETRY_DELAY, REPLACE_RETRY_LIMIT, STATE_DIR_NAME};
 
 /// File name of the supervisor lock inside the project state directory.
 pub(crate) const LOCK_FILE_NAME: &str = "up.lock";
@@ -73,6 +77,74 @@ pub struct SupervisorLock {
     identity: SupervisorIdentity,
 }
 
+/// How long a takeover guard may exist before it is considered abandoned.
+const TAKEOVER_GUARD_MAX_AGE: Duration = Duration::from_secs(10);
+
+/// Upper bound on the time `acquire` spends waiting on concurrent contenders.
+const ACQUIRE_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Pause between two attempts when another contender is mid-takeover.
+const CONTENTION_DELAY: Duration = Duration::from_millis(5);
+
+/// Makes the name of each temporary file unique within this process.
+static TEMPORARY_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// What the lock file holds at one instant.
+enum Observed {
+    /// No lock file.
+    Absent,
+    /// A lock file naming a supervisor that is still running.
+    Live(SupervisorIdentity),
+    /// A lock file nobody holds: dead holder, recycled number or garbage.
+    Stale,
+}
+
+/// Exclusive right to remove a stale lock, held by one contender at a time.
+///
+/// Only the holder of the guard may delete the lock file of another process,
+/// and only after reading it again. A live lock is therefore never removed by
+/// a contender that judged an older, stale content.
+struct TakeoverGuard {
+    path: PathBuf,
+}
+
+impl TakeoverGuard {
+    /// Tries to create the guard. `None` when another contender holds it.
+    fn try_create(lock_path: &Path) -> Result<Option<Self>, SupervisorLockError> {
+        let path = sibling(lock_path, "takeover");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => Ok(Some(Self { path })),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                discard_abandoned_guard(&path);
+                Ok(None)
+            }
+            Err(source) => Err(io_error(&path, &source)),
+        }
+    }
+}
+
+impl Drop for TakeoverGuard {
+    fn drop(&mut self) {
+        remove_with_retry(&self.path).ok();
+    }
+}
+
+/// Removes a guard left by a contender that died while holding it.
+fn discard_abandoned_guard(path: &Path) {
+    let is_abandoned = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > TAKEOVER_GUARD_MAX_AGE);
+    if is_abandoned {
+        remove_with_retry(path).ok();
+    }
+}
+
 impl SupervisorLock {
     /// Takes the lock of `project` under `root` (the manifest directory).
     ///
@@ -85,18 +157,41 @@ impl SupervisorLock {
     /// the project, [`SupervisorLockError::Io`] when the file cannot be
     /// handled.
     pub fn acquire(root: &Path, project: &str) -> Result<Self, SupervisorLockError> {
-        let pid = std::process::id();
-        Ok(Self {
-            path: root
-                .join(".lightshuttle")
-                .join(project)
-                .join(LOCK_FILE_NAME),
-            identity: SupervisorIdentity {
-                pid,
-                started_at_epoch_seconds: launcher::started_at_epoch_seconds(pid).unwrap_or(0),
-                control_url: None,
-            },
-        })
+        let path = lock_path(root, project);
+        let identity = own_identity(&path)?;
+        let deadline = Instant::now() + ACQUIRE_DEADLINE;
+        loop {
+            match observe(&path)? {
+                Observed::Live(holder) => {
+                    return Err(SupervisorLockError::AlreadyRunning {
+                        project: project.to_owned(),
+                        pid: holder.pid,
+                        control_url: holder.control_url,
+                    });
+                }
+                Observed::Absent => {
+                    if create_exclusively(&path, &identity)? {
+                        return Ok(Self { path, identity });
+                    }
+                }
+                Observed::Stale => {
+                    if let Some(guard) = TakeoverGuard::try_create(&path)? {
+                        if matches!(observe(&path)?, Observed::Stale) {
+                            remove_with_retry(&path).map_err(|source| io_error(&path, &source))?;
+                        }
+                        drop(guard);
+                        continue;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(SupervisorLockError::Io {
+                    path,
+                    reason: "gave up waiting on concurrent supervisors".to_owned(),
+                });
+            }
+            std::thread::sleep(CONTENTION_DELAY);
+        }
     }
 
     /// Records the control plane address in the lock, for the next `up` to
@@ -107,7 +202,14 @@ impl SupervisorLock {
     /// [`SupervisorLockError::Io`] when the lock file cannot be rewritten.
     pub fn publish_control_url(&mut self, url: &str) -> Result<(), SupervisorLockError> {
         self.identity.control_url = Some(url.to_owned());
-        Ok(())
+        if !self.is_still_ours() {
+            return Ok(());
+        }
+        let temporary = write_temporary(&self.path, &self.identity)?;
+        replace_with_retry(&temporary, &self.path).map_err(|source| {
+            remove_with_retry(&temporary).ok();
+            io_error(&self.path, &source)
+        })
     }
 
     /// Identity written in the lock.
@@ -122,7 +224,7 @@ impl SupervisorLock {
     ///
     /// [`SupervisorLockError::Io`] when the lock file cannot be removed.
     pub fn release(self) -> Result<(), SupervisorLockError> {
-        Ok(())
+        self.remove_if_ours()
     }
 
     /// Reads the holder of `project`'s lock without taking or changing
@@ -136,14 +238,172 @@ impl SupervisorLock {
         root: &Path,
         project: &str,
     ) -> Result<Option<SupervisorStatus>, SupervisorLockError> {
-        let _ = (root, project);
-        Ok(None)
+        let path = lock_path(root, project);
+        Ok(read_identity(&path)?.map(|identity| SupervisorStatus {
+            is_live: is_live(&identity),
+            identity,
+        }))
+    }
+
+    /// Whether the lock file still names this supervisor.
+    fn is_still_ours(&self) -> bool {
+        matches!(
+            read_identity(&self.path),
+            Ok(Some(recorded)) if is_same_supervisor(&recorded, &self.identity)
+        )
+    }
+
+    /// Removes the lock file when, and only when, it names this supervisor.
+    fn remove_if_ours(&self) -> Result<(), SupervisorLockError> {
+        if self.is_still_ours() {
+            match remove_with_retry(&self.path) {
+                Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(io_error(&self.path, &source));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for SupervisorLock {
     fn drop(&mut self) {
-        let _ = &self.path;
+        if let Err(error) = self.remove_if_ours() {
+            warn!(%error, "supervisor lock could not be released on drop");
+        }
+    }
+}
+
+/// Path of the lock of `project` under `root`.
+fn lock_path(root: &Path, project: &str) -> PathBuf {
+    root.join(STATE_DIR_NAME).join(project).join(LOCK_FILE_NAME)
+}
+
+/// A file next to `lock_path`, named after it with `suffix`.
+fn sibling(lock_path: &Path, suffix: &str) -> PathBuf {
+    lock_path.with_file_name(format!("{LOCK_FILE_NAME}.{suffix}"))
+}
+
+fn io_error(path: &Path, source: &std::io::Error) -> SupervisorLockError {
+    SupervisorLockError::Io {
+        path: path.to_path_buf(),
+        reason: source.to_string(),
+    }
+}
+
+/// Identity of the current process, as the kernel reports it.
+fn own_identity(path: &Path) -> Result<SupervisorIdentity, SupervisorLockError> {
+    let pid = std::process::id();
+    let started_at_epoch_seconds =
+        launcher::started_at_epoch_seconds(pid).ok_or_else(|| SupervisorLockError::Io {
+            path: path.to_path_buf(),
+            reason: "the operating system does not report this process".to_owned(),
+        })?;
+    Ok(SupervisorIdentity {
+        pid,
+        started_at_epoch_seconds,
+        control_url: None,
+    })
+}
+
+/// Whether two identities name the same process, ignoring the address.
+fn is_same_supervisor(left: &SupervisorIdentity, right: &SupervisorIdentity) -> bool {
+    left.pid == right.pid && left.started_at_epoch_seconds == right.started_at_epoch_seconds
+}
+
+/// Whether the process named by `identity` is still the one that wrote it.
+fn is_live(identity: &SupervisorIdentity) -> bool {
+    launcher::is_same_process(identity.pid, identity.started_at_epoch_seconds)
+}
+
+/// Reads the supervisor named by the lock file. `None` when the file is
+/// absent or does not parse, since no supervisor is named by it then.
+fn read_identity(path: &Path) -> Result<Option<SupervisorIdentity>, SupervisorLockError> {
+    match read_with_retry(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error(path, &source)),
+    }
+}
+
+/// Classifies the lock file as it is now.
+fn observe(path: &Path) -> Result<Observed, SupervisorLockError> {
+    match read_with_retry(path) {
+        Ok(bytes) => Ok(match serde_json::from_slice::<SupervisorIdentity>(&bytes) {
+            Ok(identity) if is_live(&identity) => Observed::Live(identity),
+            _ => Observed::Stale,
+        }),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Observed::Absent),
+        Err(source) => Err(io_error(path, &source)),
+    }
+}
+
+/// Writes `identity` to a unique temporary file beside `lock_path`.
+fn write_temporary(
+    lock_path: &Path,
+    identity: &SupervisorIdentity,
+) -> Result<PathBuf, SupervisorLockError> {
+    let parent = lock_path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| io_error(parent, &source))?;
+    let counter = TEMPORARY_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = sibling(lock_path, &format!("{}.{counter}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec(identity).map_err(|source| SupervisorLockError::Io {
+        path: temporary.clone(),
+        reason: source.to_string(),
+    })?;
+    std::fs::write(&temporary, bytes).map_err(|source| io_error(&temporary, &source))?;
+    Ok(temporary)
+}
+
+/// Creates the lock with its full content, or reports that it already
+/// exists. The content is complete the instant the name appears, because the
+/// name is a hard link to a file written beforehand.
+fn create_exclusively(
+    path: &Path,
+    identity: &SupervisorIdentity,
+) -> Result<bool, SupervisorLockError> {
+    let temporary = write_temporary(path, identity)?;
+    let linked = std::fs::hard_link(&temporary, path);
+    remove_with_retry(&temporary).ok();
+    match linked {
+        Ok(()) => Ok(true),
+        Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(source) => Err(io_error(path, &source)),
+    }
+}
+
+/// Reads a file, riding out the instant the platform refuses an open that
+/// races a replacement.
+fn read_with_retry(path: &Path) -> std::io::Result<Vec<u8>> {
+    retry_denied(|| std::fs::read(path))
+}
+
+/// Removes a file, riding out a transient refusal.
+fn remove_with_retry(path: &Path) -> std::io::Result<()> {
+    retry_denied(|| std::fs::remove_file(path))
+}
+
+/// Renames `from` over `to`, riding out a transient refusal.
+fn replace_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    retry_denied(|| std::fs::rename(from, to))
+}
+
+/// Runs `operation` again, a bounded number of times, while the platform
+/// answers "permission denied".
+fn retry_denied<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut attempt = 0;
+    loop {
+        match operation() {
+            Err(source)
+                if source.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < REPLACE_RETRY_LIMIT =>
+            {
+                attempt += 1;
+                std::thread::sleep(REPLACE_RETRY_DELAY);
+            }
+            outcome => return outcome,
+        }
     }
 }
 
