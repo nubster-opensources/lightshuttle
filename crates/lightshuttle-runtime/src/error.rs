@@ -66,6 +66,16 @@ pub enum RuntimeError {
         source: bollard::errors::Error,
     },
 
+    /// The runtime refused to remove a managed data volume.
+    #[error("failed to remove volume `{name}`")]
+    RemoveVolume {
+        /// Name of the volume that could not be removed.
+        name: String,
+        /// Underlying error from the container daemon.
+        #[source]
+        source: bollard::errors::Error,
+    },
+
     /// The runtime could not inspect a container.
     #[error("failed to inspect container `{id}`")]
     Inspect {
@@ -239,6 +249,7 @@ impl RuntimeError {
         | Self::ImagePull { source, .. }
         | Self::Stop { source, .. }
         | Self::Remove { source, .. }
+        | Self::RemoveVolume { source, .. }
         | Self::Inspect { source, .. }
         | Self::NetworkCreate { source, .. }
         | Self::NetworkRemove { source, .. }) = self

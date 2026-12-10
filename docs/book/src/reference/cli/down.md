@@ -4,7 +4,7 @@
 
 Stop every container and native process managed by this project.
 
-Containers are removed and the project network is deleted; native `process` resources are stopped too. Named volumes are preserved.
+Containers are removed and the project network is deleted; native `process` resources are stopped too. Named volumes are preserved unless `--volumes` is given, which deletes the data volumes created for the project's managed resources.
 
 ## Usage
 
@@ -17,11 +17,15 @@ lightshuttle down [OPTIONS]
 | Option | Default | Description |
 | --- | --- | --- |
 | `--grace <GRACE>` | `10s` | SIGTERM-to-SIGKILL grace window per container or process |
+| `-v, --volumes` |  | Also delete the data volumes of managed resources |
 
 ## Examples
 
 ```
   # Stop the whole project, allowing 30s for graceful shutdown
   lightshuttle down --grace 30s
+
+  # Also delete the data of postgres and redis resources
+  lightshuttle down --volumes
 ```
 

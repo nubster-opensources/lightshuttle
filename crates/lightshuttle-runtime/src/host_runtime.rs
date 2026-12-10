@@ -38,6 +38,33 @@ pub struct HostRuntime {
 }
 
 impl HostRuntime {
+    /// Removes every managed data volume of `project`; returns their names.
+    ///
+    /// Without a reachable daemon there is nothing to remove: `Ok(vec![])`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon answers but a volume cannot be
+    /// listed or removed.
+    pub async fn discard_managed_volumes(&self, project: &str) -> Result<Vec<String>> {
+        let docker = match self.docker() {
+            Ok(docker) => docker,
+            Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let names = match docker.list_managed_volumes(project).await {
+            Ok(names) => names,
+            Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        for name in &names {
+            docker.remove_volume(name).await?;
+        }
+        Ok(names)
+    }
+}
+
+impl HostRuntime {
     /// Builds a runtime for the machine, keeping process state under
     /// `state_root`.
     ///

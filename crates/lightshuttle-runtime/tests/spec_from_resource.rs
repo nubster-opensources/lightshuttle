@@ -52,9 +52,11 @@ fn postgres_resolves_defaults() {
     assert_eq!(spec.ports.len(), 1);
     assert_eq!(spec.ports[0].container_port, 5432);
     assert_eq!(spec.ports[0].host_port, 5432);
-    // Anonymous volume by default.
+    // Managed named volume by default.
     assert_eq!(spec.volumes.len(), 1);
-    assert!(matches!(spec.volumes[0].source, VolumeSource::Anonymous));
+    assert!(
+        matches!(&spec.volumes[0].source, VolumeSource::Named(name) if name == "lightshuttle_app_api_db_data")
+    );
     assert_eq!(spec.volumes[0].target, "/var/lib/postgresql/data");
     // Default healthcheck materialised.
     assert!(spec.healthcheck.is_some());

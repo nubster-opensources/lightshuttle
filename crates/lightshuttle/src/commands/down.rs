@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use lightshuttle_runtime::{
-    HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport,
-    sweep_project_observed,
+    FileGeneratedSecretStore, HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome,
+    SweepPolicy, SweepReport, resources_of_managed_volumes, sweep_project_observed,
 };
 use tracing::{info, warn};
 
@@ -25,13 +25,44 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 /// starting the stack can create a container right after the first listing,
 /// and a single pass would leave it, and the network it is attached to,
 /// behind. Containers are removed (not merely stopped) so they release their
-/// network endpoints. Named volumes are preserved throughout.
-pub(crate) async fn run(file: &Path, grace: Duration) -> Result<ExitOutcome> {
+/// network endpoints. Named volumes are preserved unless
+/// `should_discard_volumes` is set, in which case the data volumes this tool
+/// created for the project are deleted once every container is gone, together
+/// with the generated passwords of the resources whose volume was deleted.
+pub(crate) async fn run(
+    file: &Path,
+    grace: Duration,
+    should_discard_volumes: bool,
+) -> Result<ExitOutcome> {
     let manifest = load_manifest(file)?;
     let project = &manifest.project.name;
 
-    let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
-    run_with(&runtime, project, grace).await
+    let base_dir = super::manifest_base_dir(file);
+    let runtime = HostRuntime::connect(&base_dir)?;
+    let outcome = run_with(&runtime, project, grace).await?;
+    if should_discard_volumes && matches!(outcome, ExitOutcome::Success) {
+        discard_volumes(&runtime, &base_dir, project).await?;
+    }
+    Ok(outcome)
+}
+
+/// Deletes the managed data volumes of `project` and, when a daemon answered,
+/// the passwords generated for them. Only volume names are printed.
+async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) -> Result<()> {
+    let removed = runtime.discard_managed_volumes(project).await?;
+    for name in &removed {
+        info!(volume = name.as_str(), "removed volume");
+        println!("removed volume {name}");
+    }
+    // Only the passwords of resources whose volume was just removed go: a
+    // resource keeping its data in a volume this command did not delete keeps
+    // its password, or the next `up` would draw one the data directory rejects.
+    // Without a daemon nothing was removed, so nothing is erased.
+    let erased = resources_of_managed_volumes(project, &removed);
+    if !erased.is_empty() {
+        FileGeneratedSecretStore::for_project(base_dir, project).erase_resources(&erased)?;
+    }
+    Ok(())
 }
 
 /// The body of [`run`], over a runtime the caller built.
@@ -221,12 +252,37 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
-    use lightshuttle_runtime::ProcessSpec;
+    use lightshuttle_manifest::{PostgresConfig, ResourceKind};
     use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
+    use lightshuttle_runtime::{FileGeneratedSecretStore, GeneratedSecretStore, ProcessSpec};
 
     use lightshuttle_runtime::{SweepFailure, SweepPassOutcome, SweepReport};
 
-    use super::{ExitOutcome, NO_DAEMON_NOTE, format_pass_line, format_summary, run_with};
+    use super::{
+        ExitOutcome, NO_DAEMON_NOTE, discard_volumes, format_pass_line, format_summary, run_with,
+    };
+
+    /// Without a daemon no volume is removed, so no generated password is
+    /// erased: the next `up` still opens the data.
+    #[tokio::test]
+    async fn discarding_volumes_without_a_daemon_keeps_the_generated_passwords() {
+        let tmp = tempfile::tempdir().expect("temp state root is created");
+        let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
+        let secrets = FileGeneratedSecretStore::for_project(tmp.path(), "keepsecrets");
+        let mut kind = ResourceKind::Postgres(PostgresConfig::default());
+        secrets
+            .pin("keepsecrets", "db", &mut kind, true)
+            .expect("a password is persisted");
+
+        discard_volumes(&runtime, tmp.path(), "keepsecrets")
+            .await
+            .expect("no daemon is not an error");
+
+        assert!(
+            secrets.path().exists(),
+            "the password of data that was not deleted must stay"
+        );
+    }
 
     #[cfg(unix)]
     fn long_running_command() -> Vec<String> {
