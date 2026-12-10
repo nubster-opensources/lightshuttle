@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - A `.dockerignore` that lists the Dockerfile (or itself) no longer breaks `dockerfile` resources: both files are always sent to the builder, as `docker build` does, and a Dockerfile missing from the context is reported by name before the build starts (#435).
 - Two `lightshuttle up` processes on one Docker daemon no longer collide on the BuildKit session: the session id now includes the process id and its start time (#436).
 - An image already present in the local store is used as is; the registry is contacted only when it is absent. A locally built, unpublished tag now starts, and `up` works offline when every image is cached. A mutable tag already present is no longer refreshed on `up`: run `docker pull` to update it (#449).
+- `lightshuttle secrets check` and the preflight of `up` now report every `${env.*}` reference the runtime resolves, not only those in `env`, `secrets`, `command` and the managed credentials: `image`, `entrypoint`, `working_dir`, healthcheck commands and the `dockerfile` build inputs (`context`, `dockerfile`, `build_args`, `target`) are covered. One list of fields now serves both the interpolation and the preflight, and a test fails when a new field is added without being scanned or explicitly excluded (#452).
 
 ### Documented
 - A per-Dockerfile ignore file (`<dockerfile>.dockerignore`) is not honoured: only the root `.dockerignore` applies.

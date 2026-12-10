@@ -234,47 +234,14 @@ impl ResourceKind {
         out
     }
 
-    /// Interpolatable strings that become container environment variables or
-    /// command arguments at runtime: environment and secret values, the
-    /// command, and the connection parameters of a managed resource.
-    ///
-    /// This is the narrower scope that `secrets check` and the `up` preflight
-    /// report against. Image references, volume mappings, the working directory,
-    /// build inputs and healthcheck commands are deliberately excluded: an
-    /// `${env.*}` reference there is resolved at start time but is not surfaced
-    /// as a required secret (regression guard F3).
+    /// Every interpolatable string of this resource, in the order of the
+    /// canonical field walk. Same fields as [`Self::interpolate_in_place`], so
+    /// the `secrets check` report and the `up` preflight cover every
+    /// reference the runtime will resolve (#452). Kept for API compatibility;
+    /// it is equivalent to [`Self::interpolatable_strings`].
     #[must_use]
     pub fn environment_reference_strings(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        match self {
-            Self::Container(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.secrets.values().cloned());
-                if let Some(command) = &c.command {
-                    out.extend(command_strings(command));
-                }
-            }
-            Self::Dockerfile(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.secrets.values().cloned());
-                if let Some(command) = &c.command {
-                    out.extend(command_strings(command));
-                }
-            }
-            Self::Postgres(c) => {
-                out.extend(c.password.clone());
-                out.extend(c.user.clone());
-                out.extend(c.database.clone());
-            }
-            Self::Redis(c) => {
-                out.extend(c.password.clone());
-            }
-            Self::Process(c) => {
-                out.extend(c.env.values().cloned());
-                out.extend(c.command.iter().cloned());
-            }
-        }
-        out
+        self.interpolatable_strings()
     }
 
     /// Resolve every interpolatable field in place, using `interpolator` to
@@ -353,13 +320,6 @@ fn command_fields_mut(command: &mut Command) -> Vec<&mut String> {
     match command {
         Command::Single(s) => vec![s],
         Command::Args(args) => args.iter_mut().collect(),
-    }
-}
-
-fn command_strings(command: &Command) -> Vec<String> {
-    match command {
-        Command::Single(s) => vec![s.clone()],
-        Command::Args(args) => args.clone(),
     }
 }
 
@@ -656,7 +616,7 @@ resources:
     postgres:
       password: "${env.PG_PASSWORD}"
       user: "${env.PG_USER}"
-      database: "${env.PG_DATABASE}"
+      database: "appdb"
       healthcheck:
         test: ["CMD", "${env.PG_PROBE}"]
 "#;

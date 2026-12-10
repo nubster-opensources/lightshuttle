@@ -258,7 +258,9 @@ rather than the first one found.
 ## Audit before boot with `secrets check`
 
 `lightshuttle secrets check` reports every `${env.*}` reference the
-manifest contains, with its status and source, without starting anything:
+manifest contains, with its status and source, without starting anything.
+Every field the runtime interpolates is covered, `image` and healthcheck
+commands included, not only `env` and `command`:
 
 ```sh
 $ lightshuttle secrets check

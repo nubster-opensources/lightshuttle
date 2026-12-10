@@ -82,6 +82,10 @@ const NOT_INTERPOLATED: &[(&str, &str)] = &[
 
 /// A fully populated manifest per resource kind, one unique sentinel per
 /// string field. The resource under test is always named `subject`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "a data table of YAML fixtures, one per resource kind"
+)]
 fn fully_populated_resource(kind_name: &str) -> &'static str {
     match kind_name {
         "container" => {

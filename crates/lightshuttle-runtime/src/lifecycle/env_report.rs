@@ -3,10 +3,10 @@
 //! Both `lightshuttle up` (its fail-fast preflight,
 //! [`LifecycleManager::check_required_env`]) and `lightshuttle secrets
 //! check` consume the report produced here, so the diagnostic command
-//! predicts what the runtime will do, exactly. Only environment values and
-//! command arguments are scanned, matching the sites the runtime actually
-//! interpolates; a reference in an image tag or working directory is never
-//! resolved and therefore never reported.
+//! predicts what the runtime will do, exactly. Every field the runtime
+//! interpolates is scanned (environment values, command arguments, image,
+//! entrypoint, working directory, healthcheck commands and build inputs),
+//! because the manifest exposes one canonical list of those fields.
 //!
 //! [`LifecycleManager::check_required_env`]: crate::LifecycleManager::check_required_env
 
@@ -102,9 +102,9 @@ impl LifecyclePlan {
     /// Classify every `${env.*}` reference in this plan against the ambient
     /// process environment plus `extra_env` (which takes precedence).
     ///
-    /// Only environment values and command arguments are scanned because those
-    /// are the only sites the runtime interpolates at start time. References in
-    /// image tags or working directories are intentionally excluded.
+    /// Every field the runtime interpolates at start time is scanned, because
+    /// the manifest exposes a single canonical list of those fields. Volume
+    /// mappings are literal and refused at validation when they contain `${`.
     ///
     /// The resolution logic delegates to the same [`Interpolator`] the runtime
     /// uses, so an empty value counts as unset and the report mirrors what a
@@ -122,10 +122,8 @@ impl LifecyclePlan {
 
         let mut by_name: BTreeMap<String, Aggregate> = BTreeMap::new();
         for node in self.nodes() {
-            // Report only references in fields that become container environment
-            // variables or command arguments. Image, volume, working directory
-            // and build inputs are resolved at start but are out of scope for
-            // secrets checking (regression guard F3).
+            // Same field walk as the interpolation itself, so the report can
+            // never fall behind what the runtime resolves (#452).
             for value in node.resource.environment_reference_strings() {
                 collect_env_refs(&interpolator, &value, &mut by_name);
             }
