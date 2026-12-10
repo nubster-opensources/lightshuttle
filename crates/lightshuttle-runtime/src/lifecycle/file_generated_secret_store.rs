@@ -83,6 +83,30 @@ impl FileGeneratedSecretStore {
         }
     }
 
+    /// Forgets the persisted passwords of `resources` only, for the `down
+    /// --volumes` that deleted the data volume of those resources. The
+    /// passwords of the others stay, since their data is still there. The
+    /// file is removed when nothing is left in it. An absent file or an
+    /// unknown name is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be read, rewritten or removed.
+    pub fn erase_resources(&self, resources: &[&str]) -> Result<()> {
+        let mut secrets = self.load()?;
+        let initial_count = secrets.len();
+        for resource in resources {
+            secrets.remove(*resource);
+        }
+        if secrets.len() == initial_count {
+            return Ok(());
+        }
+        if secrets.is_empty() {
+            return self.erase();
+        }
+        self.store(secrets)
+    }
+
     /// Builds the error reported for any failure touching the file. The
     /// reason is a fixed sentence: it never echoes parsed content.
     fn failure(&self, reason: &str) -> RuntimeError {

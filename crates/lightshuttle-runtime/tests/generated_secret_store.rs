@@ -256,3 +256,52 @@ fn error_messages_never_contain_the_password() {
     assert!(!error.to_string().contains(KNOWN_SECRET));
     assert!(!format!("{error:?}").contains(KNOWN_SECRET));
 }
+
+#[test]
+fn erase_resources_forgets_only_the_named_resources() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let store = FileGeneratedSecretStore::for_project(root.path(), "acme");
+    let _ = pinned(&store, "acme", "db", true).expect("a password");
+    let kept = pinned(&store, "acme", "audit", true).expect("a password");
+
+    store.erase_resources(&["db"]).expect("erase succeeds");
+
+    let reopened = FileGeneratedSecretStore::for_project(root.path(), "acme");
+    let still_kept = pinned(&reopened, "acme", "audit", true);
+    assert!(
+        still_kept.as_deref() == Some(kept.as_str()),
+        "the kept password changed"
+    );
+    let stored = fs::read_to_string(secrets_file(root.path(), "acme")).expect("file stays");
+    assert!(
+        !stored.contains("\"db\""),
+        "the erased resource is still stored"
+    );
+}
+
+#[test]
+fn erase_resources_removes_the_file_when_nothing_is_left() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let store = FileGeneratedSecretStore::for_project(root.path(), "acme");
+    let _ = pinned(&store, "acme", "db", true).expect("a password");
+
+    store.erase_resources(&["db"]).expect("erase succeeds");
+
+    assert!(!secrets_file(root.path(), "acme").exists());
+}
+
+#[test]
+fn erase_resources_ignores_an_absent_file_and_unknown_names() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let store = FileGeneratedSecretStore::for_project(root.path(), "acme");
+    store
+        .erase_resources(&["db"])
+        .expect("no file is not an error");
+
+    let _ = pinned(&store, "acme", "db", true).expect("a password");
+    store
+        .erase_resources(&["ghost"])
+        .expect("unknown name is not an error");
+
+    assert!(secrets_file(root.path(), "acme").exists());
+}

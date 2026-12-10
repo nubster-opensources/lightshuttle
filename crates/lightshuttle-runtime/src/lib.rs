@@ -94,6 +94,7 @@
 
 pub use crate::docker::{
     DockerRuntime, LABEL_MANAGED_VOLUME, LABEL_PROJECT, LABEL_RESOURCE, ManagedContainer,
+    resources_of_managed_volumes,
 };
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use lightshuttle_runtime::{
     FileGeneratedSecretStore, HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome,
-    SweepPolicy, SweepReport, sweep_project_observed,
+    SweepPolicy, SweepReport, resources_of_managed_volumes, sweep_project_observed,
 };
 use tracing::{info, warn};
 
@@ -28,7 +28,7 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 /// network endpoints. Named volumes are preserved unless
 /// `should_discard_volumes` is set, in which case the data volumes this tool
 /// created for the project are deleted once every container is gone, together
-/// with the generated passwords that belonged to that data.
+/// with the generated passwords of the resources whose volume was deleted.
 pub(crate) async fn run(
     file: &Path,
     grace: Duration,
@@ -54,10 +54,13 @@ async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) 
         info!(volume = name.as_str(), "removed volume");
         println!("removed volume {name}");
     }
-    // Without a daemon the volumes are still there: keeping their password is
-    // what lets the next `up` open them.
-    if runtime.list_managed(project).await.is_ok() {
-        FileGeneratedSecretStore::for_project(base_dir, project).erase()?;
+    // Only the passwords of resources whose volume was just removed go: a
+    // resource keeping its data in a volume this command did not delete keeps
+    // its password, or the next `up` would draw one the data directory rejects.
+    // Without a daemon nothing was removed, so nothing is erased.
+    let erased = resources_of_managed_volumes(project, &removed);
+    if !erased.is_empty() {
+        FileGeneratedSecretStore::for_project(base_dir, project).erase_resources(&erased)?;
     }
     Ok(())
 }

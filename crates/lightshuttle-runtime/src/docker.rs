@@ -942,6 +942,24 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
 /// Docker label marking a volume created for a managed resource.
 pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
 
+/// Names of the resources whose managed data volume is among `volume_names`,
+/// for `project`, in the order given.
+///
+/// A volume is named `lightshuttle_<project>_<resource>_data`; a name that
+/// does not follow that shape for this project is ignored.
+#[must_use]
+pub fn resources_of_managed_volumes<'a>(project: &str, volume_names: &'a [String]) -> Vec<&'a str> {
+    let prefix = format!("{MANAGED_VOLUME_PREFIX}{project}_");
+    volume_names
+        .iter()
+        .filter_map(|name| {
+            name.strip_prefix(&prefix)?
+                .strip_suffix("_data")
+                .filter(|resource| !resource.is_empty())
+        })
+        .collect()
+}
+
 /// Options every container removal uses.
 ///
 /// The removal is forced and deletes the anonymous volumes of the container.
@@ -1042,6 +1060,7 @@ impl DockerRuntime {
 
 #[cfg(test)]
 mod tests {
+    use super::resources_of_managed_volumes;
     use super::{
         LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
         local_image_reference, network_name, resolve_arguments, split_image_ref,
@@ -1081,6 +1100,20 @@ mod tests {
         let options = super::remove_options();
         assert!(options.v, "anonymous volumes must go with the container");
         assert!(options.force);
+    }
+
+    #[test]
+    fn resources_of_managed_volumes_names_the_owners() {
+        let names = vec![
+            "lightshuttle_acme_db_data".to_owned(),
+            "lightshuttle_acme_my_cache_data".to_owned(),
+            "lightshuttle_other_db_data".to_owned(),
+            "unrelated".to_owned(),
+        ];
+
+        let resources = resources_of_managed_volumes("acme", &names);
+
+        assert_eq!(resources, vec!["db", "my_cache"]);
     }
 
     fn network_for(project: &str) -> String {
