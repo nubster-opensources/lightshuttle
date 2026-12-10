@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Documented
 - A per-Dockerfile ignore file (`<dockerfile>.dockerignore`) is not honoured: only the root `.dockerignore` applies.
+- A resource that declares a healthcheck is now reported healthy only once the daemon reports `healthy`. `DockerRuntime::inspect` used to map a running container whose probe was still `starting` to `Running`, so `wait_healthy` returned at once and the dependents of a `postgres` resource started before `pg_isready` had passed. A container whose probe has not produced a result is now reported as `Starting`; `Running` means running with no probe. `MockRuntime` models the pending state too (#441).
 
 ## [0.6.0] - 2026-12-09
 

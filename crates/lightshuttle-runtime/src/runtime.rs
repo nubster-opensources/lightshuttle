@@ -45,12 +45,12 @@ impl std::fmt::Display for ResourceId {
 /// Lifecycle status reported by the runtime when inspecting a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainerStatus {
-    /// The runtime has accepted the start request but the container is
-    /// not yet running.
+    /// The container is not ready yet: either it is not running, or it is
+    /// running with a declared healthcheck that has not passed yet.
     Starting,
 
-    /// The container is running and either has no healthcheck or has
-    /// not produced a healthcheck result yet.
+    /// The container is running and declares no healthcheck, so it is ready
+    /// as soon as it runs.
     Running,
 
     /// The container is running and reports a healthy healthcheck.

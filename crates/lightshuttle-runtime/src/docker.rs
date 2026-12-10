@@ -563,16 +563,11 @@ impl ResourceRuntime for DockerRuntime {
         };
 
         if matches!(state.running, Some(true)) {
-            if let Some(health) = &state.health {
-                return Ok(match health.status {
-                    Some(bollard::models::HealthStatusEnum::HEALTHY) => ContainerStatus::Healthy,
-                    Some(bollard::models::HealthStatusEnum::UNHEALTHY) => {
-                        ContainerStatus::Unhealthy
-                    }
-                    _ => ContainerStatus::Running,
-                });
-            }
-            return Ok(ContainerStatus::Running);
+            let health = state.health.as_ref().and_then(|health| health.status);
+            return Ok(crate::health_status::running_status(
+                health,
+                crate::health_status::declares_probe(&info),
+            ));
         }
 
         if matches!(state.dead, Some(true))

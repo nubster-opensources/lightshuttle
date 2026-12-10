@@ -11,27 +11,35 @@ use crate::runtime::ContainerStatus;
 /// configuration (which includes a `HEALTHCHECK` baked into the image).
 ///
 /// A test of `["NONE"]` or an empty test disables the probe.
-#[allow(
-    dead_code,
-    reason = "wired into `DockerRuntime::inspect` in the Green phase"
-)]
-pub(crate) fn declares_probe(_info: &ContainerInspectResponse) -> bool {
-    false
+pub(crate) fn declares_probe(info: &ContainerInspectResponse) -> bool {
+    info.config
+        .as_ref()
+        .and_then(|config| config.healthcheck.as_ref())
+        .and_then(|healthcheck| healthcheck.test.as_ref())
+        .and_then(|test| test.first())
+        .is_some_and(|first| !first.is_empty() && first != "NONE")
 }
 
 /// Status of a container the daemon reports as running.
 ///
 /// A declared probe with no passing result yet is never `Running`: it is the
 /// not-ready-yet status. `Running` means running with no probe.
-#[allow(
-    dead_code,
-    reason = "wired into `DockerRuntime::inspect` in the Green phase"
-)]
 pub(crate) fn running_status(
-    _health: Option<HealthStatusEnum>,
-    _has_declared_probe: bool,
+    health: Option<HealthStatusEnum>,
+    has_declared_probe: bool,
 ) -> ContainerStatus {
-    ContainerStatus::Running
+    match health {
+        Some(HealthStatusEnum::HEALTHY) => ContainerStatus::Healthy,
+        Some(HealthStatusEnum::UNHEALTHY) => ContainerStatus::Unhealthy,
+        Some(HealthStatusEnum::STARTING) => ContainerStatus::Starting,
+        Some(HealthStatusEnum::NONE | HealthStatusEnum::EMPTY) | None => {
+            if has_declared_probe {
+                ContainerStatus::Starting
+            } else {
+                ContainerStatus::Running
+            }
+        }
+    }
 }
 
 #[cfg(test)]

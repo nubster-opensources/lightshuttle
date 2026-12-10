@@ -142,7 +142,7 @@ async fn a_dependent_never_starts_before_its_dependency_probe_passes() {
         "the dependent started after only {:?}",
         begun.elapsed()
     );
-    assert_eq!(observer.started_resources(), ["db", "api"]);
+    assert_eq!(observer.started_resources(), ["app_db", "app_api"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -164,7 +164,7 @@ async fn a_probe_pending_past_the_budget_times_out() {
     }
     assert_eq!(
         observer.started_resources(),
-        ["db"],
+        ["app_db"],
         "the dependent must never start"
     );
 }

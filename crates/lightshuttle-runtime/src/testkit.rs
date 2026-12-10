@@ -114,7 +114,6 @@ struct MockContainer {
     started_at: Instant,
     healthy_after: Duration,
     /// Whether the spec declared a healthcheck (always false for a process).
-    #[allow(dead_code, reason = "read by `status_at_now` once implemented")]
     has_probe: bool,
 }
 
@@ -368,7 +367,19 @@ impl MockRuntime {
     /// declared probe has not passed (or is held), `Healthy` once it has,
     /// `Running` for a container without a probe.
     fn status_at_now(&self, container: &MockContainer) -> ContainerStatus {
-        container.status.clone()
+        match container.status {
+            ContainerStatus::Starting | ContainerStatus::Running => {}
+            ref settled => return settled.clone(),
+        }
+        if !container.has_probe {
+            return ContainerStatus::Running;
+        }
+        let is_held = lock_ignoring_poison(&self.health_holds).contains_key(&container.name);
+        if is_held || container.started_at.elapsed() < container.healthy_after {
+            ContainerStatus::Starting
+        } else {
+            ContainerStatus::Healthy
+        }
     }
 
     /// Whether any container of `project` has been started on this runtime.
