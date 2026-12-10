@@ -1,6 +1,7 @@
 //! Secret source trait and built-in implementations.
 
 mod env_file;
+mod env_syntax;
 
 pub use env_file::EnvFileSource;
 

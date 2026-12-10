@@ -316,3 +316,40 @@ fn secrets_check_explicit_env_file_not_found_fails() {
         .code(1)
         .stderr(predicate::str::contains("failed to load --env-file"));
 }
+
+// ── .env file grammar ────────────────────────────────────────────────────────
+
+#[test]
+fn secrets_check_malformed_env_file_does_not_echo_content() {
+    let manifest = write_temp_manifest(MANIFEST_REQUIRED_VAR);
+    let env_file = write_temp_env("KEY=\"-----BEGIN\nMIIEsecretsecret\n");
+    Command::cargo_bin("lightshuttle")
+        .unwrap()
+        .arg("--file")
+        .arg(manifest.path())
+        .args(["secrets", "check", "--env-file"])
+        .arg(env_file.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("line 1"))
+        .stderr(predicate::str::contains("unterminated"))
+        .stderr(predicate::str::contains("MIIEsecretsecret").not());
+}
+
+#[test]
+fn secrets_check_reads_multiline_pem_value() {
+    let manifest = write_temp_manifest(MANIFEST_REQUIRED_VAR);
+    let env_file = write_temp_env(
+        "API_TOKEN=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq=\nabcd==\n-----END PRIVATE KEY-----\"\n",
+    );
+    Command::cargo_bin("lightshuttle")
+        .unwrap()
+        .arg("--file")
+        .arg(manifest.path())
+        .args(["secrets", "check", "--env-file"])
+        .arg(env_file.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("set (.env)"));
+}
