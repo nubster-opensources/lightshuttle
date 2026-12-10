@@ -38,7 +38,7 @@ pub enum SecretError {
         path: PathBuf,
         /// 1-based line number where the syntax error occurred.
         line: usize,
-        /// Description of the syntax problem (e.g. "expected KEY=VALUE, got `...`").
+        /// Fixed description of the syntax problem, never file content.
         message: String,
     },
 }

@@ -371,3 +371,37 @@ $ lightshuttle secrets check --env-file .env.ci
 
 Pair it with `lightshuttle validate` to catch both structural manifest
 errors and missing secrets in the same stage.
+
+## `.env` file syntax
+
+The environment file follows one grammar:
+
+1. A leading UTF-8 byte-order mark is ignored. Lines end with `\n` or `\r\n`.
+2. Blank lines, and lines whose first non-blank character is `#`, are ignored.
+3. `export` followed by a space or a tab may precede the key.
+4. An entry is `KEY=value`. The key is trimmed and cannot be empty.
+5. After `=`, spaces and tabs are skipped, then the value takes one of three forms:
+   - double-quoted: the escapes `\"`, `\\`, `\n`, `\r` and `\t` are interpreted, and any other backslash is kept as is (`C:\data` stays `C:\data`). The value may span several lines;
+   - single-quoted: literal, no escape at all, and a `'` cannot be escaped. The value may span several lines;
+   - unquoted: read up to an inline comment or the end of the line, trailing blanks removed.
+6. A `#` starts a comment when it is the first character of the value or follows a space or a tab, outside quotes. `URL=http://h/p#frag` keeps its fragment. After a closing quote only blanks and a comment are allowed.
+7. Interpolation such as `$OTHER` is not supported: the value is taken as written.
+
+A line break inside a quoted value is kept, and `\r\n` is normalised to `\n`. This
+is how a PEM key fits in one variable:
+
+```sh
+TLS_KEY="-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASC...
+-----END PRIVATE KEY-----"
+```
+
+A syntax error names the file and the line, and never repeats the content
+of the file, which may be a secret. The message is always one of:
+
+| Message | Cause |
+|---|---|
+| `expected KEY=VALUE` | a line has no `=` |
+| `empty key` | nothing before `=` |
+| `unterminated quoted value (opened at this line)` | a quote is never closed; the line is the one that opens it |
+| `unexpected content after closing quote` | something other than blanks or a comment follows the closing quote, as in `K="a"b"` |
