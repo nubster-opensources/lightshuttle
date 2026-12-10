@@ -113,6 +113,9 @@ struct MockContainer {
     status: ContainerStatus,
     started_at: Instant,
     healthy_after: Duration,
+    /// Whether the spec declared a healthcheck (always false for a process).
+    #[allow(dead_code, reason = "read by `status_at_now` once implemented")]
+    has_probe: bool,
 }
 
 impl MockRuntime {
@@ -355,9 +358,17 @@ impl MockRuntime {
                 status: ContainerStatus::Running,
                 started_at: Instant::now(),
                 healthy_after: Duration::ZERO,
+                has_probe: false,
             },
         );
         id
+    }
+
+    /// Status of `container` at the current instant: `Starting` while a
+    /// declared probe has not passed (or is held), `Healthy` once it has,
+    /// `Running` for a container without a probe.
+    fn status_at_now(&self, container: &MockContainer) -> ContainerStatus {
+        container.status.clone()
     }
 
     /// Whether any container of `project` has been started on this runtime.
@@ -420,6 +431,7 @@ impl ResourceRuntime for MockRuntime {
                     .get(&spec.name)
                     .copied()
                     .unwrap_or(Duration::from_millis(30)),
+                has_probe: spec.healthcheck.is_some(),
             },
         );
         let suspension = lock_ignoring_poison(&self.create_suspensions)
@@ -483,7 +495,7 @@ impl ResourceRuntime for MockRuntime {
         let c = state
             .get(id.as_str())
             .ok_or_else(|| RuntimeError::NotFound(id.as_str().to_owned()))?;
-        Ok(c.status.clone())
+        Ok(self.status_at_now(c))
     }
 
     async fn wait_healthy(&self, id: &ResourceId, timeout: Duration) -> Result<(), RuntimeError> {
