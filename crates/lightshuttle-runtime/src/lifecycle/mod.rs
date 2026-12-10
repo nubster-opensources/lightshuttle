@@ -18,6 +18,10 @@
 
 pub use crate::lifecycle::env_report::{EnvReport, EnvSource, EnvVarReport, EnvVarStatus};
 pub use crate::lifecycle::error::LifecycleError;
+pub use crate::lifecycle::file_generated_secret_store::FileGeneratedSecretStore;
+pub use crate::lifecycle::generated_secret_store::{
+    GeneratedPassword, GeneratedSecretStore, InMemoryGeneratedSecretStore,
+};
 pub use crate::lifecycle::handle::{LifecycleHandle, LifecycleHandleError, ManagerHandle};
 pub use crate::lifecycle::manager::LifecycleManager;
 pub use crate::lifecycle::operation::{Operation, OperationPermit, StartScope};
@@ -27,10 +31,13 @@ pub use crate::lifecycle::view::{ResourceStatus, ResourceView};
 
 mod env_report;
 mod error;
+mod file_generated_secret_store;
+mod generated_secret_store;
 mod handle;
 mod health_budget;
 mod manager;
 mod operation;
+mod persistent_data;
 mod plan;
 mod status;
 mod view;

@@ -45,15 +45,19 @@ mod exit_watch;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::generated_secret_store::{
+    GeneratedSecretStore, InMemoryGeneratedSecretStore,
+};
 use crate::lifecycle::health_budget::health_budget;
 use crate::lifecycle::operation::Operation;
+use crate::lifecycle::persistent_data::has_persistent_data;
 use crate::lifecycle::plan::LifecyclePlan;
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
     ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
-    outputs_for_consumer, pin_generated_secrets, published_addresses,
+    outputs_for_consumer, published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -188,6 +192,7 @@ pub struct LifecycleManager<R: ResourceRuntime + 'static> {
     nodes: HashMap<String, NodeHandle>,
     event_tx: broadcast::Sender<LifecycleEvent>,
     extra_env: Arc<HashMap<String, String>>,
+    generated_secrets: Arc<dyn GeneratedSecretStore>,
 }
 
 impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
@@ -228,6 +233,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             nodes,
             event_tx,
             extra_env: Arc::new(HashMap::new()),
+            generated_secrets: Arc::new(InMemoryGeneratedSecretStore::new()),
         };
         (manager, event_rx)
     }
@@ -244,6 +250,16 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     #[must_use]
     pub fn with_env(mut self, env: HashMap<String, String>) -> Self {
         self.extra_env = Arc::new(env);
+        self
+    }
+
+    /// Replace the default run-scoped store, typically with a file store so
+    /// generated passwords survive across `up` when the data does.
+    ///
+    /// Returns `self` for method chaining.
+    #[must_use]
+    pub fn with_generated_secret_store(mut self, store: Arc<dyn GeneratedSecretStore>) -> Self {
+        self.generated_secrets = store;
         self
     }
 
@@ -351,6 +367,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             let runtime = Arc::clone(&self.runtime);
             let event_tx = self.event_tx.clone();
             let extra_env = Arc::clone(&self.extra_env);
+            let generated_secrets = Arc::clone(&self.generated_secrets);
 
             let task = tokio::spawn(async move {
                 start_one(
@@ -363,6 +380,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     dep_outputs_rxs,
                     event_tx,
                     extra_env,
+                    generated_secrets,
                     start_mode,
                 )
                 .await
@@ -665,6 +683,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     mut dep_outputs_rxs: HashMap<String, watch::Receiver<Option<ResolvedDependency>>>,
     event_tx: broadcast::Sender<LifecycleEvent>,
     extra_env: Arc<HashMap<String, String>>,
+    generated_secrets: Arc<dyn GeneratedSecretStore>,
     start_mode: StartMode,
 ) -> Result<(), LifecycleError> {
     // 1. Wait for every dependency to be ready and to have published its
@@ -745,6 +764,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
         &dep_resources,
         &extra_env,
         consumer,
+        generated_secrets.as_ref(),
     ) {
         Ok(r) => r,
         Err(reason) => {
@@ -907,6 +927,7 @@ fn interpolate_lower_and_inject(
     dep_resources: &HashMap<String, ResolvedDependency>,
     extra_env: &HashMap<String, String>,
     consumer: ConsumerKind,
+    secrets: &dyn GeneratedSecretStore,
 ) -> std::result::Result<(ResolvedResource, ResourceKind), String> {
     // `consumer` says which side is asking. This is the whole reason the
     // rendering happens here, in the consumer, rather than once in each
@@ -935,9 +956,16 @@ fn interpolate_lower_and_inject(
         .interpolate_in_place(&interpolator)
         .map_err(|e| e.to_string())?;
 
-    // Draw the generated password now, once for this run: the lowering below
+    // Pin the generated password now through the store, so a restart reuses it: the lowering below
     // and every consumer rendering the stored resource then read the same one.
-    pin_generated_secrets(&mut resolved_resource);
+    secrets
+        .pin(
+            project,
+            name,
+            &mut resolved_resource,
+            has_persistent_data(resource),
+        )
+        .map_err(|e| e.to_string())?;
 
     // Lower the fully resolved resource to its spec and outputs.
     let mut resolved =

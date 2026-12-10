@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use super::up_addresses::announce_when_ready;
+use super::up_secret_store::generated_secret_store;
 use super::{ExitOutcome, load_env, load_manifest};
 use crate::control_url;
 
@@ -74,7 +75,12 @@ pub(crate) async fn run(
     // starts without one running at all.
     let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
     let (manager, _events) = LifecycleManager::new(plan, runtime);
-    let manager = manager.with_env(env_map);
+    let manager = manager
+        .with_env(env_map)
+        .with_generated_secret_store(generated_secret_store(
+            &super::manifest_base_dir(file),
+            &manifest.project.name,
+        ));
     manager.check_required_env()?;
     let manager = Arc::new(manager);
 

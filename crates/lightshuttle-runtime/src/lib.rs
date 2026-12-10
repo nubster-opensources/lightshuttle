@@ -96,7 +96,8 @@ pub use crate::docker::{DockerRuntime, LABEL_PROJECT, LABEL_RESOURCE, ManagedCon
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;
 pub use crate::lifecycle::{
-    EnvReport, EnvSource, EnvVarReport, EnvVarStatus, LifecycleError, LifecycleEvent,
+    EnvReport, EnvSource, EnvVarReport, EnvVarStatus, FileGeneratedSecretStore, GeneratedPassword,
+    GeneratedSecretStore, InMemoryGeneratedSecretStore, LifecycleError, LifecycleEvent,
     LifecycleHandle, LifecycleHandleError, LifecycleManager, LifecyclePlan, ManagerHandle,
     NodeStatus, Operation, OperationPermit, PlanNode, ResourceStatus, ResourceView, StartScope,
 };
