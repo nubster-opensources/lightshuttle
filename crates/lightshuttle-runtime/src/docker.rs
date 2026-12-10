@@ -61,6 +61,7 @@ use lightshuttle_manifest::{DnsName, ImageReference};
 use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
+use crate::host_reachability::{HostReachability, MissingGateway};
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
@@ -98,6 +99,55 @@ pub struct DockerRuntime {
 }
 
 impl DockerRuntime {
+    /// Decides how containers of `project` reach the host.
+    ///
+    /// The one decision behind both the address a native process binds to and
+    /// the alias every container receives, so the two cannot diverge. Without
+    /// a project network nothing is asking to reach the process and the
+    /// loopback is the most closed address that meets the need.
+    async fn host_reachability(
+        &self,
+        project: &str,
+    ) -> Result<std::result::Result<HostReachability, MissingGateway>> {
+        let name = network_name(project)?;
+        let (project_gateway, has_project_network) =
+            probe_project_network(self.client.inspect_network(&name, None).await)
+                .map_err(|source| RuntimeError::NetworkCreate { name, source })?;
+
+        let is_docker_desktop = is_docker_desktop(
+            self.client
+                .info()
+                .await
+                .map_err(RuntimeError::Connect)?
+                .operating_system
+                .as_deref(),
+        );
+
+        Ok(HostReachability::decide(
+            is_docker_desktop,
+            project_gateway,
+            has_project_network,
+        ))
+    }
+
+    /// Address a native process of `project` binds to.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`RuntimeError::InvalidSpec`] when a bare engine reports a
+    /// project network with no IPv4 gateway: a process then has nothing to
+    /// bind to that a container could reach.
+    async fn bind_address_for(&self, project: &str) -> Result<IpAddr> {
+        self.host_reachability(project)
+            .await?
+            .map(HostReachability::process_bind_address)
+            .map_err(|MissingGateway| {
+                RuntimeError::InvalidSpec(format!(
+                    "the project network of `{project}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
+                ))
+            })
+    }
+
     /// Connect to the local Docker daemon using the platform default transport.
     ///
     /// Returns [`crate::RuntimeError::Connect`] when the daemon socket or named
@@ -361,46 +411,7 @@ impl ResourceRuntime for DockerRuntime {
     }
 
     async fn process_bind_address(&self, project: &str) -> Result<IpAddr> {
-        let name = network_name(project)?;
-
-        // No project network means the project holds no container, so nothing
-        // is asking to reach the process. The loopback is then the most closed
-        // address that meets the need, which is the same reasoning that refused
-        // `0.0.0.0` outright.
-        let gateway = match self.client.inspect_network(&name, None).await {
-            Ok(existing) => project_network_gateway(&existing),
-            Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => return Ok(LOOPBACK),
-            Err(source) => return Err(RuntimeError::NetworkCreate { name, source }),
-        };
-
-        // Measured on 2026-09-26: a Docker Desktop daemon reports
-        // `Docker Desktop` here, on Windows as on macOS. `OSType` does not
-        // discriminate, because Desktop runs a Linux virtual machine and
-        // reports `linux` too.
-        //
-        // Desktop proxies the host loopback into every container by itself, and
-        // its project gateway is not an address the host can bind to, so
-        // loopback is both sufficient and the only thing that works. A daemon
-        // that does not identify itself as Desktop is treated as a bare Linux
-        // engine: binding the gateway there is required for a container to
-        // reach the process, and if that guess is wrong the bind fails loudly
-        // instead of leaving the process quietly unreachable.
-        let info = self.client.info().await.map_err(RuntimeError::Connect)?;
-        let is_docker_desktop = info
-            .operating_system
-            .as_deref()
-            .is_some_and(|system| system.contains("Docker Desktop"));
-
-        if is_docker_desktop {
-            return Ok(LOOPBACK);
-        }
-        gateway.ok_or_else(|| {
-            RuntimeError::InvalidSpec(format!(
-                "the project network `{name}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
-            ))
-        })
+        self.bind_address_for(project).await
     }
 
     async fn start(&self, spec: &ResourceSpec) -> Result<ResourceId> {
@@ -448,7 +459,10 @@ impl ResourceRuntime for DockerRuntime {
             endpoints_config: Some(endpoints),
         };
 
-        let host_config = build_host_config(&spec.ports, &spec.volumes);
+        let host_alias = HostReachability::container_host_alias_or_default(
+            self.host_reachability(&spec.project).await?,
+        );
+        let host_config = build_host_config(&spec.ports, &spec.volumes, &host_alias);
         let exposed_ports = build_exposed_ports(&spec.ports);
         let env = build_env(&spec.env);
         let healthcheck = spec.healthcheck.as_ref().map(build_healthcheck);
@@ -770,21 +784,34 @@ fn build_exposed_ports(ports: &[PortBinding]) -> Vec<String> {
 /// the `address:host:container` port mapping form.
 const DEFAULT_HOST_BIND_ADDRESS: &str = "127.0.0.1";
 
-/// Host alias entry giving every managed container a route back to the
-/// developer's machine, and therefore to the native `process` resources
-/// running on it.
+/// Reads what a network inspection says about the project network: its IPv4
+/// gateway, and whether the network exists at all.
 ///
-/// Set unconditionally, on every container, including in projects that
-/// declare no `process` resource at all. Docker Desktop wires this alias in
-/// by itself, a bare Linux engine does not, and conditioning it on the
-/// composition of the project would mean two code paths where one suffices.
-/// The cost is accepted: the configuration of every started container gains
-/// this entry.
-const HOST_GATEWAY_ALIAS: &str = "host.docker.internal:host-gateway";
+/// A 404 means the network is not created yet, which is a normal state before
+/// the first container starts; any other failure is a daemon problem.
+fn probe_project_network(
+    inspected: std::result::Result<bollard::models::NetworkInspect, bollard::errors::Error>,
+) -> std::result::Result<(Option<IpAddr>, bool), bollard::errors::Error> {
+    match inspected {
+        Ok(existing) => Ok((project_network_gateway(&existing), true)),
+        Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404, ..
+        }) => Ok((None, false)),
+        Err(source) => Err(source),
+    }
+}
 
-/// Address a native process binds to when no container needs to reach it, and
-/// the only one a Docker Desktop daemon makes reachable from a container.
-const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+/// Whether the daemon identifies itself as Docker Desktop.
+///
+/// Measured on 2026-09-26: a Docker Desktop daemon reports `Docker Desktop`
+/// as its operating system, on Windows as on macOS. `OSType` does not
+/// discriminate, because Desktop runs a Linux virtual machine and reports
+/// `linux` too. A daemon that does not identify itself as Desktop is treated
+/// as a bare Linux engine: if that guess is wrong the bind fails loudly
+/// instead of leaving the process unreachable.
+fn is_docker_desktop(operating_system: Option<&str>) -> bool {
+    operating_system.is_some_and(|system| system.contains("Docker Desktop"))
+}
 
 /// Gateway address of a project network, as the daemon reports it.
 ///
@@ -804,7 +831,17 @@ fn project_network_gateway(network: &bollard::models::NetworkInspect) -> Option<
         .find(IpAddr::is_ipv4)
 }
 
-fn build_host_config(ports: &[PortBinding], volumes: &[VolumeBinding]) -> HostConfig {
+/// Host configuration of a project container.
+///
+/// `host_alias` is set unconditionally, on every container, including in
+/// projects that declare no `process` resource: it is the `extra_hosts` entry
+/// that makes `host.docker.internal` resolve to the host, decided once per
+/// project by [`HostReachability`].
+fn build_host_config(
+    ports: &[PortBinding],
+    volumes: &[VolumeBinding],
+    host_alias: &str,
+) -> HostConfig {
     let port_bindings = ports
         .iter()
         .map(|p| {
@@ -832,7 +869,7 @@ fn build_host_config(ports: &[PortBinding], volumes: &[VolumeBinding]) -> HostCo
     HostConfig {
         port_bindings: Some(port_bindings),
         binds: if binds.is_empty() { None } else { Some(binds) },
-        extra_hosts: Some(vec![HOST_GATEWAY_ALIAS.to_owned()]),
+        extra_hosts: Some(vec![host_alias.to_owned()]),
         ..Default::default()
     }
 }
@@ -906,12 +943,13 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_GATEWAY_ALIAS, LABEL_PROJECT, PortBinding, build_host_config,
-        ensure_network_ownership, is_image_missing, local_image_reference, network_name,
-        resolve_arguments, split_image_ref,
+        LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
+        local_image_reference, network_name, resolve_arguments, split_image_ref,
     };
     use lightshuttle_spec::Argument;
     use std::collections::HashMap;
+
+    const TEST_ALIAS: &str = "host.docker.internal:172.18.0.1";
 
     #[test]
     fn missing_image_status_is_detected() {
@@ -1051,7 +1089,7 @@ mod tests {
     }
 
     fn host_ip_for(ports: &[PortBinding], key: &str) -> Option<String> {
-        let config = build_host_config(ports, &[]);
+        let config = build_host_config(ports, &[], TEST_ALIAS);
         config
             .port_bindings
             .and_then(|map| map.get(key).cloned())
@@ -1092,10 +1130,10 @@ mod tests {
     #[test]
     fn a_container_host_config_carries_the_host_gateway_alias() {
         let ports = vec![PortBinding::new(5432, None, 5432, crate::PortScheme::Http)];
-        let config = build_host_config(&ports, &[]);
+        let config = build_host_config(&ports, &[], TEST_ALIAS);
         assert_eq!(
             config.extra_hosts.as_deref(),
-            Some([HOST_GATEWAY_ALIAS.to_owned()].as_slice())
+            Some([TEST_ALIAS.to_owned()].as_slice())
         );
     }
 
@@ -1109,11 +1147,64 @@ mod tests {
     /// to take a new parameter, which this test would stop compiling.
     #[test]
     fn the_alias_is_set_on_a_container_with_no_ports_and_no_volumes() {
-        let config = build_host_config(&[], &[]);
+        let config = build_host_config(&[], &[], TEST_ALIAS);
         assert_eq!(
             config.extra_hosts.as_deref(),
-            Some([HOST_GATEWAY_ALIAS.to_owned()].as_slice())
+            Some([TEST_ALIAS.to_owned()].as_slice())
         );
+    }
+
+    fn network_with_gateway(gateway: Option<&str>) -> bollard::models::NetworkInspect {
+        bollard::models::NetworkInspect {
+            ipam: Some(bollard::models::Ipam {
+                config: Some(vec![bollard::models::IpamConfig {
+                    gateway: gateway.map(str::to_owned),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn server_error(status_code: u16) -> bollard::errors::Error {
+        bollard::errors::Error::DockerResponseServerError {
+            status_code,
+            message: "test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_existing_network_reports_its_gateway() {
+        let probe = super::probe_project_network(Ok(network_with_gateway(Some("172.18.0.1"))))
+            .expect("an existing network is probed");
+        assert_eq!(probe, (Some("172.18.0.1".parse().expect("valid")), true));
+    }
+
+    #[test]
+    fn an_existing_network_without_gateway_is_still_present() {
+        let probe = super::probe_project_network(Ok(network_with_gateway(None)))
+            .expect("an existing network is probed");
+        assert_eq!(probe, (None, true));
+    }
+
+    #[test]
+    fn a_missing_network_is_absent_not_an_error() {
+        let probe = super::probe_project_network(Err(server_error(404)))
+            .expect("a 404 means the network does not exist yet");
+        assert_eq!(probe, (None, false));
+    }
+
+    #[test]
+    fn any_other_daemon_failure_is_propagated() {
+        assert!(super::probe_project_network(Err(server_error(500))).is_err());
+    }
+
+    #[test]
+    fn docker_desktop_is_recognised_by_the_operating_system_label() {
+        assert!(super::is_docker_desktop(Some("Docker Desktop")));
+        assert!(!super::is_docker_desktop(Some("Ubuntu 24.04 LTS")));
+        assert!(!super::is_docker_desktop(None));
     }
 
     #[test]

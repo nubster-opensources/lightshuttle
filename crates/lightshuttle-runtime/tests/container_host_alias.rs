@@ -96,6 +96,51 @@ fn extra_hosts_of(container_name: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+/// Whether the daemon identifies itself as Docker Desktop.
+fn is_docker_desktop() -> bool {
+    let output = Command::new("docker")
+        .args(["info", "--format", "{{.OperatingSystem}}"])
+        .output()
+        .expect("docker info runs");
+    String::from_utf8_lossy(&output.stdout).contains("Docker Desktop")
+}
+
+/// The IPv4 gateway of the project network, read from the daemon.
+fn project_gateway_of(project: &str) -> String {
+    let output = Command::new("docker")
+        .args([
+            "network",
+            "inspect",
+            &format!("lightshuttle-{project}"),
+            "--format",
+            "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+        ])
+        .output()
+        .expect("docker network inspect runs");
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|gateway| gateway.contains('.'))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The alias the runtime must record: the engine `host-gateway` on Docker
+/// Desktop, which proxies the loopback, and the gateway of the project
+/// network on a bare engine, where `host-gateway` would name the default
+/// bridge instead.
+fn expected_alias(project: &str) -> String {
+    if is_docker_desktop() {
+        "host.docker.internal:host-gateway".to_owned()
+    } else {
+        let gateway = project_gateway_of(project);
+        assert!(
+            !gateway.is_empty(),
+            "the project network of `{project}` must report an IPv4 gateway"
+        );
+        format!("host.docker.internal:{gateway}")
+    }
+}
+
 fn sleeping_container(project: &str) -> ContainerSpec {
     let mut spec = ContainerSpec::new(
         format!("{project}_app"),
@@ -136,10 +181,11 @@ async fn a_started_container_carries_the_host_gateway_alias() {
         .expect("container starts");
 
     let extra_hosts = extra_hosts_of(&container_name);
+    let expected = expected_alias(&project);
     assert!(
-        extra_hosts.contains("host.docker.internal:host-gateway"),
-        "a started container must carry the host.docker.internal alias so \
-         it can reach a native process; got ExtraHosts = {extra_hosts}"
+        extra_hosts.contains(&expected),
+        "a started container must carry the alias `{expected}` so it can \
+         reach a native process; got ExtraHosts = {extra_hosts}"
     );
 }
 

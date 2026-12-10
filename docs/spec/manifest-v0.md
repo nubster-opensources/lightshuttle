@@ -448,9 +448,10 @@ by the same address. A native process is not attached to the project network.
 | process | container, `postgres`, `redis` | `127.0.0.1`, with the port published on the host |
 | process | process | the bind address of the project (see `LIGHTSHUTTLE_BIND_ADDRESS`), with the port of the process |
 
-Every container started by `lightshuttle up` carries the extra host
-`host.docker.internal:host-gateway`, which is what lets a container reach a
-process on a Linux engine. The measurements behind this model are in the
+Every container started by `lightshuttle up` carries an extra host for
+`host.docker.internal`, which is what lets a container reach a process on a
+Linux engine. It is `host-gateway` on Docker Desktop, and the project network
+gateway, the address the process listens on, on any other engine. The measurements behind this model are in the
 [process networking note](../design/process-networking.md).
 
 ### Port mappings

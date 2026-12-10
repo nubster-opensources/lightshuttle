@@ -124,6 +124,7 @@ mod build_context;
 mod build_session;
 mod docker;
 mod error;
+mod host_reachability;
 mod host_runtime;
 mod lifecycle;
 mod process;
