@@ -38,6 +38,9 @@ impl Admission {
     }
 }
 
+/// What a refusal says the resource is doing once shutdown has begun.
+pub(super) const STOPPING_LABEL: &str = "stopping";
+
 /// The status in the lowercase form error messages and the control plane use.
 pub(super) fn status_label(status: &NodeStatus) -> &'static str {
     match status {
@@ -87,12 +90,22 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// part of the plan, [`LifecycleError::OperationInProgress`] when a
     /// resource the operation needs is held by another operation, and
     /// [`LifecycleError::InvalidTransition`] when the status of the resource
-    /// refuses the operation.
+    /// refuses the operation, or when shutdown has begun (the status is then
+    /// `stopping`, whatever the resource is doing).
     pub fn try_begin(
         &self,
         resource: &str,
         operation: Operation,
     ) -> Result<OperationPermit, LifecycleError> {
+        if !self.nodes.contains_key(resource) {
+            return Err(LifecycleError::ResourceNotFound(resource.to_owned()));
+        }
+        if self.is_admission_closed() {
+            return Err(LifecycleError::InvalidTransition {
+                resource: resource.to_owned(),
+                status: STOPPING_LABEL.to_owned(),
+            });
+        }
         let before = self.admission(resource, operation)?;
         let names = before.lock_names();
 

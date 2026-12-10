@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tracing::{Instrument, info_span, instrument};
 
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::manager::admission::STOPPING_LABEL;
 use crate::lifecycle::manager::{LifecycleManager, ResolvedDependency, start_one};
 use crate::lifecycle::operation::{Operation, OperationPermit};
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
@@ -115,7 +116,27 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
 
     /// Run the start sequence of one resource, from the cached manifest
     /// resource, once its dependencies are ready.
+    ///
+    /// When shutdown began while the operation was in flight, nothing is
+    /// started if it had not begun to, and what it started is removed once it
+    /// ends: the teardown may already be over by then.
     async fn start_node(&self, name: &str) -> Result<(), LifecycleError> {
+        if self.is_admission_closed() {
+            self.discard_late_run(name, false).await;
+            return Err(LifecycleError::InvalidTransition {
+                resource: name.to_owned(),
+                status: STOPPING_LABEL.to_owned(),
+            });
+        }
+        let outcome = self.run_start_sequence(name).await;
+        if self.is_admission_closed() {
+            self.discard_late_run(name, outcome.is_err()).await;
+        }
+        outcome
+    }
+
+    /// The start sequence itself, without the shutdown handling.
+    async fn run_start_sequence(&self, name: &str) -> Result<(), LifecycleError> {
         let node = self
             .plan
             .nodes()

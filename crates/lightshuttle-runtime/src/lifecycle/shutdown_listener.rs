@@ -20,6 +20,7 @@ pub enum ShutdownSignal {
 #[derive(Debug)]
 pub struct ShutdownListener {
     receiver: mpsc::Receiver<ShutdownSignal>,
+    forwarder: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ShutdownListener {
@@ -31,21 +32,107 @@ impl ShutdownListener {
     ///
     /// Returns the I/O error raised when a handler cannot be registered.
     pub fn install() -> std::io::Result<Self> {
-        let (_sender, listener) = Self::channel();
+        let mut source = SignalSource::register()?;
+        let (sender, mut listener) = Self::channel_with_capacity();
+        listener.forwarder = Some(tokio::spawn(async move {
+            loop {
+                let signal = source.next().await;
+                if sender.send(signal).await.is_err() {
+                    break;
+                }
+            }
+        }));
         Ok(listener)
     }
 
     /// A listener fed by hand, for tests and embedders.
     #[must_use]
     pub fn channel() -> (mpsc::Sender<ShutdownSignal>, Self) {
-        let (sender, receiver) = mpsc::channel(8);
-        (sender, Self { receiver })
+        Self::channel_with_capacity()
+    }
+
+    fn channel_with_capacity() -> (mpsc::Sender<ShutdownSignal>, Self) {
+        let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
+        (
+            sender,
+            Self {
+                receiver,
+                forwarder: None,
+            },
+        )
     }
 
     /// Resolves with the next request. Pends forever once the source is closed.
     pub async fn next(&mut self) -> ShutdownSignal {
-        let _ = &mut self.receiver;
-        std::future::pending().await
+        match self.receiver.recv().await {
+            Some(signal) => signal,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for ShutdownListener {
+    fn drop(&mut self) {
+        if let Some(forwarder) = self.forwarder.take() {
+            forwarder.abort();
+        }
+    }
+}
+
+/// Number of requests buffered between the operating system and the consumer.
+const CHANNEL_CAPACITY: usize = 8;
+
+/// Operating system handlers, registered when the value is built.
+#[cfg(unix)]
+struct SignalSource {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl SignalSource {
+    fn register() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn next(&mut self) -> ShutdownSignal {
+        tokio::select! {
+            Some(()) = self.interrupt.recv() => ShutdownSignal::Interrupt,
+            Some(()) = self.terminate.recv() => ShutdownSignal::Terminate,
+            else => std::future::pending().await,
+        }
+    }
+}
+
+/// Operating system handlers, registered when the value is built.
+///
+/// The Windows constructors register the handler immediately, unlike
+/// `tokio::signal::ctrl_c`, which registers on its first poll.
+#[cfg(windows)]
+struct SignalSource {
+    ctrl_c: tokio::signal::windows::CtrlC,
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+}
+
+#[cfg(windows)]
+impl SignalSource {
+    fn register() -> std::io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+            ctrl_break: tokio::signal::windows::ctrl_break()?,
+        })
+    }
+
+    async fn next(&mut self) -> ShutdownSignal {
+        tokio::select! {
+            Some(()) = self.ctrl_c.recv() => ShutdownSignal::Interrupt,
+            Some(()) = self.ctrl_break.recv() => ShutdownSignal::Interrupt,
+            else => std::future::pending().await,
+        }
     }
 }
 
