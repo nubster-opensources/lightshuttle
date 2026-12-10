@@ -39,7 +39,7 @@ fn spawn_up(directory: &Path, grace: &str) -> Child {
         .expect("lightshuttle up spawns")
 }
 
-fn wait_for(deadline: Duration, condition: impl Fn() -> bool) -> bool {
+fn wait_for(deadline: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let give_up_at = Instant::now() + deadline;
     while Instant::now() < give_up_at {
         if condition() {
