@@ -121,6 +121,7 @@ resources:
   db:
     postgres:
       version: "16"
+      port: 15432
   probe:
     container:
       image: postgres:16-alpine
