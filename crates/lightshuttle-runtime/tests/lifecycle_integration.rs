@@ -197,3 +197,82 @@ async fn generated_postgres_password_authenticates_its_dependent_on_a_real_daemo
     .await
     .expect("the dependent never authenticated before the deadline");
 }
+
+const RESTART_PASSWORD_STACK: &str = r#"
+project:
+  name: lightshuttle_it_restartpw
+resources:
+  db:
+    postgres:
+      version: "16"
+  api:
+    container:
+      image: postgres:16-alpine
+      depends_on: [db]
+      command: ["sh", "-c", "while true; do if psql \"$DATABASE_URL\" -c 'select 1' >/dev/null 2>&1; then echo AUTH_OK; else echo AUTH_FAIL; fi; sleep 1; done"]
+      env:
+        DATABASE_URL: "${resources.db.url}"
+"#;
+
+/// The last line `api` printed, or an empty string.
+async fn last_log_line(observer: &DockerRuntime, id: &lightshuttle_runtime::ResourceId) -> String {
+    use futures::StreamExt;
+
+    let mut text = String::new();
+    if let Ok(mut stream) = observer.logs(id, false).await {
+        while let Some(Ok(chunk)) = stream.next().await {
+            text.push_str(&String::from_utf8_lossy(&chunk.bytes));
+        }
+    }
+    text.lines().last().unwrap_or_default().trim().to_owned()
+}
+
+#[tokio::test]
+#[ignore = "requires a running Docker daemon"]
+async fn restarted_postgres_still_authenticates_its_dependent_on_a_real_daemon() {
+    use lightshuttle_runtime::ResourceId;
+
+    let manifest = Manifest::parse(RESTART_PASSWORD_STACK).expect("manifest parses");
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
+    for leftover in [
+        "lightshuttle_it_restartpw_api",
+        "lightshuttle_it_restartpw_db",
+    ] {
+        runtime
+            .remove(leftover)
+            .await
+            .expect("a leftover container of an earlier run is removed");
+    }
+    let observer = DockerRuntime::connect().expect("Docker daemon reachable");
+
+    let (manager, _events) = LifecycleManager::new(plan, runtime);
+    let manager = Arc::new(manager);
+    let _guard = StackGuard {
+        manager: Arc::clone(&manager),
+    };
+    manager.start_all().await.expect("the stack must start");
+    let api = ResourceId::new("lightshuttle_it_restartpw_api");
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while last_log_line(&observer, &api).await != "AUTH_OK" {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the dependent never authenticated before the restart");
+
+    manager
+        .restart_one("db")
+        .await
+        .expect("the database restarts");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while last_log_line(&observer, &api).await != "AUTH_OK" {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the running dependent no longer authenticates after the database restart");
+}

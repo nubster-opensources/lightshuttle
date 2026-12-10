@@ -187,6 +187,16 @@ pub enum RuntimeError {
         /// Underlying error.
         reason: String,
     },
+
+    /// The file remembering generated passwords could not be read or written
+    /// safely. The message never carries a secret.
+    #[error("failed to access the generated secrets at `{path}`")]
+    GeneratedSecrets {
+        /// Path of the generated secrets file.
+        path: String,
+        /// What went wrong, without any secret value.
+        reason: String,
+    },
 }
 
 impl RuntimeError {
