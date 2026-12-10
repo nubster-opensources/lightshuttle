@@ -115,6 +115,8 @@ impl DockerRuntime {
         Self { client }
     }
 
+    /// Makes `image` available locally: inspects the local store first and
+    /// pulls only when the daemon reports the image as missing.
     async fn ensure_image(&self, image: &str) -> Result<()> {
         let (from_image, tag) = split_image_ref(image)?;
         let options = CreateImageOptionsBuilder::default()
@@ -696,6 +698,20 @@ fn split_image_ref(image: &str) -> Result<(String, String)> {
     Ok((reference.qualified_repository(), tag))
 }
 
+/// True when the daemon answered 404 for an image inspection.
+#[allow(dead_code)] // Skeleton: used by `ensure_image` in the Green phase.
+fn is_image_missing(error: &bollard::errors::Error) -> bool {
+    let _ = error;
+    false
+}
+
+/// Reference used to inspect the local store: `repo:tag` or `repo@digest`.
+#[allow(dead_code)] // Skeleton: used by `ensure_image` in the Green phase.
+fn local_image_reference(image: &str) -> Result<String> {
+    let _ = image;
+    Ok(String::new())
+}
+
 fn build_env(env: &HashMap<String, String>) -> Vec<String> {
     env.iter().map(|(k, v)| format!("{k}={v}")).collect()
 }
@@ -918,10 +934,36 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
 mod tests {
     use super::{
         HOST_GATEWAY_ALIAS, LABEL_PROJECT, PortBinding, build_host_config,
-        ensure_network_ownership, network_name, resolve_arguments, split_image_ref,
+        ensure_network_ownership, is_image_missing, local_image_reference, network_name,
+        resolve_arguments, split_image_ref,
     };
     use lightshuttle_spec::Argument;
     use std::collections::HashMap;
+
+    #[test]
+    fn missing_image_status_is_detected() {
+        let status = |status_code: u16| bollard::errors::Error::DockerResponseServerError {
+            status_code,
+            message: "x".to_owned(),
+        };
+        assert!(is_image_missing(&status(404)));
+        assert!(!is_image_missing(&status(500)));
+        assert!(!is_image_missing(&status(401)));
+    }
+
+    #[test]
+    fn local_reference_uses_digest_separator_for_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let pinned = local_image_reference(&format!("docker.io/library/alpine@{digest}"))
+            .expect("digest reference resolves");
+        assert!(pinned.ends_with(&format!("@{digest}")), "got: {pinned}");
+
+        let tagged = local_image_reference("myapp:dev").expect("tag reference resolves");
+        assert!(tagged.ends_with("myapp:dev"), "got: {tagged}");
+
+        let untagged = local_image_reference("myapp").expect("bare reference resolves");
+        assert!(untagged.ends_with("myapp:latest"), "got: {untagged}");
+    }
 
     fn network_for(project: &str) -> String {
         network_name(project).unwrap_or_else(|error| {

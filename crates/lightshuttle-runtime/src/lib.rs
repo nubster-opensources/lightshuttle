@@ -118,6 +118,8 @@ pub use lightshuttle_spec::{
     outputs_for_consumer,
 };
 
+mod build_context;
+mod build_session;
 mod docker;
 mod error;
 mod host_runtime;
