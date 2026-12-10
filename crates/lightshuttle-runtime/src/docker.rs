@@ -61,6 +61,7 @@ use lightshuttle_manifest::{DnsName, ImageReference};
 use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
+use crate::host_reachability::HostReachability;
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
@@ -98,6 +99,12 @@ pub struct DockerRuntime {
 }
 
 impl DockerRuntime {
+    /// Decides how containers of `project` reach the host.
+    #[allow(clippy::unused_async)]
+    async fn host_reachability(&self, _project: &str) -> Result<HostReachability> {
+        Ok(HostReachability::LoopbackOnly)
+    }
+
     /// Connect to the local Docker daemon using the platform default transport.
     ///
     /// Returns [`crate::RuntimeError::Connect`] when the daemon socket or named
@@ -448,7 +455,11 @@ impl ResourceRuntime for DockerRuntime {
             endpoints_config: Some(endpoints),
         };
 
-        let host_config = build_host_config(&spec.ports, &spec.volumes);
+        let host_alias = self
+            .host_reachability(&spec.project)
+            .await?
+            .container_host_alias();
+        let host_config = build_host_config(&spec.ports, &spec.volumes, &host_alias);
         let exposed_ports = build_exposed_ports(&spec.ports);
         let env = build_env(&spec.env);
         let healthcheck = spec.healthcheck.as_ref().map(build_healthcheck);
@@ -804,7 +815,11 @@ fn project_network_gateway(network: &bollard::models::NetworkInspect) -> Option<
         .find(IpAddr::is_ipv4)
 }
 
-fn build_host_config(ports: &[PortBinding], volumes: &[VolumeBinding]) -> HostConfig {
+fn build_host_config(
+    ports: &[PortBinding],
+    volumes: &[VolumeBinding],
+    _host_alias: &str,
+) -> HostConfig {
     let port_bindings = ports
         .iter()
         .map(|p| {
@@ -906,12 +921,13 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_GATEWAY_ALIAS, LABEL_PROJECT, PortBinding, build_host_config,
-        ensure_network_ownership, is_image_missing, local_image_reference, network_name,
-        resolve_arguments, split_image_ref,
+        LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
+        local_image_reference, network_name, resolve_arguments, split_image_ref,
     };
     use lightshuttle_spec::Argument;
     use std::collections::HashMap;
+
+    const TEST_ALIAS: &str = "host.docker.internal:172.18.0.1";
 
     #[test]
     fn missing_image_status_is_detected() {
@@ -1051,7 +1067,7 @@ mod tests {
     }
 
     fn host_ip_for(ports: &[PortBinding], key: &str) -> Option<String> {
-        let config = build_host_config(ports, &[]);
+        let config = build_host_config(ports, &[], TEST_ALIAS);
         config
             .port_bindings
             .and_then(|map| map.get(key).cloned())
@@ -1092,10 +1108,10 @@ mod tests {
     #[test]
     fn a_container_host_config_carries_the_host_gateway_alias() {
         let ports = vec![PortBinding::new(5432, None, 5432, crate::PortScheme::Http)];
-        let config = build_host_config(&ports, &[]);
+        let config = build_host_config(&ports, &[], TEST_ALIAS);
         assert_eq!(
             config.extra_hosts.as_deref(),
-            Some([HOST_GATEWAY_ALIAS.to_owned()].as_slice())
+            Some([TEST_ALIAS.to_owned()].as_slice())
         );
     }
 
@@ -1109,10 +1125,10 @@ mod tests {
     /// to take a new parameter, which this test would stop compiling.
     #[test]
     fn the_alias_is_set_on_a_container_with_no_ports_and_no_volumes() {
-        let config = build_host_config(&[], &[]);
+        let config = build_host_config(&[], &[], TEST_ALIAS);
         assert_eq!(
             config.extra_hosts.as_deref(),
-            Some([HOST_GATEWAY_ALIAS.to_owned()].as_slice())
+            Some([TEST_ALIAS.to_owned()].as_slice())
         );
     }
 
