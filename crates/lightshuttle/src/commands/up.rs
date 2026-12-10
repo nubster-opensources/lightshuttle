@@ -11,6 +11,7 @@ use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_e
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
     HostRuntime, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle, ShutdownListener,
+    SupervisorLock,
 };
 use owo_colors::OwoColorize;
 use tokio::sync::broadcast::error::RecvError;
@@ -78,7 +79,12 @@ pub(crate) async fn run(
     // which containers and native processes coexist under a single plan. It does
     // not contact the daemon here, so a project made only of `process` resources
     // starts without one running at all.
-    let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
+    let base_dir = super::manifest_base_dir(file);
+    let runtime = HostRuntime::connect(&base_dir)?;
+    // One supervisor per project: a second `up` stops here, before it writes
+    // anything. Held until the end of `run`, released by `Drop` on every path.
+    let mut supervisor_lock = SupervisorLock::acquire(&base_dir, &manifest.project.name)?;
+    reclaim_leftovers(&runtime, &manifest.project.name, grace).await?;
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     let manager = manager
         .with_env(env_map)
@@ -107,6 +113,9 @@ pub(crate) async fn run(
     let cwd = std::env::current_dir().context("failed to read current working directory")?;
     let url_path =
         control_url::write(&cwd, &url).context("failed to write .lightshuttle/control.url")?;
+    if let Err(publish_err) = supervisor_lock.publish_control_url(&url) {
+        warn!(error = %publish_err, "failed to record the dashboard address in the supervisor lock");
+    }
 
     println!(
         "{} {}",
@@ -138,16 +147,44 @@ pub(crate) async fn run(
     if let Err(join_err) = server_task.await {
         warn!(error = %join_err, "control plane task did not join cleanly");
     }
-    if let Err(remove_err) = control_url::remove(&cwd) {
+    if let Err(remove_err) = control_url::remove_if_written_by(&cwd, &url) {
         warn!(
             error = %remove_err,
             path = %url_path.display(),
             "failed to remove discovery file",
         );
     }
+    if let Err(release_err) = supervisor_lock.release() {
+        warn!(error = %release_err, "failed to release the supervisor lock");
+    }
 
     stack_result?;
     Ok(ExitOutcome::Success)
+}
+
+/// Reclaims what a dead supervisor left, before anything starts.
+///
+/// Called with the supervisor lock held, so no live supervisor owns the
+/// project and every recorded process that is still running is a survivor of
+/// a dead one. Failing here refuses to start next to a survivor that may hold
+/// a port.
+async fn reclaim_leftovers(runtime: &HostRuntime, project: &str, grace: Duration) -> Result<()> {
+    let skipped = runtime
+        .processes()
+        .reclaim_project(project, grace)
+        .await
+        .context("failed to reclaim the processes of a previous supervisor")?;
+    for resource in skipped {
+        warn!(
+            project,
+            resource = %resource,
+            "process record was stale and was left alone"
+        );
+        println!(
+            "skipped: `{resource}` was recorded for project `{project}` but its process is gone"
+        );
+    }
+    Ok(())
 }
 
 /// Spawn a task that prints where the resources can be reached, once, when

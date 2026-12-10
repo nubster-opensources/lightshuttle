@@ -13,8 +13,13 @@ pub(crate) mod log_buffer;
 pub(crate) mod registry;
 /// Supervision of the native processes of a project.
 pub(crate) mod runtime;
+/// One supervisor per project: the lock `up` holds.
+pub(crate) mod supervisor_lock;
 
 pub use launcher::{BIND_ADDRESS_VARIABLE, ProcessExit, RunningProcess};
 pub use log_buffer::ProcessLogBuffer;
 pub use registry::{ProcessRecord, ProcessRegistry};
 pub use runtime::{ProcessRuntime, RecordedProcess};
+pub use supervisor_lock::{
+    SupervisorIdentity, SupervisorLock, SupervisorLockError, SupervisorStatus,
+};

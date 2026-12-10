@@ -403,7 +403,10 @@ to disk, and is read from the dashboard served by the `lightshuttle up` that
 started it; `lightshuttle logs` refuses a process and says so. Native processes
 started by `up` are recorded in `.lightshuttle/<project>/processes.json` next
 to the manifest, so the next `up` or `down` reclaims a process group left
-behind by an aborted run. A project made only of `process` resources needs no
+behind by an aborted run. `up` holds one lock per project,
+`.lightshuttle/<project>/up.lock`, naming the supervisor by process number and
+start time: a second `up` of the same project is refused, and the lock of a
+supervisor that died is taken over. A project made only of `process` resources needs no
 container daemon.
 
 The runtime provides every process the variable `LIGHTSHUTTLE_BIND_ADDRESS`,

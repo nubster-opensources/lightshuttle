@@ -646,6 +646,17 @@ pub(crate) async fn stop_group(pid: u32, grace: Duration) -> Result<()> {
     }
 }
 
+/// Whether `pid` still names the process that started at
+/// `started_at_epoch_seconds`.
+///
+/// The single place this question is answered: the registry and the
+/// supervisor lock must never disagree about whether a number is still the
+/// process that was recorded.
+#[must_use]
+pub(crate) fn is_same_process(pid: u32, started_at_epoch_seconds: u64) -> bool {
+    self::started_at_epoch_seconds(pid).is_some_and(|live| live == started_at_epoch_seconds)
+}
+
 /// Start instant the operating system reports for `pid`, in seconds since the
 /// epoch, or `None` when no such process exists.
 ///

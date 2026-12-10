@@ -77,8 +77,7 @@ pub struct RecordedProcess {
 /// This is the single place the question is answered, so `down` and `ps`
 /// cannot come to different conclusions about the same record.
 fn still_the_recorded_process(record: &ProcessRecord) -> bool {
-    launcher::started_at_epoch_seconds(record.pid)
-        .is_some_and(|live| live == record.started_at_epoch_seconds)
+    launcher::is_same_process(record.pid, record.started_at_epoch_seconds)
 }
 
 /// Grace given to a group that a new start of the same name replaces.

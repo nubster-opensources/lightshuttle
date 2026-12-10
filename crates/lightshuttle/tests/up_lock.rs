@@ -1,0 +1,273 @@
+//! One supervisor per project: a second `lightshuttle up` of the same project
+//! is refused, a dead supervisor's lock and survivors are taken over, and
+//! `.lightshuttle/control.url` is only removed by the supervisor that wrote it.
+//!
+//! The manifest holds native `process` resources only, so no container daemon
+//! is needed. The tests spawn and kill real processes, so they are `#[ignore]`d
+//! from the default run. Signals cannot be raised reliably on Windows, so the
+//! tests that need one are Unix only; the refusal and the takeover run on both.
+//!
+//! Run locally with:
+//! `cargo test -p lightshuttle --test up_lock -- --ignored --nocapture`
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use assert_cmd::cargo::cargo_bin;
+use lightshuttle_runtime::ProcessRegistry;
+
+const PROJECT: &str = "uplock";
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A spawned `up` that is killed when the test ends, pass or fail.
+struct Supervisor(Child);
+
+impl Supervisor {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn write_manifest(directory: &Path) {
+    #[cfg(unix)]
+    let command = r#"["sh", "-c", "exec sleep 300"]"#;
+    #[cfg(windows)]
+    let command = r#"["cmd", "/C", "ping -n 301 127.0.0.1 >nul"]"#;
+    let manifest = format!(
+        "project:\n  name: {PROJECT}\nresources:\n  worker:\n    process:\n      command: {command}\n"
+    );
+    std::fs::write(directory.join("lightshuttle.yml"), manifest).expect("manifest is written");
+}
+
+fn up_command(directory: &Path) -> Command {
+    let mut command = Command::new(cargo_bin("lightshuttle"));
+    command
+        .args(["up", "--grace", "5s", "--no-otel"])
+        .current_dir(directory)
+        .stdin(Stdio::null());
+    command
+}
+
+fn spawn_up(directory: &Path) -> Supervisor {
+    Supervisor(
+        up_command(directory)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("lightshuttle up spawns"),
+    )
+}
+
+fn wait_for(deadline: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let give_up_at = Instant::now() + deadline;
+    while Instant::now() < give_up_at {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    condition()
+}
+
+fn state_dir(directory: &Path) -> PathBuf {
+    directory.join(".lightshuttle")
+}
+
+fn control_url_path(directory: &Path) -> PathBuf {
+    state_dir(directory).join("control.url")
+}
+
+fn lock_path(directory: &Path) -> PathBuf {
+    state_dir(directory).join(PROJECT).join("up.lock")
+}
+
+fn registry_path(directory: &Path) -> PathBuf {
+    state_dir(directory).join(PROJECT).join("processes.json")
+}
+
+fn recorded_worker_pid(directory: &Path) -> Option<u32> {
+    ProcessRegistry::for_project(directory, PROJECT)
+        .records()
+        .ok()?
+        .into_iter()
+        .find(|record| record.resource == "worker")
+        .map(|record| record.pid)
+}
+
+fn is_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    }
+}
+
+fn start_first_supervisor(directory: &Path) -> Supervisor {
+    write_manifest(directory);
+    let first = spawn_up(directory);
+    assert!(
+        wait_for(WAIT, || control_url_path(directory).exists()
+            && recorded_worker_pid(directory).is_some()),
+        "the first supervisor never became ready"
+    );
+    first
+}
+
+#[test]
+#[ignore = "spawns and kills real processes"]
+fn second_up_exits_naming_the_live_supervisor() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let first = start_first_supervisor(directory.path());
+    let url_before = std::fs::read(control_url_path(directory.path())).expect("control.url");
+    let registry_before = std::fs::read(registry_path(directory.path())).expect("processes.json");
+    let worker = recorded_worker_pid(directory.path()).expect("worker is recorded");
+
+    let second = up_command(directory.path())
+        .output()
+        .expect("the second up runs to completion");
+
+    assert_eq!(
+        second.status.code(),
+        Some(1),
+        "the second up must be refused"
+    );
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains(&first.id().to_string()),
+        "stderr must name the live supervisor {}: {stderr}",
+        first.id()
+    );
+    assert_eq!(
+        std::fs::read(control_url_path(directory.path())).expect("control.url"),
+        url_before
+    );
+    assert_eq!(
+        std::fs::read(registry_path(directory.path())).expect("processes.json"),
+        registry_before
+    );
+    assert!(is_alive(worker), "the first supervisor's worker must live");
+}
+
+#[test]
+#[ignore = "spawns and kills real processes"]
+fn up_takes_over_the_lock_of_a_killed_supervisor() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    assert!(
+        lock_path(directory.path()).exists(),
+        "the first supervisor must hold a lock"
+    );
+    first.0.kill().expect("the supervisor alone is killed");
+    first.0.wait().expect("the supervisor is reaped");
+
+    let second = spawn_up(directory.path());
+
+    let second_pid = second.id();
+    assert!(
+        wait_for(WAIT, || std::fs::read_to_string(lock_path(
+            directory.path()
+        ))
+        .is_ok_and(
+            |content| content.contains(&format!("\"pid\":{second_pid}"))
+        )),
+        "the second supervisor never took the lock over"
+    );
+}
+
+#[test]
+#[ignore = "spawns and kills real processes"]
+#[cfg(unix)]
+fn up_reclaims_the_survivor_of_a_dead_supervisor() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    let survivor = recorded_worker_pid(directory.path()).expect("worker is recorded");
+    first.0.kill().expect("the supervisor alone is killed");
+    first.0.wait().expect("the supervisor is reaped");
+    assert!(is_alive(survivor), "the worker outlives its supervisor");
+
+    let _second = spawn_up(directory.path());
+
+    assert!(
+        wait_for(WAIT, || !is_alive(survivor)),
+        "the survivor {survivor} must be reclaimed before the new start"
+    );
+    assert!(
+        wait_for(WAIT, || recorded_worker_pid(directory.path())
+            .is_some_and(|pid| pid != survivor)),
+        "the registry must name the new worker"
+    );
+}
+
+#[test]
+#[ignore = "spawns and kills real processes"]
+#[cfg(unix)]
+fn first_supervisor_exit_keeps_a_rewritten_control_url() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    let foreign = "http://127.0.0.1:1/\n";
+    std::fs::write(control_url_path(directory.path()), foreign).expect("control.url rewritten");
+
+    send_interrupt(&first);
+
+    assert!(
+        wait_for(WAIT, || matches!(first.0.try_wait(), Ok(Some(_)))),
+        "up did not exit after the interrupt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(control_url_path(directory.path())).expect("control.url survives"),
+        foreign
+    );
+}
+
+#[test]
+#[ignore = "spawns and kills real processes"]
+#[cfg(unix)]
+fn clean_exit_removes_lock_and_control_url() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    assert!(
+        lock_path(directory.path()).exists(),
+        "the running supervisor must hold a lock"
+    );
+
+    send_interrupt(&first);
+
+    assert!(
+        wait_for(WAIT, || matches!(first.0.try_wait(), Ok(Some(_)))),
+        "up did not exit after the interrupt"
+    );
+    assert!(!lock_path(directory.path()).exists(), "up.lock must go");
+    assert!(
+        !control_url_path(directory.path()).exists(),
+        "control.url must go"
+    );
+}
+
+#[cfg(unix)]
+fn send_interrupt(supervisor: &Supervisor) {
+    let status = Command::new("kill")
+        .args(["-INT", &supervisor.id().to_string()])
+        .status()
+        .expect("kill is on PATH");
+    assert!(status.success(), "kill -INT failed");
+}

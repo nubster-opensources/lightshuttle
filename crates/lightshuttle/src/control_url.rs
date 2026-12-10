@@ -87,14 +87,24 @@ fn is_loopback_url(raw: &str) -> bool {
     }
 }
 
-/// Remove the discovery file if it exists. Errors other than
-/// `NotFound` are surfaced; missing files are silently treated as a
-/// no-op so a partial shutdown stays idempotent.
-pub(crate) fn remove(cwd: &Path) -> io::Result<()> {
+/// Removes the discovery file only when it still holds `url`, the address
+/// this supervisor wrote. Returns whether the file was removed.
+///
+/// A supervisor that exits after another one rewrote the file leaves it
+/// alone: the file then belongs to the other.
+pub(crate) fn remove_if_written_by(cwd: &Path, url: &str) -> io::Result<bool> {
     let path = path_at(cwd);
+    let recorded = match fs::read_to_string(&path) {
+        Ok(recorded) => recorded,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if recorded.trim() != url {
+        return Ok(false);
+    }
     match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -105,23 +115,17 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn write_then_remove_round_trip() {
+    fn write_records_the_url_followed_by_a_newline() {
         let dir = tempdir().expect("tempdir");
         let url = "http://127.0.0.1:54321/";
 
         let written = write(dir.path(), url).expect("write");
+
         assert!(written.exists());
-        let read_back = fs::read_to_string(&written).expect("read");
-        assert_eq!(read_back, format!("{url}\n"));
-
-        remove(dir.path()).expect("remove");
-        assert!(!written.exists());
-    }
-
-    #[test]
-    fn remove_is_idempotent_when_file_missing() {
-        let dir = tempdir().expect("tempdir");
-        remove(dir.path()).expect("remove on empty dir is ok");
+        assert_eq!(
+            fs::read_to_string(&written).expect("read"),
+            format!("{url}\n")
+        );
     }
 
     #[test]
@@ -173,5 +177,40 @@ mod tests {
         // Genuine loopback URLs still pass.
         assert!(is_loopback_url("http://127.0.0.1:8080/"));
         assert!(is_loopback_url("http://[::1]:8080/"));
+    }
+
+    #[test]
+    fn remove_if_written_by_removes_own_url() {
+        let dir = tempdir().expect("tempdir");
+        let url = "http://127.0.0.1:54321/";
+        let written = write(dir.path(), url).expect("write");
+
+        let removed = remove_if_written_by(dir.path(), url).expect("remove");
+
+        assert!(removed);
+        assert!(!written.exists());
+    }
+
+    #[test]
+    fn remove_if_written_by_keeps_a_foreign_url() {
+        let dir = tempdir().expect("tempdir");
+        let written = write(dir.path(), "http://127.0.0.1:2222/").expect("write");
+
+        let removed = remove_if_written_by(dir.path(), "http://127.0.0.1:1111/").expect("remove");
+
+        assert!(!removed);
+        assert_eq!(
+            fs::read_to_string(&written).expect("read"),
+            "http://127.0.0.1:2222/\n"
+        );
+    }
+
+    #[test]
+    fn remove_if_written_by_is_a_noop_when_missing() {
+        let dir = tempdir().expect("tempdir");
+
+        let removed = remove_if_written_by(dir.path(), "http://127.0.0.1:1111/").expect("no error");
+
+        assert!(!removed);
     }
 }
