@@ -8,7 +8,7 @@ use crate::managed_volume::ManagedVolume;
 /// and the first failure if any.
 #[derive(Debug)]
 pub struct DiscardedVolumes {
-    /// Volumes removed before any failure, in removal order.
+    /// Volumes removed, in removal order, including those after a failure.
     pub removed: Vec<ManagedVolume>,
     /// The first removal failure, when one happened.
     pub failure: Option<RuntimeError>,
@@ -67,7 +67,6 @@ mod tests {
     use crate::error::{Result, RuntimeError};
     use crate::managed_volume::ManagedVolume;
 
-    #[allow(dead_code)]
     struct FakeStore {
         volumes: Vec<ManagedVolume>,
         failing: &'static str,
@@ -108,14 +107,24 @@ mod tests {
     #[tokio::test]
     async fn discard_reports_and_erases_what_it_removed_before_a_failure() {
         let store = FakeStore {
-            volumes: vec![volume("db"), volume("cache")],
+            volumes: vec![volume("db"), volume("cache"), volume("queue")],
             failing: "lightshuttle.shop.cache.data",
             attempted: Mutex::new(Vec::new()),
         };
 
         let outcome = discard_volumes(&store, "shop").await;
 
-        assert_eq!(outcome.removed, vec![volume("db")]);
+        // The failing volume sits in the middle: one removed before it, one
+        // after, so stopping at the first failure would lose `queue`.
+        assert_eq!(outcome.removed, vec![volume("db"), volume("queue")]);
+        assert_eq!(
+            *store.attempted.lock().expect("attempts lock"),
+            vec![
+                "lightshuttle.shop.db.data".to_owned(),
+                "lightshuttle.shop.cache.data".to_owned(),
+                "lightshuttle.shop.queue.data".to_owned(),
+            ]
+        );
         assert!(
             matches!(
                 outcome.failure,

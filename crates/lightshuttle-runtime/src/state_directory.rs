@@ -3,10 +3,10 @@
 use std::io::Write;
 use std::path::Path;
 
-/// Name of the file that keeps the state directory out of version control.
 /// Name of the per-project state directory.
 const STATE_DIRECTORY_NAME: &str = ".lightshuttle";
 
+/// Name of the file that keeps the state directory out of version control.
 const IGNORE_FILE_NAME: &str = ".gitignore";
 
 /// Content of the ignore file: the directory holds generated passwords.

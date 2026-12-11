@@ -33,23 +33,30 @@ pub(crate) fn is_managed_binding(project: &str, resource: &str, name: &str) -> b
 ///
 /// # Errors
 ///
-/// Returns [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when the labels name
-/// another project or another resource.
+/// Returns [`crate::RuntimeError::ManagedVolumeNotLabelled`] when the labels
+/// naming the project or the resource are missing, and
+/// [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when they name another
+/// project or another resource.
 pub(crate) fn check_volume_owner(
     name: &str,
     labels: &HashMap<String, String>,
     project: &str,
     resource: &str,
 ) -> Result<()> {
-    let owner_project = labels.get(LABEL_PROJECT).map_or("", String::as_str);
-    let owner_resource = labels.get(LABEL_RESOURCE).map_or("", String::as_str);
+    let (Some(owner_project), Some(owner_resource)) =
+        (labels.get(LABEL_PROJECT), labels.get(LABEL_RESOURCE))
+    else {
+        return Err(RuntimeError::ManagedVolumeNotLabelled {
+            name: name.to_owned(),
+        });
+    };
     if owner_project == project && owner_resource == resource {
         return Ok(());
     }
     Err(RuntimeError::ManagedVolumeOwnedByAnother {
         name: name.to_owned(),
-        project: owner_project.to_owned(),
-        resource: owner_resource.to_owned(),
+        project: owner_project.clone(),
+        resource: owner_resource.clone(),
     })
 }
 
@@ -103,5 +110,21 @@ mod tests {
         assert!(result.is_err(), "another resource must be refused");
 
         assert!(check_volume_owner(&name, &labels("shop", "db"), "shop", "db").is_ok());
+    }
+
+    #[test]
+    fn a_managed_name_without_labels_is_refused_by_its_name() {
+        let name = managed_volume_name("shop", "db");
+
+        let result = check_volume_owner(&name, &HashMap::new(), "shop", "db");
+
+        assert!(
+            matches!(
+                result,
+                Err(RuntimeError::ManagedVolumeNotLabelled { name: ref refused })
+                    if *refused == name
+            ),
+            "got {result:?}"
+        );
     }
 }
