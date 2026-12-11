@@ -105,6 +105,7 @@ pub use crate::lifecycle::{
     NodeStatus, Operation, OperationPermit, PlanNode, ResourceStatus, ResourceView,
     ShutdownListener, ShutdownSignal, StartScope,
 };
+pub use crate::managed_volume::ManagedVolume;
 pub use crate::process::{
     BIND_ADDRESS_VARIABLE, ProcessExit, ProcessLogBuffer, ProcessRecord, ProcessRegistry,
     ProcessRuntime, RecordedProcess, RunningProcess, SupervisorIdentity, SupervisorLock,
@@ -117,6 +118,8 @@ pub use crate::project_sweep::{
 pub use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
+pub use crate::state_directory::ensure_state_directory;
+pub use crate::volume_discard::DiscardedVolumes;
 pub use lightshuttle_spec::{
     Argument, ConsumerKind, ContainerSpec, HOST_GATEWAY_NAME, HealthcheckSpec, ImageSource,
     LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec, PublishedAddress, ResolvedResource,
@@ -132,11 +135,14 @@ mod health_status;
 mod host_reachability;
 mod host_runtime;
 mod lifecycle;
+mod managed_volume;
 mod process;
 mod project_sweep;
 mod removal_outcome;
 mod runtime;
+mod state_directory;
 mod sync;
+mod volume_discard;
 
 /// In-memory [`ResourceRuntime`] and supporting helpers for tests.
 ///

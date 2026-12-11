@@ -206,7 +206,7 @@ Per enabled resource: a `Deployment`, a `ClusterIP` `Service`, a
 - Named volumes become a `PersistentVolumeClaim` (`ReadWriteOnce`, `1Gi`);
   anonymous volumes become an `emptyDir`; host paths become a `hostPath`. The
   default data volume of a `postgres` or `redis` resource is a named volume
-  (`lightshuttle_<project>_<resource>_data`), so it exports as a claim, not as
+  (`lightshuttle.<project>.<resource>.data`), so it exports as a claim, not as
   an `emptyDir`.
 
 ## Helm mapping

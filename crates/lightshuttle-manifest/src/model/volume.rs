@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// Three forms are accepted in the manifest:
 ///
-/// - `true` (default): the runtime provisions an auto-named volume.
+/// - `true` (default): the runtime provisions the managed named volume
+///   `lightshuttle.<project>.<resource>.data`.
 /// - `false`: no volume; the container data directory is ephemeral and lost
 ///   when `lightshuttle down` removes the container.
 /// - A string such as `"my-db-data"`: an explicitly named volume,
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Volume {
-    /// Boolean form: `true` enables an auto-named volume; `false` disables
+    /// Boolean form: `true` enables the managed named volume; `false` disables
     /// persistence.
     Boolean(bool),
 

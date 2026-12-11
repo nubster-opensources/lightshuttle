@@ -52,8 +52,8 @@ async fn discard_removes_the_managed_volume_and_spares_every_other() {
     let project = unique_project("discard");
     let other = unique_project("discardother");
     let user_volume = format!("pgdata_{project}");
-    let managed = format!("lightshuttle_{project}_db_data");
-    let other_managed = format!("lightshuttle_{other}_db_data");
+    let managed = format!("lightshuttle.{project}.db.data");
+    let other_managed = format!("lightshuttle.{other}.db.data");
 
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     assert!(docker(&["volume", "create", &user_volume]));
@@ -62,16 +62,16 @@ async fn discard_removes_the_managed_volume_and_spares_every_other() {
     assert!(volume_exists(&managed), "the managed volume must exist");
 
     let host = HostRuntime::connect(std::path::Path::new(".")).expect("host runtime");
-    let removed = host
-        .discard_managed_volumes(&project)
-        .await
-        .expect("discard succeeds");
+    let outcome = host.discard_managed_volumes(&project).await;
+    assert!(outcome.failure.is_none(), "got {:?}", outcome.failure);
+    let removed = outcome.removed;
 
     let is_managed_gone = !volume_exists(&managed);
     let survived_user = volume_exists(&user_volume);
     let survived_other = volume_exists(&other_managed);
     let _ = docker(&["volume", "rm", "-f", &user_volume, &other_managed, &managed]);
 
+    let removed: Vec<String> = removed.into_iter().map(|volume| volume.name).collect();
     assert_eq!(removed, vec![managed.clone()]);
     assert!(survived_user, "a user-named volume was deleted");
     assert!(survived_other, "a volume of another project was deleted");

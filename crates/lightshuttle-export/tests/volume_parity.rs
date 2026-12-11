@@ -208,7 +208,7 @@ fn default_postgres_exports_a_persistent_claim() {
 fn default_postgres_exports_a_compose_named_volume() {
     let compose = rendered(&lightshuttle_export::ComposeEmitter, DEFAULT_POSTGRES);
     assert!(
-        compose.contains("lightshuttle_shop_db_data"),
+        compose.contains("lightshuttle.shop.db.data"),
         "compose lost the managed volume:\n{compose}"
     );
     assert!(

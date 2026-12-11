@@ -345,7 +345,8 @@ fn write_temporary(
     identity: &SupervisorIdentity,
 ) -> Result<PathBuf, SupervisorLockError> {
     let parent = lock_path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|source| io_error(parent, &source))?;
+    crate::state_directory::ensure_project_state_directory(parent)
+        .map_err(|source| io_error(parent, &source))?;
     let counter = TEMPORARY_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temporary = sibling(lock_path, &format!("{}.{counter}.tmp", std::process::id()));
     let bytes = serde_json::to_vec(identity).map_err(|source| SupervisorLockError::Io {

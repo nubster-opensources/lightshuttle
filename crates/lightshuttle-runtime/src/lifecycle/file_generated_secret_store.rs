@@ -160,25 +160,13 @@ impl FileGeneratedSecretStore {
         Ok(())
     }
 
-    /// Creates the project state folder, owner-only on Unix.
-    fn create_state_folder(folder: &Path) -> std::io::Result<()> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(folder)
-    }
-
     /// Writes `secrets` as the whole content of the file, atomically.
     fn store(&self, secrets: BTreeMap<String, String>) -> Result<()> {
         let folder = self
             .path
             .parent()
             .ok_or_else(|| self.failure("the file has no parent folder"))?;
-        Self::create_state_folder(folder)
+        crate::state_directory::ensure_project_state_directory(folder)
             .map_err(|source| self.failure(&format!("cannot create the folder: {source}")))?;
         let serialised = serde_json::to_vec_pretty(&StoredSecrets {
             version: FILE_VERSION,

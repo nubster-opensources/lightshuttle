@@ -55,7 +55,7 @@ fn postgres_resolves_defaults() {
     // Managed named volume by default.
     assert_eq!(spec.volumes.len(), 1);
     assert!(
-        matches!(&spec.volumes[0].source, VolumeSource::Named(name) if name == "lightshuttle_app_api_db_data")
+        matches!(&spec.volumes[0].source, VolumeSource::Named(name) if name == "lightshuttle.app.api_db.data")
     );
     assert_eq!(spec.volumes[0].target, "/var/lib/postgresql/data");
     // Default healthcheck materialised.
