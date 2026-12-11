@@ -46,5 +46,5 @@ utoipa = { workspace = true, optional = true }
 nix.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread", "net", "io-util"] }
 tempfile = "3"
