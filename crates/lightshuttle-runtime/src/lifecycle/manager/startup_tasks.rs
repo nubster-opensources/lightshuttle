@@ -13,11 +13,7 @@ pub(super) type StartupTasks = JoinSet<Result<(), LifecycleError>>;
 /// poll before it is cancelled, so what it registers (a container id, a
 /// supervised process) is registered when this returns. Waiting is bounded
 /// by the longest synchronous stretch of a start, never by a grace period.
-#[expect(dead_code, reason = "skeleton, wired in by the green phase of #476")]
-#[allow(
-    clippy::unused_async,
-    reason = "skeleton, the body will await the tasks"
-)]
 pub(super) async fn cancel_and_join(tasks: &mut StartupTasks) {
-    let _ = tasks;
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
 }

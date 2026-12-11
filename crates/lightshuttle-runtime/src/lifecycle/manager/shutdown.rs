@@ -12,6 +12,7 @@ use tracing::{Instrument, info, info_span, warn};
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::manager::startup_tasks::{StartupTasks, cancel_and_join};
 use crate::lifecycle::manager::{LifecycleManager, NodeHandle};
 use crate::lifecycle::plan::PlanNode;
 use crate::lifecycle::shutdown_listener::ShutdownListener;
@@ -118,8 +119,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         mut listener: ShutdownListener,
         grace: Duration,
     ) -> Result<(), LifecycleError> {
+        let mut tasks = StartupTasks::new();
         let started = {
-            let start = self.start_all();
+            let start = self.start_all_into(&mut tasks);
             tokio::pin!(start);
             tokio::select! {
                 result = &mut start => Some(result),
@@ -129,6 +131,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 }
             }
         };
+        if started.is_none() {
+            cancel_and_join(&mut tasks).await;
+        }
         match started {
             Some(Err(error)) => return Err(error),
             Some(Ok(())) => {
