@@ -20,14 +20,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-lightshuttle-runtime = { version = "0.6.0", path = "../lightshuttle-runtime", features = ["openapi"] }
+lightshuttle-runtime = { version = "0.6.1", path = "../lightshuttle-runtime", features = ["openapi"] }
 askama.workspace = true
 axum = { workspace = true, features = ["ws"] }
 futures.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 thiserror.workspace = true
-lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
+lightshuttle-manifest = { version = "0.6.1", path = "../lightshuttle-manifest" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
