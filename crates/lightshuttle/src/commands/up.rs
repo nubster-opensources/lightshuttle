@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_event_duration};
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
-    HostRuntime, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle, ShutdownListener,
-    SupervisorLock,
+    HostRuntime, LifecycleError, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle,
+    ShutdownListener, SupervisorLock,
 };
 use owo_colors::OwoColorize;
 use tokio::sync::broadcast::error::RecvError;
@@ -41,7 +41,7 @@ pub(crate) async fn run(
 ) -> Result<ExitOutcome> {
     // Before anything is created: a signal received from here on is observed
     // and tears down what exists, instead of ending the process as it is.
-    let shutdown_listener =
+    let mut shutdown_listener =
         ShutdownListener::install().context("failed to install the signal handlers")?;
 
     let mut manifest = load_manifest(file)?;
@@ -139,13 +139,8 @@ pub(crate) async fn run(
     });
 
     info!(project = %project, "stack starting");
-    let stack_result = manager
-        .run_until_signal_with(shutdown_listener, grace)
-        .await;
-    info!(project = %project, "stack stopped");
-    if let Err(reclaim_err) = reclaim_survivors(manager.runtime(), &project, grace).await {
-        warn!(error = %reclaim_err, "failed to stop a process that outlived the stack");
-    }
+    let stack_result =
+        run_stack_then_reclaim(&manager, &mut shutdown_listener, &project, grace).await;
 
     release_control_plane(
         shutdown_tx,
@@ -159,6 +154,32 @@ pub(crate) async fn run(
 
     stack_result?;
     Ok(ExitOutcome::Success)
+}
+
+/// Runs the stack until a shutdown request, tears it down, then stops whatever
+/// of the project outlived it.
+///
+/// The safety net hears the same second request as the teardown: one that
+/// already ended the grace of the stack ends the grace of the net too.
+async fn run_stack_then_reclaim(
+    manager: &LifecycleManager<HostRuntime>,
+    shutdown_listener: &mut ShutdownListener,
+    project: &str,
+    grace: Duration,
+) -> Result<(), LifecycleError> {
+    let (stack_result, is_hurried) = manager
+        .run_until_signal_borrowing(shutdown_listener, grace)
+        .await;
+    info!(project = %project, "stack stopped");
+    let hurry = async {
+        if !is_hurried {
+            shutdown_listener.next().await;
+        }
+    };
+    if let Err(reclaim_err) = reclaim_survivors(manager.runtime(), project, grace, hurry).await {
+        warn!(error = %reclaim_err, "failed to stop a process that outlived the stack");
+    }
+    stack_result
 }
 
 /// Stops the control plane and gives back what `up` published: the discovery

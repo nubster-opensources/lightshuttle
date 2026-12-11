@@ -170,3 +170,28 @@ async fn terminate_then_interrupt_counts_as_second_signal() {
         "a SIGTERM then a SIGINT must hurry the teardown"
     );
 }
+
+#[tokio::test]
+async fn borrowing_run_reports_whether_the_teardown_was_hurried() {
+    for (signals, expected) in [(1_usize, false), (2, true)] {
+        let runtime = MockRuntime::new();
+        runtime.hold_stop_of("app_worker", Duration::from_millis(1200));
+        let manager = manager_with(&runtime);
+        let schedule = [600_u64, 900]
+            .into_iter()
+            .take(signals)
+            .map(|at| (Duration::from_millis(at), ShutdownSignal::Interrupt))
+            .collect();
+        let mut listener = listener_fed_by(schedule);
+
+        let (outcome, is_hurried) = tokio::time::timeout(
+            Duration::from_secs(6),
+            manager.run_until_signal_borrowing(&mut listener, GRACE),
+        )
+        .await
+        .expect("the teardown finishes");
+
+        assert!(outcome.is_ok());
+        assert_eq!(is_hurried, expected, "with {signals} signal(s)");
+    }
+}
