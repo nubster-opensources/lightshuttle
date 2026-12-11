@@ -668,6 +668,32 @@ mod tests {
         );
     }
 
+    /// A leader that already exited and was not reaped leaves a group that
+    /// holds nothing but a zombie. BSD-derived systems refuse to signal such
+    /// a group with `EPERM` rather than report it empty with `ESRCH`, so the
+    /// signal failing is not proof that anything is left: the group is
+    /// already stopped, and stopping it, even without grace, must say so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_group_whose_leader_exited_unreaped_succeeds_without_grace() {
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_brief"),
+            PROJECT.to_owned(),
+            "brief".to_owned(),
+            vec!["sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()],
+        );
+        let running =
+            launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the process starts");
+        // Nothing reaps the leader until the stop does, so once it has exited
+        // it stays a zombie, alone in its group.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        running
+            .stop_in_place(Duration::ZERO)
+            .await
+            .expect("a group holding only its unreaped leader is already stopped");
+    }
+
     /// A process started while the system would not report its start
     /// instant has an entry in the table and no record in the registry.
     /// Reclaiming its project must stop it all the same: dropping the entry
