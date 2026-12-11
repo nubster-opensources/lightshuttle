@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+- _Items in flight will be listed here until the next release._
+
+## [0.6.1] - 2026-12-11
+
 ### Changed
 - The data volume of a `postgres` or `redis` resource with no `volume` (or `volume: true`) is now a named volume, `lightshuttle_<project>_<resource>_data`, instead of an anonymous one. Data now survives `lightshuttle down` and is attached again by the next `up` (#450). Behaviour change: a stack that relied on a fresh database after `down` must run `lightshuttle down --volumes`. Migration: the anonymous volumes of 0.6.0 are not reused, so the first `up` after the upgrade starts from an empty database; remove the leftovers with `docker volume prune`. Exports follow: the default volume is a Compose named volume and a Kubernetes/Helm PersistentVolumeClaim instead of an anonymous volume or `emptyDir`.
 
@@ -298,7 +303,8 @@ First public release. Ships a local development orchestrator able to read a Carg
 
 This is the first published version, so no upgrade path applies.
 
-[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.6.1
 [0.6.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.6.0
 [0.5.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.4.0

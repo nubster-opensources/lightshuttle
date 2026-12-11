@@ -24,8 +24,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 openapi = ["dep:utoipa", "lightshuttle-manifest/openapi", "lightshuttle-spec/openapi"]
 
 [dependencies]
-lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
-lightshuttle-spec = { version = "0.6.0", path = "../lightshuttle-spec" }
+lightshuttle-manifest = { version = "0.6.1", path = "../lightshuttle-manifest" }
+lightshuttle-spec = { version = "0.6.1", path = "../lightshuttle-spec" }
 bollard.workspace = true
 tokio.workspace = true
 tracing.workspace = true
