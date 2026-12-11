@@ -40,7 +40,7 @@ fn anonymous_volumes_of(container: &str) -> Vec<String> {
     ]);
     listed
         .lines()
-        .filter(|name| !name.is_empty() && !name.starts_with("lightshuttle_"))
+        .filter(|name| !name.is_empty() && !name.starts_with("lightshuttle."))
         .map(str::to_owned)
         .collect()
 }
@@ -75,7 +75,7 @@ impl Drop for VolumeCleanup {
             "volume",
             "rm",
             "-f",
-            &format!("lightshuttle_{}_db_data", self.0),
+            &format!("lightshuttle.{}.db.data", self.0),
         ]);
     }
 }

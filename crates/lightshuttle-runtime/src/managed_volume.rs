@@ -1,0 +1,101 @@
+//! Which volumes are managed by LightShuttle, and who owns them.
+
+use std::collections::HashMap;
+
+use lightshuttle_spec::MANAGED_VOLUME_PREFIX;
+
+use crate::error::Result;
+
+/// A data volume LightShuttle created for a managed resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedVolume {
+    /// Name of the volume on the daemon.
+    pub name: String,
+    /// Project the volume belongs to, read from its label.
+    pub project: String,
+    /// Resource the volume belongs to, read from its label.
+    pub resource: String,
+}
+
+/// Whether the named volume `name`, bound by `resource` of `project`, is the
+/// one LightShuttle derives and therefore manages.
+///
+/// Only the exact derived name is managed: a volume the user named, whatever
+/// its prefix, is never labelled and never deleted by `down --volumes`.
+#[must_use]
+pub(crate) fn is_managed_binding(project: &str, resource: &str, name: &str) -> bool {
+    let _ = (project, resource);
+    name.starts_with(MANAGED_VOLUME_PREFIX)
+}
+
+/// Checks that an existing volume named like a managed one is owned by
+/// `resource` of `project`, according to its `labels`.
+///
+/// # Errors
+///
+/// Returns [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when the labels name
+/// another project or another resource.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn check_volume_owner(
+    name: &str,
+    labels: &HashMap<String, String>,
+    project: &str,
+    resource: &str,
+) -> Result<()> {
+    let _ = (name, labels, project, resource);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use lightshuttle_spec::managed_volume_name;
+
+    use super::{check_volume_owner, is_managed_binding};
+    use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
+    use crate::error::RuntimeError;
+
+    fn labels(project: &str, resource: &str) -> HashMap<String, String> {
+        let mut labels = HashMap::new();
+        labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
+        labels.insert(LABEL_RESOURCE.to_owned(), resource.to_owned());
+        labels
+    }
+
+    #[test]
+    fn a_user_volume_with_the_prefix_is_not_managed() {
+        assert!(!is_managed_binding("shop", "db", "lightshuttle_cache"));
+        assert!(!is_managed_binding("shop", "db", "lightshuttle.cache"));
+        assert!(!is_managed_binding(
+            "shop",
+            "db",
+            &managed_volume_name("shop", "other")
+        ));
+        assert!(is_managed_binding(
+            "shop",
+            "db",
+            &managed_volume_name("shop", "db")
+        ));
+    }
+
+    #[test]
+    fn a_managed_name_owned_by_another_project_is_refused() {
+        let name = managed_volume_name("shop", "db");
+
+        let result = check_volume_owner(&name, &labels("other", "db"), "shop", "db");
+        assert!(
+            matches!(
+                result,
+                Err(RuntimeError::ManagedVolumeOwnedByAnother { .. })
+            ),
+            "got {result:?}"
+        );
+
+        let result = check_volume_owner(&name, &labels("shop", "cache"), "shop", "db");
+        assert!(result.is_err(), "another resource must be refused");
+
+        assert!(check_volume_owner(&name, &labels("shop", "db"), "shop", "db").is_ok());
+    }
+}

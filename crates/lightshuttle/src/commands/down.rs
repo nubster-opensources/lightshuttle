@@ -50,9 +50,9 @@ pub(crate) async fn run(
 /// the passwords generated for them. Only volume names are printed.
 async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) -> Result<()> {
     let removed = runtime.discard_managed_volumes(project).await?;
-    for name in &removed {
-        info!(volume = name.as_str(), "removed volume");
-        println!("removed volume {name}");
+    for volume in &removed {
+        info!(volume = volume.name.as_str(), "removed volume");
+        println!("removed volume {}", volume.name);
     }
     // Only the passwords of resources whose volume was just removed go: a
     // resource keeping its data in a volume this command did not delete keeps

@@ -11,6 +11,7 @@ use lightshuttle_spec::ResourceSpec;
 
 use crate::docker::{DockerRuntime, ManagedContainer};
 use crate::error::{Result, RuntimeError};
+use crate::managed_volume::ManagedVolume;
 use crate::process::ProcessRuntime;
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId, ResourceRuntime};
@@ -46,7 +47,7 @@ impl HostRuntime {
     ///
     /// Returns an error when the daemon answers but a volume cannot be
     /// listed or removed.
-    pub async fn discard_managed_volumes(&self, project: &str) -> Result<Vec<String>> {
+    pub async fn discard_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
         let docker = match self.docker() {
             Ok(docker) => docker,
             Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
@@ -57,8 +58,8 @@ impl HostRuntime {
             Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-        for name in &names {
-            docker.remove_volume(name).await?;
+        for volume in &names {
+            docker.remove_volume(&volume.name).await?;
         }
         Ok(names)
     }

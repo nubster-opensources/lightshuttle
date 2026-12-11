@@ -66,6 +66,17 @@ pub enum RuntimeError {
         source: bollard::errors::Error,
     },
 
+    /// A volume carrying a managed name is labelled for another project or
+    /// resource, so mounting it would share data between two resources.
+    #[error("volume `{name}` belongs to resource `{resource}` of project `{project}`")]
+    ManagedVolumeOwnedByAnother {
+        /// Name of the volume.
+        name: String,
+        /// Project its labels name.
+        project: String,
+        /// Resource its labels name.
+        resource: String,
+    },
     /// The runtime refused to remove a managed data volume.
     #[error("failed to remove volume `{name}`")]
     RemoveVolume {
