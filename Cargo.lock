@@ -1705,6 +1705,7 @@ version = "0.6.0"
 dependencies = [
  "tempfile",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

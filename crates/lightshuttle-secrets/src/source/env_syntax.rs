@@ -36,10 +36,6 @@ impl std::fmt::Display for SyntaxProblem {
 
 /// A non-fatal remark about a line, reported without the value it concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "wired to the file source in the Green phase of #481"
-)]
 pub(super) struct EnvSyntaxWarning {
     /// One-based line number in the file.
     pub(super) line: usize,
@@ -50,10 +46,6 @@ pub(super) struct EnvSyntaxWarning {
 /// The kinds of remark the parser can make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[allow(
-    dead_code,
-    reason = "wired to the file source in the Green phase of #481"
-)]
 pub(super) enum EnvSyntaxWarningKind {
     /// A double-quoted value holds `\n`, `\r`, `\t` or `\\`, kept literally in 0.6.x and
     /// interpreted from 0.7.0.
@@ -76,6 +68,7 @@ impl std::fmt::Display for EnvSyntaxWarningKind {
 ///
 /// Later duplicates of a key replace earlier ones. `path` is only used to build errors. The
 /// line reported for an error is the line where the offending entry starts.
+#[cfg(test)]
 pub(super) fn parse_env_content(
     content: &str,
     path: &Path,
@@ -88,14 +81,14 @@ pub(super) fn parse_env_content(
 /// A warning carries a line number and a fixed kind, never the value it concerns.
 #[allow(
     clippy::type_complexity,
-    dead_code,
-    reason = "wired in the Green phase of #481"
+    reason = "the pair is read once by the caller"
 )]
 pub(super) fn parse_env_content_with_warnings(
     content: &str,
     path: &Path,
 ) -> Result<(HashMap<String, String>, Vec<EnvSyntaxWarning>), SecretError> {
     let mut entries = HashMap::new();
+    let mut warnings = Vec::new();
     let mut rest = content;
 
     loop {
@@ -109,15 +102,20 @@ pub(super) fn parse_env_content_with_warnings(
         }
 
         let entry_start = rest;
-        let outcome = parse_entry(rest);
-        match outcome {
-            Ok((key, value, next)) => {
-                entries.insert(key, value);
-                rest = next;
+        let offset = content.len() - entry_start.len();
+        let line = content[..offset].matches('\n').count() + 1;
+        match parse_entry(rest) {
+            Ok(entry) => {
+                if entry.has_backslash_sequence {
+                    warnings.push(EnvSyntaxWarning {
+                        line,
+                        kind: EnvSyntaxWarningKind::BackslashSequenceKeptLiterally,
+                    });
+                }
+                entries.insert(entry.key, entry.value);
+                rest = entry.rest;
             }
             Err(problem) => {
-                let offset = content.len() - entry_start.len();
-                let line = content[..offset].matches('\n').count() + 1;
                 return Err(SecretError::InvalidSyntax {
                     path: path.to_path_buf(),
                     line,
@@ -127,7 +125,7 @@ pub(super) fn parse_env_content_with_warnings(
         }
     }
 
-    Ok((entries, Vec::new()))
+    Ok((entries, warnings))
 }
 
 /// Returns the input after a line break or a comment line, or `None` for an entry.
@@ -139,8 +137,35 @@ fn skip_empty_line(input: &str) -> Option<&str> {
     }
 }
 
+/// One parsed `KEY=VALUE` entry and where the parser stands after it.
+struct ParsedEntry<'a> {
+    key: String,
+    value: String,
+    /// The input positioned at the next line.
+    rest: &'a str,
+    /// A double-quoted value held `\n`, `\r`, `\t` or `\\`, kept literally.
+    has_backslash_sequence: bool,
+}
+
+/// A parsed value and where the parser stands after it.
+struct ParsedValue<'a> {
+    text: String,
+    rest: &'a str,
+    has_backslash_sequence: bool,
+}
+
+impl<'a> ParsedValue<'a> {
+    fn plain(text: String, rest: &'a str) -> Self {
+        Self {
+            text,
+            rest,
+            has_backslash_sequence: false,
+        }
+    }
+}
+
 /// Reads one `KEY=VALUE` entry, with its optional `export` prefix.
-fn parse_entry(input: &str) -> Result<(String, String, &str), SyntaxProblem> {
+fn parse_entry(input: &str) -> Result<ParsedEntry<'_>, SyntaxProblem> {
     let input = strip_export_prefix(input);
     let line_end = input.find('\n').unwrap_or(input.len());
     let Some(separator) = input[..line_end].find('=') else {
@@ -150,8 +175,13 @@ fn parse_entry(input: &str) -> Result<(String, String, &str), SyntaxProblem> {
     if key.is_empty() {
         return Err(SyntaxProblem::EmptyKey);
     }
-    let (value, rest) = parse_value(&input[separator + 1..])?;
-    Ok((key.to_owned(), value, rest))
+    let value = parse_value(&input[separator + 1..])?;
+    Ok(ParsedEntry {
+        key: key.to_owned(),
+        value: value.text,
+        rest: value.rest,
+        has_backslash_sequence: value.has_backslash_sequence,
+    })
 }
 
 /// Strips an optional `export` keyword followed by horizontal whitespace.
@@ -165,51 +195,53 @@ fn strip_export_prefix(input: &str) -> &str {
         .map_or(input, |rest| rest.trim_start_matches(is_blank))
 }
 
-/// Reads one value starting right after `=`; returns the value and the rest of the input
-/// positioned at the next line.
-fn parse_value(input: &str) -> Result<(String, &str), SyntaxProblem> {
+/// Reads one value starting right after `=`; the rest of the input is positioned at the next
+/// line.
+fn parse_value(input: &str) -> Result<ParsedValue<'_>, SyntaxProblem> {
     let input = input.trim_start_matches(is_blank);
     if input.starts_with('"') {
         parse_double_quoted(input)
     } else if input.starts_with('\'') {
-        parse_single_quoted(input)
+        parse_single_quoted(input).map(|(text, rest)| ParsedValue::plain(text, rest))
     } else {
-        Ok(parse_unquoted(input))
+        let (text, rest) = parse_unquoted(input);
+        Ok(ParsedValue::plain(text, rest))
     }
 }
 
-/// Reads a double-quoted value, interpreting `\"`, `\\`, `\n`, `\r` and `\t`.
+/// Reads a double-quoted value, interpreting only `\"`.
 ///
-/// Any other backslash sequence keeps the backslash, so `C:\data` stays readable.
-fn parse_double_quoted(input: &str) -> Result<(String, &str), SyntaxProblem> {
+/// The closing quote is the first `"` that no backslash precedes. Every other backslash
+/// sequence is kept as written, as 0.6.0 did, so `C:\new` stays `C:\new`. A `\n`, `\r`, `\t` or
+/// `\\` is reported through the returned flag because 0.7.0 will interpret it.
+fn parse_double_quoted(input: &str) -> Result<ParsedValue<'_>, SyntaxProblem> {
     let body = &input[1..];
-    let mut value = String::new();
+    let mut text = String::new();
+    let mut has_backslash_sequence = false;
     let mut characters = body.char_indices().peekable();
 
     while let Some((index, character)) = characters.next() {
         match character {
             '"' => {
                 let rest = expect_end_of_line(&body[index + 1..])?;
-                return Ok((value, rest));
+                return Ok(ParsedValue {
+                    text,
+                    rest,
+                    has_backslash_sequence,
+                });
             }
-            '\\' => {
-                let escaped = match characters.peek().map(|&(_, next)| next) {
-                    Some('"') => Some('"'),
-                    Some('\\') => Some('\\'),
-                    Some('n') => Some('\n'),
-                    Some('r') => Some('\r'),
-                    Some('t') => Some('\t'),
-                    _ => None,
-                };
-                if let Some(escaped) = escaped {
+            '\\' => match characters.peek().map(|&(_, next)| next) {
+                Some('"') => {
                     characters.next();
-                    value.push(escaped);
-                } else {
-                    value.push('\\');
+                    text.push('"');
                 }
-            }
+                next => {
+                    has_backslash_sequence |= matches!(next, Some('n' | 'r' | 't' | '\\'));
+                    text.push('\\');
+                }
+            },
             '\r' if characters.peek().is_some_and(|&(_, next)| next == '\n') => {}
-            other => value.push(other),
+            other => text.push(other),
         }
     }
 
@@ -228,17 +260,20 @@ fn parse_single_quoted(input: &str) -> Result<(String, &str), SyntaxProblem> {
 }
 
 /// Reads an unquoted value up to an inline comment or the end of the line.
+///
+/// A `#` opens a comment only after a space, as in 0.6.0. At the start of the value or after
+/// a tab it belongs to the value.
 fn parse_unquoted(input: &str) -> (String, &str) {
     let line_end = input.find('\n').unwrap_or(input.len());
     let line = &input[..line_end];
     let mut value_end = line.len();
-    let mut previous_is_blank = true;
+    let mut previous_is_space = false;
     for (index, character) in line.char_indices() {
-        if character == '#' && previous_is_blank {
+        if character == '#' && previous_is_space {
             value_end = index;
             break;
         }
-        previous_is_blank = is_blank(character);
+        previous_is_space = character == ' ';
     }
     let value = line[..value_end].trim_end_matches(|c: char| is_blank(c) || c == '\r');
     (value.to_owned(), after_line(input))
@@ -368,7 +403,7 @@ mod tests {
     fn escaped_backslash_and_newline_sequences() {
         assert_eq!(
             value_of("A=\"a\\\\b\\nc\"\n", "A").as_deref(),
-            Some("a\\b\nc")
+            Some("a\\\\b\\nc")
         );
     }
 
@@ -448,13 +483,13 @@ mod tests {
     }
 
     #[test]
-    fn hash_after_blank_starts_a_comment_in_an_unquoted_value() {
-        assert_eq!(value_of("C=val\t# c\n", "C").as_deref(), Some("val"));
+    fn hash_after_a_space_starts_a_comment_in_an_unquoted_value() {
+        assert_eq!(value_of("C=val # c\n", "C").as_deref(), Some("val"));
     }
 
     #[test]
-    fn hash_as_first_character_of_the_value_is_a_comment() {
-        assert_eq!(value_of("H= #x\n", "H").as_deref(), Some(""));
+    fn hash_as_first_character_of_the_value_is_kept() {
+        assert_eq!(value_of("H= #x\n", "H").as_deref(), Some("#x"));
     }
 
     #[test]
