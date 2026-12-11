@@ -134,6 +134,7 @@ mod host_runtime;
 mod lifecycle;
 mod process;
 mod project_sweep;
+mod removal_outcome;
 mod runtime;
 mod sync;
 
