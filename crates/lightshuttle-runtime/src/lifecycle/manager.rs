@@ -44,6 +44,7 @@ mod admission;
 mod execution;
 mod exit_watch;
 mod shutdown;
+mod startup_tasks;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;

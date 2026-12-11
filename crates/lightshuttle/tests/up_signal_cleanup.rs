@@ -58,13 +58,46 @@ fn send(signal: &str, pid: u32) {
     assert!(status.success(), "kill {signal} {pid} failed");
 }
 
-fn is_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
+/// What the operating system says a process number designates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcessState {
+    /// Alive: runnable, sleeping or stopped.
+    Running,
+    /// Ended, not yet reaped by its parent or by the init process.
+    Zombie,
+    /// No such process.
+    Gone,
+}
+
+/// The state of `pid`, read with `ps -o stat=`.
+fn process_state(pid: u32) -> ProcessState {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
         .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .output()
+        .expect("ps is on PATH");
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if stat.is_empty() {
+        ProcessState::Gone
+    } else if stat.starts_with('Z') {
+        ProcessState::Zombie
+    } else {
+        ProcessState::Running
+    }
+}
+
+/// `pid`, parent, group, state and command, for a failure message.
+fn describe(pid: u32) -> String {
+    let output = Command::new("ps")
+        .args(["-o", "pid,ppid,pgid,stat,command", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .expect("ps is on PATH");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn is_running(pid: u32) -> bool {
+    process_state(pid) == ProcessState::Running
 }
 
 fn read_pid(path: &Path) -> Option<u32> {
@@ -97,8 +130,10 @@ fn sigterm_during_startup_removes_control_url_and_stops_processes() {
     );
     if let Some(worker) = read_pid(&directory.path().join("worker.pid")) {
         assert!(
-            wait_for(Duration::from_secs(5), || !is_alive(worker)),
-            "the native process {worker} survived the supervisor"
+            wait_for(Duration::from_secs(5), || !is_running(worker)),
+            "the native process {worker} survived the supervisor ({:?}): {}",
+            process_state(worker),
+            describe(worker)
         );
     }
     let _ = up.kill();
@@ -133,4 +168,66 @@ fn second_sigint_during_teardown_exits_quickly() {
     );
     assert!(began.elapsed() < Duration::from_secs(10));
     let _ = up.kill();
+}
+
+#[test]
+#[ignore = "spawns and signals real processes"]
+fn sigterm_at_any_instant_of_startup_leaves_no_running_process() {
+    let mut observed_workers = 0_u32;
+    for offset_milliseconds in (0..=60_u64).step_by(5) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        write_manifest(directory.path(), "echo $$ > worker.pid; exec sleep 300");
+        let mut up = spawn_up(directory.path(), "5s");
+        let control_url = directory.path().join(".lightshuttle").join("control.url");
+        assert!(
+            wait_for(WAIT, || control_url.exists()),
+            "control.url never appeared (offset {offset_milliseconds} ms)"
+        );
+        std::thread::sleep(Duration::from_millis(offset_milliseconds));
+
+        send("-TERM", up.id());
+
+        assert!(
+            wait_for(WAIT, || matches!(up.try_wait(), Ok(Some(_)))),
+            "up did not exit after SIGTERM (offset {offset_milliseconds} ms)"
+        );
+        assert!(
+            !control_url.exists(),
+            "control.url must be removed (offset {offset_milliseconds} ms)"
+        );
+        if let Some(worker) = read_pid(&directory.path().join("worker.pid")) {
+            observed_workers += 1;
+            assert!(
+                wait_for(Duration::from_secs(5), || !is_running(worker)),
+                "the native process {worker} survived the supervisor at offset \
+                 {offset_milliseconds} ms ({:?}): {}",
+                process_state(worker),
+                describe(worker)
+            );
+        }
+        let _ = up.kill();
+    }
+    assert!(
+        observed_workers > 0,
+        "no worker was ever observed, the sweep proved nothing"
+    );
+}
+
+#[test]
+fn process_state_tells_running_zombie_and_gone_apart() {
+    let mut sleeper = Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("sleep spawns");
+    assert_eq!(process_state(sleeper.id()), ProcessState::Running);
+    sleeper.kill().expect("sleep is killed");
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            process_state(sleeper.id()) == ProcessState::Zombie
+        }),
+        "a killed child that is not reaped must read as a zombie"
+    );
+    let pid = sleeper.id();
+    sleeper.wait().expect("sleep is reaped");
+    assert_eq!(process_state(pid), ProcessState::Gone);
 }
