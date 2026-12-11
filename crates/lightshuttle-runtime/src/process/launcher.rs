@@ -217,6 +217,13 @@ async fn stop_group_in_place(
         if error.raw_os_error() == Some(Errno::ESRCH as i32) {
             return Ok(());
         }
+        // A group holding nothing but its unreaped leader is refused with
+        // `EPERM` on BSD-derived systems instead of being reported empty. The
+        // failed signal proves nothing on its own: the group is read once
+        // its leader is reaped, and only a process still in it is a failure.
+        if has_group_ended(child, group, Duration::ZERO).await {
+            return Ok(());
+        }
         return Err(RuntimeError::ProcessStop {
             pid,
             reason: error.to_string(),
@@ -229,7 +236,11 @@ async fn stop_group_in_place(
 
     let killed = lock_ignoring_poison(child).start_kill();
     if let Err(error) = killed {
-        if error.raw_os_error() == Some(Errno::ESRCH as i32) {
+        // The leader may have died of the termination request in between,
+        // leaving the same zombie-only group as above.
+        if error.raw_os_error() == Some(Errno::ESRCH as i32)
+            || has_group_ended(child, group, Duration::ZERO).await
+        {
             return Ok(());
         }
         return Err(RuntimeError::ProcessStop {
