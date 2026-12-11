@@ -566,6 +566,13 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         &self.plan
     }
 
+    /// The runtime the manager drives, for a caller that must act on what the
+    /// stack leaves behind once it is down.
+    #[must_use]
+    pub fn runtime(&self) -> &R {
+        &self.runtime
+    }
+
     /// Shared reference to the underlying container runtime.
     pub(super) fn runtime_arc(&self) -> &Arc<R> {
         &self.runtime

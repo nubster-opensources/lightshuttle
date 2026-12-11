@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use super::up_addresses::announce_when_ready;
 use super::up_secret_store::generated_secret_store;
+use super::up_survivors::reclaim_survivors;
 use super::{ExitOutcome, load_env, load_manifest};
 use crate::control_url;
 
@@ -142,6 +143,9 @@ pub(crate) async fn run(
         .run_until_signal_with(shutdown_listener, grace)
         .await;
     info!(project = %project, "stack stopped");
+    if let Err(reclaim_err) = reclaim_survivors(manager.runtime(), &project, grace).await {
+        warn!(error = %reclaim_err, "failed to stop a process that outlived the stack");
+    }
 
     let _ = shutdown_tx.send(());
     if let Err(join_err) = server_task.await {
