@@ -293,10 +293,13 @@ Yes. Each project runs on its own Docker network derived from
 
 **Where does my Postgres data live between runs?**
 A Postgres or Redis resource binds a named volume,
-`lightshuttle_<project>_<resource>_data`, so data survives `down` and a
+`lightshuttle.<project>.<resource>.data`, so data survives `down` and a
 later `up`. Run `lightshuttle down --volumes` to delete it and start from
-a clean database. Volumes left by LightShuttle 0.6.0 were anonymous and are
-not reused: remove them with `docker volume prune`.
+a clean database. Only the volume LightShuttle derives for a resource is
+managed: a volume you name yourself is never deleted by `down --volumes`.
+Volumes left by LightShuttle 0.6.0 were anonymous and are not reused: list
+them with `docker volume ls --filter dangling=true`, check that they belong to
+the old project, then remove them with `docker volume rm`.
 
 **Why is the dashboard on a different port every time?**
 `up` picks a random free loopback port by default and prints it. Pin it

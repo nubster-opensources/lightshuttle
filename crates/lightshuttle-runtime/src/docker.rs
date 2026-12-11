@@ -63,7 +63,7 @@ use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
-use crate::managed_volume::{ManagedVolume, is_managed_binding};
+use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
 use crate::project_sweep::ProjectInventory;
 use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
@@ -952,8 +952,11 @@ pub fn resources_of_managed_volumes<'a>(
     project: &str,
     volumes: &'a [ManagedVolume],
 ) -> Vec<&'a str> {
-    let _ = (project, volumes);
-    Vec::new()
+    volumes
+        .iter()
+        .filter(|volume| volume.project == project)
+        .map(|volume| volume.resource.as_str())
+        .collect()
 }
 
 /// Options every container removal uses.
@@ -997,10 +1000,15 @@ impl DockerRuntime {
             .volumes
             .unwrap_or_default()
             .into_iter()
-            .map(|volume| ManagedVolume {
-                name: volume.name,
-                project: project.to_owned(),
-                resource: String::new(),
+            .filter_map(|volume| {
+                let resource = volume.labels.get(LABEL_RESOURCE)?.clone();
+                (volume.name == lightshuttle_spec::managed_volume_name(project, &resource)).then(
+                    || ManagedVolume {
+                        name: volume.name,
+                        project: project.to_owned(),
+                        resource,
+                    },
+                )
             })
             .collect();
         volumes.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1046,8 +1054,24 @@ impl DockerRuntime {
             if !is_managed_binding(project, resource, name) {
                 continue;
             }
+            match self.client.inspect_volume(name).await {
+                Ok(existing) => {
+                    check_volume_owner(name, &existing.labels, project, resource)?;
+                    continue;
+                }
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => {}
+                Err(source) => {
+                    return Err(RuntimeError::Inspect {
+                        id: format!("volume {name}"),
+                        source,
+                    });
+                }
+            }
             let mut labels = HashMap::new();
             labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
+            labels.insert(LABEL_RESOURCE.to_owned(), resource.to_owned());
             labels.insert(LABEL_MANAGED_VOLUME.to_owned(), "true".to_owned());
             let request = VolumeCreateRequest {
                 name: Some(name.clone()),

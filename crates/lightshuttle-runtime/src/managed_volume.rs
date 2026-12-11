@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use lightshuttle_spec::MANAGED_VOLUME_PREFIX;
+use lightshuttle_spec::managed_volume_name;
 
-use crate::error::Result;
+use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
+use crate::error::{Result, RuntimeError};
 
 /// A data volume LightShuttle created for a managed resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +25,7 @@ pub struct ManagedVolume {
 /// its prefix, is never labelled and never deleted by `down --volumes`.
 #[must_use]
 pub(crate) fn is_managed_binding(project: &str, resource: &str, name: &str) -> bool {
-    let _ = (project, resource);
-    name.starts_with(MANAGED_VOLUME_PREFIX)
+    name == managed_volume_name(project, resource)
 }
 
 /// Checks that an existing volume named like a managed one is owned by
@@ -35,16 +35,22 @@ pub(crate) fn is_managed_binding(project: &str, resource: &str, name: &str) -> b
 ///
 /// Returns [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when the labels name
 /// another project or another resource.
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn check_volume_owner(
     name: &str,
     labels: &HashMap<String, String>,
     project: &str,
     resource: &str,
 ) -> Result<()> {
-    let _ = (name, labels, project, resource);
-    Ok(())
+    let owner_project = labels.get(LABEL_PROJECT).map_or("", String::as_str);
+    let owner_resource = labels.get(LABEL_RESOURCE).map_or("", String::as_str);
+    if owner_project == project && owner_resource == resource {
+        return Ok(());
+    }
+    Err(RuntimeError::ManagedVolumeOwnedByAnother {
+        name: name.to_owned(),
+        project: owner_project.to_owned(),
+        resource: owner_resource.to_owned(),
+    })
 }
 
 #[cfg(test)]

@@ -741,7 +741,7 @@
           ]
         },
         "volume": {
-          "description": "Persistent volume configuration. See [`Volume`] for the accepted forms.\n\nDefaults to an auto-named volume when unset.",
+          "description": "Persistent volume configuration. See [`Volume`] for the accepted forms.\n\nDefaults to the managed named volume `lightshuttle.<project>.<resource>.data` when\nunset. The data survives `down`; `down --volumes` deletes it.",
           "anyOf": [
             {
               "$ref": "#/$defs/Volume"
@@ -922,7 +922,7 @@
           ]
         },
         "volume": {
-          "description": "Persistent volume configuration. See [`Volume`] for accepted forms.\n\nDefaults to an auto-named volume when unset.",
+          "description": "Persistent volume configuration. See [`Volume`] for accepted forms.\n\nDefaults to the managed named volume `lightshuttle.<project>.<resource>.data` when\nunset. The data survives `down`; `down --volumes` deletes it.",
           "anyOf": [
             {
               "$ref": "#/$defs/Volume"
@@ -1031,10 +1031,10 @@
       ]
     },
     "Volume": {
-      "description": "Volume persistence specification for a managed resource.\n\nThree forms are accepted in the manifest:\n\n- `true` (default): the runtime provisions an auto-named volume.\n- `false`: no volume; the container data directory is ephemeral and lost\n  when `lightshuttle down` removes the container.\n- A string such as `\"my-db-data\"`: an explicitly named volume,\n  shared across projects or preserved with a predictable name.\n\nUsed in the `volume` field of [`crate::PostgresConfig`] and [`crate::RedisConfig`].",
+      "description": "Volume persistence specification for a managed resource.\n\nThree forms are accepted in the manifest:\n\n- `true` (default): the runtime provisions the managed named volume\n  `lightshuttle.<project>.<resource>.data`.\n- `false`: no volume; the container data directory is ephemeral and lost\n  when `lightshuttle down` removes the container.\n- A string such as `\"my-db-data\"`: an explicitly named volume,\n  shared across projects or preserved with a predictable name.\n\nUsed in the `volume` field of [`crate::PostgresConfig`] and [`crate::RedisConfig`].",
       "anyOf": [
         {
-          "description": "Boolean form: `true` enables an auto-named volume; `false` disables\npersistence.",
+          "description": "Boolean form: `true` enables the managed named volume; `false` disables\npersistence.",
           "type": "boolean"
         },
         {

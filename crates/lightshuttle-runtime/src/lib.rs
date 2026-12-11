@@ -118,6 +118,7 @@ pub use crate::project_sweep::{
 pub use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
+pub use crate::state_directory::ensure_state_directory;
 pub use crate::volume_discard::DiscardedVolumes;
 pub use lightshuttle_spec::{
     Argument, ConsumerKind, ContainerSpec, HOST_GATEWAY_NAME, HealthcheckSpec, ImageSource,

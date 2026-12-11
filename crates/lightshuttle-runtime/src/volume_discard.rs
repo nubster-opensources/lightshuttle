@@ -1,5 +1,6 @@
 //! Removal of the managed volumes of a project, reporting partial progress.
 
+use crate::docker::DockerRuntime;
 use crate::error::{Result, RuntimeError};
 use crate::managed_volume::ManagedVolume;
 
@@ -15,7 +16,6 @@ pub struct DiscardedVolumes {
 
 /// The daemon operations discarding needs, so that it can be tested without
 /// a daemon.
-#[allow(dead_code)]
 pub(crate) trait VolumeStore {
     /// Lists the managed volumes of `project`.
     async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>>;
@@ -24,16 +24,39 @@ pub(crate) trait VolumeStore {
     async fn remove_volume(&self, name: &str) -> Result<()>;
 }
 
+impl VolumeStore for DockerRuntime {
+    async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
+        DockerRuntime::list_managed_volumes(self, project).await
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<()> {
+        DockerRuntime::remove_volume(self, name).await
+    }
+}
+
 /// Removes every managed volume of `project` it can, keeping going past a
 /// failure and reporting both what was removed and the first failure.
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::unused_async)]
 pub(crate) async fn discard_volumes(store: &impl VolumeStore, project: &str) -> DiscardedVolumes {
-    let _ = (store, project);
-    DiscardedVolumes {
+    let mut outcome = DiscardedVolumes {
         removed: Vec::new(),
         failure: None,
+    };
+    let volumes = match store.list_managed_volumes(project).await {
+        Ok(volumes) => volumes,
+        Err(error) => {
+            outcome.failure = Some(error);
+            return outcome;
+        }
+    };
+    for volume in volumes {
+        match store.remove_volume(&volume.name).await {
+            Ok(()) => outcome.removed.push(volume),
+            Err(error) => {
+                outcome.failure.get_or_insert(error);
+            }
+        }
     }
+    outcome
 }
 
 #[cfg(test)]

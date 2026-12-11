@@ -46,7 +46,8 @@ pub struct RedisConfig {
 
     /// Persistent volume configuration. See [`Volume`] for accepted forms.
     ///
-    /// Defaults to an auto-named volume when unset.
+    /// Defaults to the managed named volume `lightshuttle.<project>.<resource>.data` when
+    /// unset. The data survives `down`; `down --volumes` deletes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<Volume>,
 

@@ -1,14 +1,14 @@
 //! Naming of the data volume LightShuttle manages for a resource.
 
 /// Prefix of every volume the runtime creates for a managed resource.
-pub const MANAGED_VOLUME_PREFIX: &str = "lightshuttle_";
+pub const MANAGED_VOLUME_PREFIX: &str = "lightshuttle.";
 
 /// Deterministic name of the data volume of a managed resource:
 /// `lightshuttle.<project>.<resource>.data`. The dot cannot appear in a
 /// project or resource name, so two resources never share a name.
 #[must_use]
 pub fn managed_volume_name(project: &str, resource: &str) -> String {
-    format!("{MANAGED_VOLUME_PREFIX}{project}_{resource}_data")
+    format!("{MANAGED_VOLUME_PREFIX}{project}.{resource}.data")
 }
 
 #[cfg(test)]

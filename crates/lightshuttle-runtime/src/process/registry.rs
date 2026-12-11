@@ -200,7 +200,7 @@ impl ProcessRegistry {
     /// state directory on the way.
     fn write(&self, records: &[ProcessRecord]) -> Result<()> {
         if let Some(parent) = self.path.parent() {
-            crate::state_directory::ensure_state_directory(parent)
+            crate::state_directory::ensure_project_state_directory(parent)
                 .map_err(|source| self.failure(&source))?;
         }
         let serialised =

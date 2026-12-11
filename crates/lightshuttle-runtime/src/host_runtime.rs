@@ -11,10 +11,10 @@ use lightshuttle_spec::ResourceSpec;
 
 use crate::docker::{DockerRuntime, ManagedContainer};
 use crate::error::{Result, RuntimeError};
-use crate::managed_volume::ManagedVolume;
 use crate::process::ProcessRuntime;
 use crate::project_sweep::ProjectInventory;
 use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId, ResourceRuntime};
+use crate::volume_discard::{DiscardedVolumes, discard_volumes};
 
 /// A whole developer machine: the container daemon plus the native processes
 /// started here.
@@ -39,29 +39,28 @@ pub struct HostRuntime {
 }
 
 impl HostRuntime {
-    /// Removes every managed data volume of `project`; returns their names.
+    /// Removes every managed data volume of `project` it can.
     ///
-    /// Without a reachable daemon there is nothing to remove: `Ok(vec![])`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the daemon answers but a volume cannot be
-    /// listed or removed.
-    pub async fn discard_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
-        let docker = match self.docker() {
-            Ok(docker) => docker,
-            Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
-            Err(error) => return Err(error),
+    /// The outcome lists what was removed, so the caller can announce it and
+    /// erase the matching passwords even when a later volume fails. Without a
+    /// reachable daemon there is nothing to remove and no failure.
+    pub async fn discard_managed_volumes(&self, project: &str) -> DiscardedVolumes {
+        let mut outcome = match self.docker() {
+            Ok(docker) => discard_volumes(docker, project).await,
+            Err(error) => DiscardedVolumes {
+                removed: Vec::new(),
+                failure: Some(error),
+            },
         };
-        let names = match docker.list_managed_volumes(project).await {
-            Ok(names) => names,
-            Err(error) if error.is_daemon_unreachable() => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        for volume in &names {
-            docker.remove_volume(&volume.name).await?;
+        if outcome.removed.is_empty()
+            && outcome
+                .failure
+                .as_ref()
+                .is_some_and(RuntimeError::is_daemon_unreachable)
+        {
+            outcome.failure = None;
         }
-        Ok(names)
+        outcome
     }
 }
 

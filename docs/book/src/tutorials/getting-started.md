@@ -206,7 +206,7 @@ Line by line:
 - `db` is a Postgres 16 instance. With no further configuration, the
   runtime expands `version: "16"` into the official `postgres:16-alpine`
   image, generates a random password and binds a named persistent volume,
-  `lightshuttle_<project>_db_data`. The data survives `lightshuttle down`;
+  `lightshuttle.<project>.db.data`. The data survives `lightshuttle down`;
   `lightshuttle down --volumes` deletes it.
 - `app` is a plain container based on `alpine:3.20`. Its `env` block
   uses the interpolation form `${resources.db.url}`, which the
