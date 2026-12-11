@@ -147,11 +147,36 @@ pub(crate) async fn run(
         warn!(error = %reclaim_err, "failed to stop a process that outlived the stack");
     }
 
+    release_control_plane(
+        shutdown_tx,
+        server_task,
+        &cwd,
+        &url,
+        &url_path,
+        supervisor_lock,
+    )
+    .await;
+
+    stack_result?;
+    Ok(ExitOutcome::Success)
+}
+
+/// Stops the control plane and gives back what `up` published: the discovery
+/// file and the supervisor lock. Failures are logged, never returned: the
+/// stack is already down and its own result is what `up` reports.
+async fn release_control_plane(
+    shutdown_tx: oneshot::Sender<()>,
+    server_task: tokio::task::JoinHandle<()>,
+    cwd: &Path,
+    url: &str,
+    url_path: &Path,
+    supervisor_lock: SupervisorLock,
+) {
     let _ = shutdown_tx.send(());
     if let Err(join_err) = server_task.await {
         warn!(error = %join_err, "control plane task did not join cleanly");
     }
-    if let Err(remove_err) = control_url::remove_if_written_by(&cwd, &url) {
+    if let Err(remove_err) = control_url::remove_if_written_by(cwd, url) {
         warn!(
             error = %remove_err,
             path = %url_path.display(),
@@ -161,9 +186,6 @@ pub(crate) async fn run(
     if let Err(release_err) = supervisor_lock.release() {
         warn!(error = %release_err, "failed to release the supervisor lock");
     }
-
-    stack_result?;
-    Ok(ExitOutcome::Success)
 }
 
 /// Reclaims what a dead supervisor left, before anything starts.
