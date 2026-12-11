@@ -259,12 +259,20 @@ impl ProcessRuntime {
         };
 
         let outcome = stop_in_place(&process, grace).await;
-        drop(process);
 
         // Whoever finishes first removes the entry; a concurrent stop that
-        // finds it gone has nothing left to settle.
-        let removed = lock_ignoring_poison(&self.supervised).remove(id.as_str());
-        if removed.is_some() {
+        // finds it gone has nothing left to settle. Only the process this stop
+        // ended is removed: a restart under the same name while the stop ran
+        // left a new entry that is not ours to drop.
+        let removed = {
+            let mut supervised = lock_ignoring_poison(&self.supervised);
+            let is_same_process = supervised
+                .get(id.as_str())
+                .is_some_and(|entry| Arc::ptr_eq(&entry.process, &process));
+            is_same_process && supervised.remove(id.as_str()).is_some()
+        };
+        drop(process);
+        if removed {
             // The record is dropped whether or not the group went quietly:
             // leaving it would make the next `down` try again on a number that
             // either no longer exists or was never ours.
