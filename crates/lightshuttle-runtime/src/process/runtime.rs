@@ -108,6 +108,24 @@ async fn stop_process(process: Arc<RunningProcess>, grace: Duration) -> Result<(
     }
 }
 
+/// Stops the group behind a handle that stays in the table, so that the call
+/// may be abandoned and made again.
+#[cfg(unix)]
+async fn stop_in_place(process: &RunningProcess, grace: Duration) -> Result<()> {
+    process.stop_in_place(grace).await
+}
+
+/// Stops the job behind a handle that stays in the table.
+#[cfg(windows)]
+#[allow(
+    clippy::unused_async,
+    reason = "mirrors the async shape of the Unix path"
+)]
+async fn stop_in_place(process: &RunningProcess, grace: Duration) -> Result<()> {
+    let _ = grace;
+    process.kill_job()
+}
+
 /// Stops a group whose handle is shared, by number.
 #[cfg(unix)]
 async fn stop_shared(process: &RunningProcess, grace: Duration) -> Result<()> {
@@ -218,9 +236,21 @@ impl ProcessRuntime {
     ///
     /// Returns an error when the group cannot be stopped.
     pub async fn stop(&self, id: &ResourceId, grace: Duration) -> Result<()> {
-        let running = lock_ignoring_poison(&self.supervised).remove(id.as_str());
+        // The entry stays until the stop is over. A stop abandoned mid-grace,
+        // as a second shutdown request does, must leave the process findable
+        // by the next one: removing it first made an abandoned stop the loss
+        // of the only handle, with the group still running.
+        let held = lock_ignoring_poison(&self.supervised)
+            .get(id.as_str())
+            .map(|supervised| {
+                (
+                    Arc::clone(&supervised.process),
+                    supervised.project.clone(),
+                    supervised.resource.clone(),
+                )
+            });
 
-        let Some(supervised) = running else {
+        let Some((process, project, resource)) = held else {
             // Not ours to stop through this path. A group left behind by a
             // supervisor that has since died is reclaimed through
             // `reclaim_project`, from the registry, which is the only place
@@ -228,13 +258,18 @@ impl ProcessRuntime {
             return Ok(());
         };
 
-        let outcome = stop_process(supervised.process, grace).await;
+        let outcome = stop_in_place(&process, grace).await;
+        drop(process);
 
-        // The record is dropped whether or not the group went quietly: leaving
-        // it would make the next `down` try again on a number that either no
-        // longer exists or was never ours.
-        self.registry(&supervised.project)
-            .forget(&supervised.resource)?;
+        // Whoever finishes first removes the entry; a concurrent stop that
+        // finds it gone has nothing left to settle.
+        let removed = lock_ignoring_poison(&self.supervised).remove(id.as_str());
+        if removed.is_some() {
+            // The record is dropped whether or not the group went quietly:
+            // leaving it would make the next `down` try again on a number that
+            // either no longer exists or was never ours.
+            self.registry(&project).forget(&resource)?;
+        }
         outcome
     }
 
@@ -762,6 +797,101 @@ mod tests {
         assert!(
             !is_alive,
             "member {member_pid} of a job whose leader exited on its own must be ended by stop through a shared handle; it is still alive after {DEADLINE:?}, so the tree kill found nothing and the job kept it"
+        );
+    }
+
+    /// A stop abandoned mid-grace leaves the process supervised and recorded,
+    /// so that a following stop with no grace finds it and ends it.
+    #[tokio::test]
+    async fn an_abandoned_stop_leaves_the_process_for_the_next_stop() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_abandoned"),
+            PROJECT.to_owned(),
+            "abandoned".to_owned(),
+            long_running_command(),
+        );
+        let id = runtime
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+
+        let outcome =
+            tokio::time::timeout(Duration::from_millis(200), runtime.stop(&id, DEADLINE)).await;
+
+        if outcome.is_err() {
+            assert!(
+                runtime.supervises(&id),
+                "an abandoned stop must leave the process supervised"
+            );
+            assert_eq!(
+                runtime
+                    .recorded_processes(PROJECT)
+                    .expect("the registry is readable")
+                    .len(),
+                1,
+                "an abandoned stop must leave the record"
+            );
+        }
+        runtime
+            .stop(&id, Duration::ZERO)
+            .await
+            .expect("the second stop ends the process");
+
+        assert!(
+            !runtime.supervises(&id),
+            "the entry is removed once stopped"
+        );
+        assert!(
+            runtime
+                .recorded_processes(PROJECT)
+                .expect("the registry is readable")
+                .is_empty(),
+            "the record is forgotten once stopped"
+        );
+    }
+
+    /// A worker that ignores the polite stop, whose stop with a long grace is
+    /// abandoned after 200 ms, is gone within 2 s of a stop with no grace.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_with_no_grace_ends_a_worker_whose_polite_stop_was_abandoned() {
+        let root = tempfile::tempdir().expect("temp state root is created");
+        let runtime = ProcessRuntime::new(root.path());
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_stubborn"),
+            PROJECT.to_owned(),
+            "stubborn".to_owned(),
+            ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        let id = runtime
+            .start(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .expect("the process starts");
+        let pid = runtime.process_of(&id).expect("supervised").pid();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(200),
+            runtime.stop(&id, Duration::from_secs(30)),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the polite stop must still be waiting");
+        tokio::time::timeout(Duration::from_secs(2), runtime.stop(&id, Duration::ZERO))
+            .await
+            .expect("the stop with no grace returns at once")
+            .expect("the worker is stopped");
+
+        let group = nix::unistd::Pid::from_raw(i32::try_from(pid).expect("pid fits"));
+        assert!(
+            matches!(
+                nix::sys::signal::killpg(group, None),
+                Err(nix::errno::Errno::ESRCH)
+            ),
+            "no process of the group may remain"
         );
     }
 }

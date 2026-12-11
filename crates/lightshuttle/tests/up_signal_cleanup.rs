@@ -174,7 +174,7 @@ fn second_sigint_during_teardown_exits_quickly() {
 #[ignore = "spawns and signals real processes"]
 fn sigterm_at_any_instant_of_startup_leaves_no_running_process() {
     let mut observed_workers = 0_u32;
-    for offset_milliseconds in (0..=60_u64).step_by(5) {
+    for offset_milliseconds in (0..=400_u64).step_by(25) {
         let directory = tempfile::tempdir().expect("temporary directory");
         write_manifest(directory.path(), "echo $$ > worker.pid; exec sleep 300");
         let mut up = spawn_up(directory.path(), "5s");
