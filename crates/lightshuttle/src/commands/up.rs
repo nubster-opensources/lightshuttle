@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_event_duration};
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
-    HostRuntime, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle, ShutdownListener,
-    SupervisorLock,
+    HostRuntime, LifecycleError, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle,
+    ShutdownListener, SupervisorLock,
 };
 use owo_colors::OwoColorize;
 use tokio::sync::broadcast::error::RecvError;
@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use super::up_addresses::announce_when_ready;
 use super::up_secret_store::generated_secret_store;
+use super::up_survivors::reclaim_survivors;
 use super::{ExitOutcome, load_env, load_manifest};
 use crate::control_url;
 
@@ -40,7 +41,7 @@ pub(crate) async fn run(
 ) -> Result<ExitOutcome> {
     // Before anything is created: a signal received from here on is observed
     // and tears down what exists, instead of ending the process as it is.
-    let shutdown_listener =
+    let mut shutdown_listener =
         ShutdownListener::install().context("failed to install the signal handlers")?;
 
     let mut manifest = load_manifest(file)?;
@@ -138,16 +139,65 @@ pub(crate) async fn run(
     });
 
     info!(project = %project, "stack starting");
-    let stack_result = manager
-        .run_until_signal_with(shutdown_listener, grace)
+    let stack_result =
+        run_stack_then_reclaim(&manager, &mut shutdown_listener, &project, grace).await;
+
+    release_control_plane(
+        shutdown_tx,
+        server_task,
+        &cwd,
+        &url,
+        &url_path,
+        supervisor_lock,
+    )
+    .await;
+
+    stack_result?;
+    Ok(ExitOutcome::Success)
+}
+
+/// Runs the stack until a shutdown request, tears it down, then stops whatever
+/// of the project outlived it.
+///
+/// The safety net hears the same second request as the teardown: one that
+/// already ended the grace of the stack ends the grace of the net too.
+async fn run_stack_then_reclaim(
+    manager: &LifecycleManager<HostRuntime>,
+    shutdown_listener: &mut ShutdownListener,
+    project: &str,
+    grace: Duration,
+) -> Result<(), LifecycleError> {
+    let (stack_result, is_hurried) = manager
+        .run_until_signal_borrowing(shutdown_listener, grace)
         .await;
     info!(project = %project, "stack stopped");
+    let hurry = async {
+        if !is_hurried {
+            shutdown_listener.next().await;
+        }
+    };
+    if let Err(reclaim_err) = reclaim_survivors(manager.runtime(), project, grace, hurry).await {
+        warn!(error = %reclaim_err, "failed to stop a process that outlived the stack");
+    }
+    stack_result
+}
 
+/// Stops the control plane and gives back what `up` published: the discovery
+/// file and the supervisor lock. Failures are logged, never returned: the
+/// stack is already down and its own result is what `up` reports.
+async fn release_control_plane(
+    shutdown_tx: oneshot::Sender<()>,
+    server_task: tokio::task::JoinHandle<()>,
+    cwd: &Path,
+    url: &str,
+    url_path: &Path,
+    supervisor_lock: SupervisorLock,
+) {
     let _ = shutdown_tx.send(());
     if let Err(join_err) = server_task.await {
         warn!(error = %join_err, "control plane task did not join cleanly");
     }
-    if let Err(remove_err) = control_url::remove_if_written_by(&cwd, &url) {
+    if let Err(remove_err) = control_url::remove_if_written_by(cwd, url) {
         warn!(
             error = %remove_err,
             path = %url_path.display(),
@@ -157,9 +207,6 @@ pub(crate) async fn run(
     if let Err(release_err) = supervisor_lock.release() {
         warn!(error = %release_err, "failed to release the supervisor lock");
     }
-
-    stack_result?;
-    Ok(ExitOutcome::Success)
 }
 
 /// Reclaims what a dead supervisor left, before anything starts.

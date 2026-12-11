@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
@@ -12,6 +12,7 @@ use tracing::{Instrument, info, info_span, warn};
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
+use crate::lifecycle::manager::startup_tasks::{StartupTasks, cancel_and_join};
 use crate::lifecycle::manager::{LifecycleManager, NodeHandle};
 use crate::lifecycle::plan::PlanNode;
 use crate::lifecycle::shutdown_listener::ShutdownListener;
@@ -118,8 +119,23 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         mut listener: ShutdownListener,
         grace: Duration,
     ) -> Result<(), LifecycleError> {
+        self.run_until_signal_borrowing(&mut listener, grace)
+            .await
+            .0
+    }
+
+    /// Same as [`Self::run_until_signal_with`], over a listener the caller
+    /// keeps, so that it can go on watching for requests once the stack is
+    /// down. Returns the outcome with whether the teardown was hurried, that
+    /// is whether a second request was received and consumed by it.
+    pub async fn run_until_signal_borrowing(
+        &self,
+        listener: &mut ShutdownListener,
+        grace: Duration,
+    ) -> (Result<(), LifecycleError>, bool) {
+        let mut tasks = StartupTasks::new();
         let started = {
-            let start = self.start_all();
+            let start = self.start_all_into(&mut tasks);
             tokio::pin!(start);
             tokio::select! {
                 result = &mut start => Some(result),
@@ -129,19 +145,26 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 }
             }
         };
+        if started.is_none() {
+            cancel_and_join(&mut tasks).await;
+        }
         match started {
-            Some(Err(error)) => return Err(error),
+            Some(Err(error)) => return (Err(error), false),
             Some(Ok(())) => {
                 let signal = listener.next().await;
                 info!(?signal, "shutdown requested");
             }
             None => {}
         }
-        self.stop_all_hurried(grace, async {
-            let signal = listener.next().await;
-            info!(?signal, "second shutdown request, skipping the grace");
-        })
-        .await
+        let is_hurried = AtomicBool::new(false);
+        let outcome = self
+            .stop_all_hurried(grace, async {
+                let signal = listener.next().await;
+                is_hurried.store(true, Ordering::SeqCst);
+                info!(?signal, "second shutdown request, skipping the grace");
+            })
+            .await;
+        (outcome, is_hurried.load(Ordering::SeqCst))
     }
 
     /// Waits for the operations already admitted to finish, for at most

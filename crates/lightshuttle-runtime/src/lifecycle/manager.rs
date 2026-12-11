@@ -44,6 +44,9 @@ mod admission;
 mod execution;
 mod exit_watch;
 mod shutdown;
+mod startup_tasks;
+
+use startup_tasks::StartupTasks;
 
 use crate::error::RuntimeError;
 use crate::lifecycle::error::LifecycleError;
@@ -340,14 +343,23 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// Returns the first [`crate::LifecycleError`] encountered. Secondary
     /// failures from the automatic rollback are logged but not returned.
     pub async fn start_all(&self) -> Result<(), LifecycleError> {
+        // A `JoinSet` aborts its tasks when it is dropped, so dropping the
+        // future of `start_all` requests the cancellation of the startup
+        // instead of leaving the boot tasks running detached. It does not
+        // wait for them: a caller that must, owns the set and uses
+        // `start_all_into`.
+        let mut tasks = StartupTasks::new();
+        self.start_all_into(&mut tasks).await
+    }
+
+    /// The body of [`Self::start_all`], over tasks owned by the caller, so the
+    /// caller can wait for them after cancelling the startup.
+    pub(super) async fn start_all_into(
+        &self,
+        tasks: &mut StartupTasks,
+    ) -> Result<(), LifecycleError> {
         self.ensure_network_if_the_project_holds_a_container()
             .await?;
-
-        // A `JoinSet` aborts its tasks when it is dropped, so dropping the
-        // future of `start_all` cancels the startup instead of leaving the
-        // boot tasks running detached.
-        let mut tasks: tokio::task::JoinSet<Result<(), LifecycleError>> =
-            tokio::task::JoinSet::new();
 
         for node in self
             .plan
@@ -552,6 +564,13 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// Shared reference to the underlying execution plan.
     pub(super) fn plan_arc(&self) -> &Arc<LifecyclePlan> {
         &self.plan
+    }
+
+    /// The runtime the manager drives, for a caller that must act on what the
+    /// stack leaves behind once it is down.
+    #[must_use]
+    pub fn runtime(&self) -> &R {
+        &self.runtime
     }
 
     /// Shared reference to the underlying container runtime.

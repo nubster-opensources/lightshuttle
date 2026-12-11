@@ -81,6 +81,7 @@ pub struct MockRuntime {
     exits: Arc<Mutex<HashMap<String, Option<i32>>>>,
     exit_on_stop: Arc<Mutex<bool>>,
     start_delays: Arc<Mutex<HashMap<String, Duration>>>,
+    start_thread_blocks: Arc<Mutex<HashMap<String, Duration>>>,
     fail_wait_exit_on: Arc<Mutex<Option<String>>>,
     health_holds: Arc<Mutex<HashMap<String, Duration>>>,
     health_delays: Arc<Mutex<HashMap<String, Duration>>>,
@@ -136,6 +137,7 @@ impl MockRuntime {
             exits: Arc::new(Mutex::new(HashMap::new())),
             exit_on_stop: Arc::new(Mutex::new(false)),
             start_delays: Arc::new(Mutex::new(HashMap::new())),
+            start_thread_blocks: Arc::new(Mutex::new(HashMap::new())),
             fail_wait_exit_on: Arc::new(Mutex::new(None)),
             health_holds: Arc::new(Mutex::new(HashMap::new())),
             health_delays: Arc::new(Mutex::new(HashMap::new())),
@@ -221,6 +223,17 @@ impl MockRuntime {
     /// The delay applies to every later start of that name.
     pub fn delay_start_of(&self, name: &str, delay: Duration) {
         lock_ignoring_poison(&self.start_delays).insert(name.to_owned(), delay);
+    }
+
+    /// Makes [`ResourceRuntime::start`] of the container named `name` block
+    /// its worker thread for `duration` before the container exists, as a
+    /// synchronous process spawn does. Unlike [`Self::delay_start_of`] the
+    /// block holds no await point, so cancelling the start cannot interrupt
+    /// it: the container appears only once the block ends.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn block_thread_during_start_of(&self, name: &str, duration: Duration) {
+        lock_ignoring_poison(&self.start_thread_blocks).insert(name.to_owned(), duration);
     }
 
     /// Keeps `name` from becoming healthy: `wait_healthy` returns `Timeout`
@@ -420,6 +433,12 @@ impl ResourceRuntime for MockRuntime {
             .copied();
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
+        }
+        let thread_block = lock_ignoring_poison(&self.start_thread_blocks)
+            .get(&spec.name)
+            .copied();
+        if let Some(thread_block) = thread_block {
+            std::thread::sleep(thread_block);
         }
         let id = ResourceId::new(format!("mock-{}", spec.name));
         lock_ignoring_poison(&self.exits).remove(&spec.name);

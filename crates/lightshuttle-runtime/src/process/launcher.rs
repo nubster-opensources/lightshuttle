@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -133,11 +133,34 @@ impl RunningProcess {
     /// Returns an error when the group cannot be signalled or does not end.
     pub async fn stop(self, grace: Duration) -> Result<()> {
         let pid = self.pid;
-        let child = self
-            .child
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        stop_owned_group(child, pid, grace).await
+        #[cfg(unix)]
+        {
+            stop_group_in_place(&self.child, pid, grace).await
+        }
+        #[cfg(windows)]
+        {
+            let child = self
+                .child
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            stop_owned_group(child, pid, grace).await
+        }
+    }
+
+    /// Stops the whole process group without consuming the handle, allowing
+    /// `grace` before forcing it.
+    ///
+    /// Safe to cancel: dropping the future leaves the handle and the group
+    /// exactly as the last step left them, so a later call, with a shorter
+    /// grace, finds the same process and finishes the job. The leader is
+    /// still reaped, which is what takes it out of the process table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the group cannot be signalled or does not end.
+    #[cfg(unix)]
+    pub(crate) async fn stop_in_place(&self, grace: Duration) -> Result<()> {
+        stop_group_in_place(&self.child, self.pid, grace).await
     }
 
     /// Ends every process of the job at once, without waiting for any of them.
@@ -163,17 +186,19 @@ impl RunningProcess {
     }
 }
 
-/// Stops the group of a child this supervisor owns, allowing `grace` before
-/// forcing it.
+/// Stops the group led by a child this supervisor holds, allowing `grace`
+/// before forcing it.
 ///
-/// The child is never awaited. A leader that ended on its own is reaped by an
-/// observer's `inspect`, and waiting on it afterwards fails at once, which
-/// would pass for a finished wait while a member that ignores the termination
-/// request keeps running. The end of the group is read from the group instead:
-/// it is over when no process is left in it.
+/// The child is never awaited, and the lock on it is never held across a
+/// wait: a call that is dropped mid-grace leaves the child where the next one
+/// can reach it. A leader that ended on its own is reaped by an observer's
+/// `inspect`, and waiting on it afterwards fails at once, which would pass for
+/// a finished wait while a member that ignores the termination request keeps
+/// running. The end of the group is read from the group instead: it is over
+/// when no process is left in it.
 #[cfg(unix)]
-async fn stop_owned_group(
-    mut child: Box<dyn ChildWrapper>,
+async fn stop_group_in_place(
+    child: &Mutex<Box<dyn ChildWrapper>>,
     pid: u32,
     grace: Duration,
 ) -> Result<()> {
@@ -184,7 +209,8 @@ async fn stop_owned_group(
 
     // Directed at the group, not at the leader: `ProcessGroup` makes this a
     // `killpg`, which is the whole point of wrapping the spawn.
-    if let Err(error) = child.signal(Signal::SIGTERM as i32) {
+    let signalled = lock_ignoring_poison(child).signal(Signal::SIGTERM as i32);
+    if let Err(error) = signalled {
         // No process left in the group: the leader already exited and was
         // reaped (an `inspect` does that), and no member outlived it. The
         // group is stopped, which is what was asked.
@@ -197,11 +223,12 @@ async fn stop_owned_group(
         });
     }
 
-    if has_group_ended(child.as_mut(), group, grace).await {
+    if has_group_ended(child, group, grace).await {
         return Ok(());
     }
 
-    if let Err(error) = child.start_kill() {
+    let killed = lock_ignoring_poison(child).start_kill();
+    if let Err(error) = killed {
         if error.raw_os_error() == Some(Errno::ESRCH as i32) {
             return Ok(());
         }
@@ -211,7 +238,7 @@ async fn stop_owned_group(
         });
     }
 
-    if has_group_ended(child.as_mut(), group, KILL_CONFIRM_TIMEOUT).await {
+    if has_group_ended(child, group, KILL_CONFIRM_TIMEOUT).await {
         return Ok(());
     }
     Err(RuntimeError::ProcessStop {
@@ -229,13 +256,13 @@ async fn stop_owned_group(
 /// looking at the group.
 #[cfg(unix)]
 async fn has_group_ended(
-    child: &mut dyn ChildWrapper,
+    child: &Mutex<Box<dyn ChildWrapper>>,
     group: nix::unistd::Pid,
     within: Duration,
 ) -> bool {
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        let _ = child.try_wait();
+        let _ = lock_ignoring_poison(child).try_wait();
         if matches!(
             nix::sys::signal::killpg(group, None),
             Err(nix::errno::Errno::ESRCH)
