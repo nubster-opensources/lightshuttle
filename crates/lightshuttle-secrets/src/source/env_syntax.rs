@@ -34,6 +34,44 @@ impl std::fmt::Display for SyntaxProblem {
     }
 }
 
+/// A non-fatal remark about a line, reported without the value it concerns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "wired to the file source in the Green phase of #481"
+)]
+pub(super) struct EnvSyntaxWarning {
+    /// One-based line number in the file.
+    pub(super) line: usize,
+    /// What was noticed, phrased for the user, never containing the value.
+    pub(super) kind: EnvSyntaxWarningKind,
+}
+
+/// The kinds of remark the parser can make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[allow(
+    dead_code,
+    reason = "wired to the file source in the Green phase of #481"
+)]
+pub(super) enum EnvSyntaxWarningKind {
+    /// A double-quoted value holds `\n`, `\r`, `\t` or `\\`, kept literally in 0.6.x and
+    /// interpreted from 0.7.0.
+    BackslashSequenceKeptLiterally,
+}
+
+impl std::fmt::Display for EnvSyntaxWarningKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::BackslashSequenceKeptLiterally => {
+                "backslash sequences in double-quoted values are kept literally and will be \
+                 interpreted from 0.7.0; use single quotes to keep the text literal"
+            }
+        };
+        formatter.write_str(text)
+    }
+}
+
 /// Parses the whole content of a `.env` file into its entries.
 ///
 /// Later duplicates of a key replace earlier ones. `path` is only used to build errors. The
@@ -42,6 +80,21 @@ pub(super) fn parse_env_content(
     content: &str,
     path: &Path,
 ) -> Result<HashMap<String, String>, SecretError> {
+    parse_env_content_with_warnings(content, path).map(|(entries, _warnings)| entries)
+}
+
+/// Parses like [`parse_env_content`] and also returns the remarks about the content.
+///
+/// A warning carries a line number and a fixed kind, never the value it concerns.
+#[allow(
+    clippy::type_complexity,
+    dead_code,
+    reason = "wired in the Green phase of #481"
+)]
+pub(super) fn parse_env_content_with_warnings(
+    content: &str,
+    path: &Path,
+) -> Result<(HashMap<String, String>, Vec<EnvSyntaxWarning>), SecretError> {
     let mut entries = HashMap::new();
     let mut rest = content;
 
@@ -74,7 +127,7 @@ pub(super) fn parse_env_content(
         }
     }
 
-    Ok(entries)
+    Ok((entries, Vec::new()))
 }
 
 /// Returns the input after a line break or a comment line, or `None` for an entry.
@@ -219,7 +272,9 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use super::{SyntaxProblem, parse_env_content};
+    use super::{
+        EnvSyntaxWarningKind, SyntaxProblem, parse_env_content, parse_env_content_with_warnings,
+    };
     use crate::error::SecretError;
 
     const SECRET_MARKER: &str = "TOPSECRETVALUE";
@@ -237,6 +292,71 @@ mod tests {
             Err(SecretError::InvalidSyntax { line, message, .. }) => Some((line, message)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_double_quoted_newline_sequence_is_kept_literally() {
+        assert_eq!(value_of("A=\"x\\ny\"\n", "A").as_deref(), Some("x\\ny"));
+    }
+
+    #[test]
+    fn a_double_quoted_windows_path_is_kept_literally() {
+        assert_eq!(
+            value_of("D=\"C:\\new\\temp\"\n", "D").as_deref(),
+            Some("C:\\new\\temp")
+        );
+    }
+
+    #[test]
+    fn a_double_quoted_double_backslash_is_kept_literally() {
+        assert_eq!(
+            value_of("U=\"\\\\srv\\share\"\n", "U").as_deref(),
+            Some("\\\\srv\\share")
+        );
+    }
+
+    #[test]
+    fn an_escaped_quote_is_still_read() {
+        assert_eq!(value_of("A=\"p\\\"ss\"\n", "A").as_deref(), Some("p\"ss"));
+    }
+
+    #[test]
+    fn a_backslash_sequence_raises_a_warning_with_its_line() {
+        let content = format!("A=1\nB=2\nD=\"C:\\new{SECRET_MARKER}\"\n");
+        let (_entries, warnings) = parse_env_content_with_warnings(&content, Path::new(".env"))
+            .expect("content should parse");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].line, 3);
+        assert_eq!(
+            warnings[0].kind,
+            EnvSyntaxWarningKind::BackslashSequenceKeptLiterally
+        );
+        let text = warnings[0].kind.to_string();
+        assert!(!text.contains(SECRET_MARKER));
+        assert!(!text.contains("new"));
+    }
+
+    #[test]
+    fn a_value_starting_with_a_hash_is_kept() {
+        assert_eq!(value_of("P=#Secr3t\n", "P").as_deref(), Some("#Secr3t"));
+    }
+
+    #[test]
+    fn a_hash_after_a_tab_is_kept() {
+        assert_eq!(value_of("C=x\t#c\n", "C").as_deref(), Some("x\t#c"));
+    }
+
+    #[test]
+    fn a_hash_after_a_space_starts_a_comment() {
+        assert_eq!(value_of("C=x #c\n", "C").as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn single_quotes_stay_literal() {
+        let (entries, warnings) = parse_env_content_with_warnings("A='x\\ny'\n", Path::new(".env"))
+            .expect("content should parse");
+        assert_eq!(entries.get("A").map(String::as_str), Some("x\\ny"));
+        assert!(warnings.is_empty());
     }
 
     #[test]
