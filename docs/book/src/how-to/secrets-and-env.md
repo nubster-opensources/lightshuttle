@@ -381,10 +381,10 @@ The environment file follows one grammar:
 3. `export` followed by a space or a tab may precede the key.
 4. An entry is `KEY=value`. The key is trimmed and cannot be empty.
 5. After `=`, spaces and tabs are skipped, then the value takes one of three forms:
-   - double-quoted: the escapes `\"`, `\\`, `\n`, `\r` and `\t` are interpreted, and any other backslash is kept as is (`C:\data` stays `C:\data`). The value may span several lines;
+   - double-quoted: only `\"` is interpreted, as a quote. Every other backslash sequence is kept literally, as in 0.6.0 (`C:\new` and `a\nb` stay as written). From 0.7.0, `\n`, `\r`, `\t` and `\\` will be interpreted: a warning naming the file and the line announces it today, and single quotes keep a text literal. A closing quote cannot follow a backslash, so write `'C:\dir\'` for a value ending with one. The value may span several lines;
    - single-quoted: literal, no escape at all, and a `'` cannot be escaped. The value may span several lines;
    - unquoted: read up to an inline comment or the end of the line, trailing blanks removed.
-6. A `#` starts a comment when it is the first character of the value or follows a space or a tab, outside quotes. `URL=http://h/p#frag` keeps its fragment. After a closing quote only blanks and a comment are allowed.
+6. A `#` starts a comment only when it follows a space, outside quotes. At the start of the value or after a tab it belongs to the value (`P=#Secr3t` keeps its hash). `URL=http://h/p#frag` keeps its fragment. After a closing quote only blanks and a comment are allowed.
 7. Interpolation such as `$OTHER` is not supported: the value is taken as written.
 
 A line break inside a quoted value is kept, and `\r\n` is normalised to `\n`. This
