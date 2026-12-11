@@ -9,15 +9,14 @@
 /// supervisor teardown meets. Both end with the container gone, so both
 /// count as removed. Every other status, and every transport error, is a real
 /// failure.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "skeleton: wired into `DockerRuntime::remove` in the Green phase"
+pub(crate) fn is_already_removed(error: &bollard::errors::Error) -> bool {
+    matches!(
+        error,
+        bollard::errors::Error::DockerResponseServerError {
+            status_code: 404 | 409,
+            ..
+        }
     )
-)]
-pub(crate) fn is_already_removed(_error: &bollard::errors::Error) -> bool {
-    false
 }
 
 #[cfg(test)]

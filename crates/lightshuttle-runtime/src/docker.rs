@@ -64,6 +64,7 @@ use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
 use crate::project_sweep::ProjectInventory;
+use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
@@ -532,13 +533,13 @@ impl ResourceRuntime for DockerRuntime {
         }
     }
 
+    /// Removes the container `name`, forcing it and its anonymous volumes.
+    /// A container that is absent or already being removed is `Ok`.
     async fn remove(&self, name: &str) -> Result<()> {
         let options = remove_options();
         match self.client.remove_container(name, Some(options)).await {
-            Ok(())
-            | Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(e) if is_already_removed(&e) => Ok(()),
             Err(e) => Err(RuntimeError::Remove {
                 name: name.to_owned(),
                 source: e,
