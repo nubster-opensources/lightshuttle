@@ -217,6 +217,14 @@ async fn stop_group_in_place(
         if error.raw_os_error() == Some(Errno::ESRCH as i32) {
             return Ok(());
         }
+        // BSD-derived systems refuse with `EPERM` to signal a leader that is
+        // exiting or already a zombie, instead of reporting the group empty.
+        // The failed signal proves nothing on its own: the group is watched,
+        // its leader reaped as soon as it can be, and only a process still in
+        // it once the confirmation window is over is a failure.
+        if has_group_ended(child, group, KILL_CONFIRM_TIMEOUT).await {
+            return Ok(());
+        }
         return Err(RuntimeError::ProcessStop {
             pid,
             reason: error.to_string(),
@@ -229,7 +237,11 @@ async fn stop_group_in_place(
 
     let killed = lock_ignoring_poison(child).start_kill();
     if let Err(error) = killed {
-        if error.raw_os_error() == Some(Errno::ESRCH as i32) {
+        // The leader may be exiting from the termination request, or be a
+        // zombie already: the same refusal as above, read the same way.
+        if error.raw_os_error() == Some(Errno::ESRCH as i32)
+            || has_group_ended(child, group, KILL_CONFIRM_TIMEOUT).await
+        {
             return Ok(());
         }
         return Err(RuntimeError::ProcessStop {

@@ -668,6 +668,69 @@ mod tests {
         );
     }
 
+    /// A leader that already exited and was not reaped leaves a group that
+    /// holds nothing but a zombie. BSD-derived systems refuse to signal such
+    /// a group with `EPERM` rather than report it empty with `ESRCH`, so the
+    /// signal failing is not proof that anything is left: the group is
+    /// already stopped, and stopping it, even without grace, must say so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_group_whose_leader_exited_unreaped_succeeds_without_grace() {
+        let spec = ProcessSpec::new(
+            format!("{PROJECT}_brief"),
+            PROJECT.to_owned(),
+            "brief".to_owned(),
+            vec!["sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()],
+        );
+        let running =
+            launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("the process starts");
+        // Nothing reaps the leader until the stop does, so once it has exited
+        // it stays a zombie, alone in its group.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        running
+            .stop_in_place(Duration::ZERO)
+            .await
+            .expect("a group holding only its unreaped leader is already stopped");
+    }
+
+    /// Stopping a live group with no grace sends the termination request and
+    /// the kill back to back, so the kill can land while the leader is
+    /// exiting from the first. BSD-derived systems refuse to signal a process
+    /// in that state, as they do a zombie, although it is about to be gone.
+    /// The window is narrow, hence the repetitions: one stop alone passes
+    /// most of the time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_live_group_without_grace_never_fails_on_a_leader_that_is_exiting() {
+        for attempt in 0..20 {
+            let spec = ProcessSpec::new(
+                format!("{PROJECT}_exiting_{attempt}"),
+                PROJECT.to_owned(),
+                format!("exiting_{attempt}"),
+                vec![
+                    "sh".to_owned(),
+                    "-c".to_owned(),
+                    "exec sleep 300".to_owned(),
+                ],
+            );
+            let running = launcher::spawn(&spec, IpAddr::V4(Ipv4Addr::LOCALHOST))
+                .expect("the process starts");
+            let pid = running.pid();
+
+            let outcome = running.stop(Duration::ZERO).await;
+
+            if outcome.is_err() {
+                // Cleanup before the assertion, so a failure leaves nothing behind.
+                let _ = launcher::stop_group(pid, Duration::ZERO).await;
+            }
+            assert!(
+                outcome.is_ok(),
+                "attempt {attempt}: a group that is ending must stop without error, got {outcome:?}"
+            );
+        }
+    }
+
     /// A process started while the system would not report its start
     /// instant has an entry in the table and no record in the registry.
     /// Reclaiming its project must stop it all the same: dropping the entry

@@ -200,7 +200,8 @@ impl ProcessRegistry {
     /// state directory on the way.
     fn write(&self, records: &[ProcessRecord]) -> Result<()> {
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| self.failure(&source))?;
+            crate::state_directory::ensure_project_state_directory(parent)
+                .map_err(|source| self.failure(&source))?;
         }
         let serialised =
             serde_json::to_vec_pretty(records).map_err(|source| self.failure(&source))?;

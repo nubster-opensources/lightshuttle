@@ -49,10 +49,11 @@ pub(crate) async fn run(
 /// Deletes the managed data volumes of `project` and, when a daemon answered,
 /// the passwords generated for them. Only volume names are printed.
 async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) -> Result<()> {
-    let removed = runtime.discard_managed_volumes(project).await?;
-    for name in &removed {
-        info!(volume = name.as_str(), "removed volume");
-        println!("removed volume {name}");
+    let outcome = runtime.discard_managed_volumes(project).await;
+    let removed = outcome.removed;
+    for volume in &removed {
+        info!(volume = volume.name.as_str(), "removed volume");
+        println!("removed volume {}", volume.name);
     }
     // Only the passwords of resources whose volume was just removed go: a
     // resource keeping its data in a volume this command did not delete keeps
@@ -62,7 +63,10 @@ async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) 
     if !erased.is_empty() {
         FileGeneratedSecretStore::for_project(base_dir, project).erase_resources(&erased)?;
     }
-    Ok(())
+    match outcome.failure {
+        Some(error) => Err(error.into()),
+        None => Ok(()),
+    }
 }
 
 /// The body of [`run`], over a runtime the caller built.

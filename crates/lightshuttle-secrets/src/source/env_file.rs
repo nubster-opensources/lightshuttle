@@ -144,7 +144,16 @@ fn parse_env_file(path: &Path) -> Result<HashMap<String, String>, SecretError> {
     // so the first key is not silently misnamed with a leading `\u{feff}`.
     let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
 
-    env_syntax::parse_env_content(content, path)
+    let (entries, warnings) = env_syntax::parse_env_content_with_warnings(content, path)?;
+    for warning in &warnings {
+        tracing::warn!(
+            file = %path.display(),
+            line = warning.line,
+            "{}",
+            warning.kind
+        );
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]

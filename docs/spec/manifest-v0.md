@@ -236,9 +236,9 @@ api_db:
 | `image` | string | no | derived from `version` | Full image reference. When set, takes precedence over `version`. |
 | `database` | string | no | resource name | Initial database name. **MUST** match `^[a-z][a-z0-9_]{0,62}$`: at most 63 bytes, the identifier limit of PostgreSQL. |
 | `user` | string | no | `"postgres"` | Superuser name. |
-| `password` | string | no | random | Superuser password. When omitted, the orchestrator generates a 24-character random password at `up` time, drawn once per run and shared by the database and every resource that references it. A restart or an on-demand start of the database keeps it. When the resource keeps its data in a named or bind volume (the default for `postgres`), the value is also remembered across `up` in `.lightshuttle/<project>/generated-secrets.json`, so an existing data directory never rejects a freshly drawn password; the file is owner-only on Unix, inherits the permissions of the project folder on Windows, is never logged, and is kept by `down`. With `volume: false` nothing is written to disk. |
+| `password` | string | no | random | Superuser password. When omitted, the orchestrator generates a 24-character random password at `up` time, drawn once per run and shared by the database and every resource that references it. A restart or an on-demand start of the database keeps it. When the resource keeps its data in a named or bind volume (the default for `postgres`), the value is also remembered across `up` in `.lightshuttle/<project>/generated-secrets.json`, so an existing data directory never rejects a freshly drawn password; the password is stored in clear text, so LightShuttle writes `.lightshuttle/.gitignore` (containing `*`) when it creates the state directory, unless one exists already, and never overwrites it; the file is owner-only on Unix, inherits the permissions of the project folder on Windows, is never logged, and is kept by `down`. With `volume: false` nothing is written to disk. |
 | `port` | integer | no | first free port from `5432` | Host port published toward the fixed container port `5432`. When unset, the first port from `5432` upwards that no other resource declares is assigned, in declaration order. Two resources declaring the same host port are refused at load time. |
-| `volume` | boolean or string | no | `true` | `true` = managed named volume `lightshuttle_<project>_<resource>_data` (kept by `down`, deleted by `down --volumes`), `false` = ephemeral (data lost on `down`), string = explicit named volume. |
+| `volume` | boolean or string | no | `true` | `true` = managed named volume `lightshuttle.<project>.<resource>.data` (kept by `down`, deleted by `down --volumes`; only this derived volume is managed, a volume you name is never deleted), `false` = ephemeral (data lost on `down`), string = explicit named volume. |
 | `healthcheck` | object | no | `pg_isready -U <user>` | Override. |
 | `depends_on` | list of strings | no | `[]` | Explicit dependencies. |
 
@@ -534,6 +534,11 @@ The same parser serves validation, `up` and `export`, so a duration accepted by
 and a positive value shorter than one nanosecond, are both reported rather than
 silently saturated or zeroed.
 
+When the manifest declares no `healthcheck`, a `HEALTHCHECK` shipped by the
+image applies, and the resource has 60 seconds to pass it. A declared
+`healthcheck` replaces it, and `test: ["NONE"]` turns it off. The Kubernetes
+and Helm exports do not recognise `NONE`.
+
 ## Dependencies and ordering
 
 Dependencies between resources are declared in two ways:
@@ -553,8 +558,8 @@ The orchestrator starts resources in topological order. Independent
 branches **MAY** start in parallel. A resource **MUST** be considered
 ready before any dependent resource starts. Readiness is decided by:
 
-- A successful healthcheck if one is defined.
-- The container reporting a `running` state if no healthcheck is defined.
+- A successful healthcheck if one is defined, in the manifest or by the image.
+- The container reporting a `running` state if neither defines one.
 
 Shutdown follows the reverse order.
 
@@ -645,10 +650,11 @@ documents the default behaviour.
 For every resource, the default startup policy is `wait_for_health`:
 
 1. The resource is started.
-2. If a `healthcheck` is defined, the orchestrator waits for the
-   first successful check before considering the resource ready.
-3. If no `healthcheck` is defined, the resource is considered ready
-   as soon as the container reports a `running` state.
+2. If a `healthcheck` is defined, in the manifest or by the image, the
+   orchestrator waits for the first successful check before considering the
+   resource ready.
+3. If neither defines one, the resource is considered ready as soon as the
+   container reports a `running` state.
 
 Dependent resources **MUST NOT** start before their dependencies are
 ready.

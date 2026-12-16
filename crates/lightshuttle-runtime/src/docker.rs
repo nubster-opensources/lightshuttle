@@ -63,14 +63,14 @@ use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
+use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
 use crate::project_sweep::ProjectInventory;
 use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
 use lightshuttle_spec::{
-    Argument, HealthcheckSpec, ImageSource, MANAGED_VOLUME_PREFIX, PortBinding, ResourceSpec,
-    VolumeBinding, VolumeSource,
+    Argument, HealthcheckSpec, ImageSource, PortBinding, ResourceSpec, VolumeBinding, VolumeSource,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -448,7 +448,7 @@ impl ResourceRuntime for DockerRuntime {
         };
 
         self.ensure_project_network(&spec.project).await?;
-        self.ensure_managed_volumes(&spec.project, &spec.volumes)
+        self.ensure_managed_volumes(&spec.project, &spec.resource, &spec.volumes)
             .await?;
 
         let net = network_name(&spec.project)?;
@@ -943,21 +943,19 @@ fn timestamp_to_system_time(ts: jiff::Timestamp) -> Option<SystemTime> {
 /// Docker label marking a volume created for a managed resource.
 pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
 
-/// Names of the resources whose managed data volume is among `volume_names`,
-/// for `project`, in the order given.
+/// Names of the resources whose managed data volume is among `volumes`, for
+/// `project`, in the order given.
 ///
-/// A volume is named `lightshuttle_<project>_<resource>_data`; a name that
-/// does not follow that shape for this project is ignored.
+/// The resource is read from the volume label, never parsed out of the name.
 #[must_use]
-pub fn resources_of_managed_volumes<'a>(project: &str, volume_names: &'a [String]) -> Vec<&'a str> {
-    let prefix = format!("{MANAGED_VOLUME_PREFIX}{project}_");
-    volume_names
+pub fn resources_of_managed_volumes<'a>(
+    project: &str,
+    volumes: &'a [ManagedVolume],
+) -> Vec<&'a str> {
+    volumes
         .iter()
-        .filter_map(|name| {
-            name.strip_prefix(&prefix)?
-                .strip_suffix("_data")
-                .filter(|resource| !resource.is_empty())
-        })
+        .filter(|volume| volume.project == project)
+        .map(|volume| volume.resource.as_str())
         .collect()
 }
 
@@ -978,7 +976,7 @@ impl DockerRuntime {
     /// # Errors
     ///
     /// Returns an error when the daemon cannot list volumes.
-    pub async fn list_managed_volumes(&self, project: &str) -> Result<Vec<String>> {
+    pub async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert(
             "label".to_owned(),
@@ -998,14 +996,23 @@ impl DockerRuntime {
                 id: format!("volumes of project={project}"),
                 source,
             })?;
-        let mut names: Vec<String> = listing
+        let mut volumes: Vec<ManagedVolume> = listing
             .volumes
             .unwrap_or_default()
             .into_iter()
-            .map(|volume| volume.name)
+            .filter_map(|volume| {
+                let resource = volume.labels.get(LABEL_RESOURCE)?.clone();
+                (volume.name == lightshuttle_spec::managed_volume_name(project, &resource)).then(
+                    || ManagedVolume {
+                        name: volume.name,
+                        project: project.to_owned(),
+                        resource,
+                    },
+                )
+            })
             .collect();
-        names.sort();
-        Ok(names)
+        volumes.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(volumes)
     }
 
     /// Removes one managed volume. An absent volume is `Ok`.
@@ -1034,16 +1041,37 @@ impl DockerRuntime {
     /// volume `volumes` binds. A volume that already exists is kept as it is,
     /// so the data survives; a bind to a plain `name:target` would create it
     /// without labels.
-    async fn ensure_managed_volumes(&self, project: &str, volumes: &[VolumeBinding]) -> Result<()> {
+    async fn ensure_managed_volumes(
+        &self,
+        project: &str,
+        resource: &str,
+        volumes: &[VolumeBinding],
+    ) -> Result<()> {
         for binding in volumes {
             let VolumeSource::Named(name) = &binding.source else {
                 continue;
             };
-            if !name.starts_with(MANAGED_VOLUME_PREFIX) {
+            if !is_managed_binding(project, resource, name) {
                 continue;
+            }
+            match self.client.inspect_volume(name).await {
+                Ok(existing) => {
+                    check_volume_owner(name, &existing.labels, project, resource)?;
+                    continue;
+                }
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => {}
+                Err(source) => {
+                    return Err(RuntimeError::Inspect {
+                        id: format!("volume {name}"),
+                        source,
+                    });
+                }
             }
             let mut labels = HashMap::new();
             labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
+            labels.insert(LABEL_RESOURCE.to_owned(), resource.to_owned());
             labels.insert(LABEL_MANAGED_VOLUME.to_owned(), "true".to_owned());
             let request = VolumeCreateRequest {
                 name: Some(name.clone()),
@@ -1066,6 +1094,7 @@ mod tests {
         LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
         local_image_reference, network_name, resolve_arguments, split_image_ref,
     };
+    use crate::managed_volume::ManagedVolume;
     use lightshuttle_spec::Argument;
     use std::collections::HashMap;
 
@@ -1105,16 +1134,42 @@ mod tests {
 
     #[test]
     fn resources_of_managed_volumes_names_the_owners() {
-        let names = vec![
-            "lightshuttle_acme_db_data".to_owned(),
-            "lightshuttle_acme_my_cache_data".to_owned(),
-            "lightshuttle_other_db_data".to_owned(),
-            "unrelated".to_owned(),
+        let volumes = vec![
+            managed("acme", "db"),
+            managed("acme", "my_cache"),
+            managed("other", "db"),
         ];
 
-        let resources = resources_of_managed_volumes("acme", &names);
+        let resources = resources_of_managed_volumes("acme", &volumes);
 
         assert_eq!(resources, vec!["db", "my_cache"]);
+    }
+
+    fn managed(project: &str, resource: &str) -> ManagedVolume {
+        ManagedVolume {
+            name: lightshuttle_spec::managed_volume_name(project, resource),
+            project: project.to_owned(),
+            resource: resource.to_owned(),
+        }
+    }
+
+    #[test]
+    fn resources_of_managed_volumes_read_the_resource_label() {
+        let volumes = vec![
+            managed("my_app", "db"),
+            managed("my-app", "cache"),
+            ManagedVolume {
+                name: "lightshuttle.my-app.a.data".to_owned(),
+                project: "my-app".to_owned(),
+                resource: "label-wins".to_owned(),
+            },
+        ];
+
+        assert_eq!(resources_of_managed_volumes("my_app", &volumes), vec!["db"]);
+        assert_eq!(
+            resources_of_managed_volumes("my-app", &volumes),
+            vec!["cache", "label-wins"]
+        );
     }
 
     fn network_for(project: &str) -> String {

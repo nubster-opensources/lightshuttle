@@ -58,7 +58,7 @@ Cargo compiles the binary in release mode and drops it in
 
 ```sh
 $ lightshuttle --version
-lightshuttle 0.6.0
+lightshuttle 0.6.1
 ```
 
 If `lightshuttle` is not found, make sure `~/.cargo/bin` is on your
@@ -156,7 +156,7 @@ lightshuttle %*
 
 ```sh
 $ lsh --version
-lightshuttle 0.6.0
+lightshuttle 0.6.1
 ```
 
 If anything in this tutorial reads `lightshuttle`, you can substitute
@@ -206,7 +206,7 @@ Line by line:
 - `db` is a Postgres 16 instance. With no further configuration, the
   runtime expands `version: "16"` into the official `postgres:16-alpine`
   image, generates a random password and binds a named persistent volume,
-  `lightshuttle_<project>_db_data`. The data survives `lightshuttle down`;
+  `lightshuttle.<project>.db.data`. The data survives `lightshuttle down`;
   `lightshuttle down --volumes` deletes it.
 - `app` is a plain container based on `alpine:3.20`. Its `env` block
   uses the interpolation form `${resources.db.url}`, which the
