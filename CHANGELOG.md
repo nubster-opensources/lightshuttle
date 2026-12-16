@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+- _Items in flight will be listed here until the next release._
+
+## [0.6.1] - 2026-12-16
+
 ### Changed
 - The data volume of a `postgres` or `redis` resource with no `volume` (or `volume: true`) is now a named volume, `lightshuttle.<project>.<resource>.data`, instead of an anonymous one. Data now survives `lightshuttle down` and is attached again by the next `up` (#450). Behaviour change: a stack that relied on a fresh database after `down` must run `lightshuttle down --volumes`. Migration: the anonymous volumes of 0.6.0 are not reused, so the first `up` after the upgrade starts from an empty database; list the leftovers with `docker volume ls --filter dangling=true`, check that they belong to the old project, then remove them with `docker volume rm`. Only the volume LightShuttle derives for a resource is managed, labelled with its project and resource, and deleted by `down --volumes`: a volume you name yourself is never touched, whatever its prefix. A start refuses to mount a volume with the managed name that is labelled for another project or resource (#482). Exports follow: the default volume is a Compose named volume and a Kubernetes/Helm PersistentVolumeClaim instead of an anonymous volume or `emptyDir`.
 
 ### Fixed
+- A resource with a healthcheck is now ready only once the daemon reports it `healthy` (#441). `DockerRuntime::inspect` used to map a running container whose probe was still `starting` to `Running`, so `wait_healthy` returned at once and the dependents of a `postgres` resource started before `pg_isready` had passed. A container whose probe has not produced a result is now reported as `Starting`; `Running` means running with no probe. `MockRuntime` models the pending state too. Behaviour change: this includes a `HEALTHCHECK` shipped by the image when the manifest declares no `healthcheck`. Such a resource was ready as soon as it ran; `up` now waits up to 60 s for the image's own probe, and the resource fails if it has not passed by then. Migration: declare a `healthcheck` on the resource, which replaces the one of the image and sets its own time budget, or turn the probe off with `healthcheck: { test: ["NONE"] }` to get the 0.6.0 behaviour back. Kubernetes and Helm exports do not recognise `NONE`: declare a real probe on a resource you export to them.
 - `lightshuttle down` no longer fails when the supervisor of the same project removes a container at the same time: a container the daemon reports as missing (404) or as already being removed (409) now counts as removed, so `down` exits 0 and `down --volumes` goes on to discard the managed volumes. The same applies to the removal a start performs before creating a container. Networks and volumes are unchanged: a refusal there still fails (#477).
 - `lightshuttle up` no longer leaves a native process running when SIGINT or SIGTERM arrives while that process is being started: the cancelled startup is now waited for before the teardown, so the process it just created is stopped with the rest of the stack instead of being orphaned (#476). Seen on macOS, where starting a process takes longest. A process still recorded for the project after the stack stopped is now stopped before `up` exits, and named in a warning.
 - On macOS, stopping a native process whose leader had just exited no longer reports `failed to stop the process group`: the system refuses to signal a leader that is exiting or not yet reaped, and that refusal is now checked against the group itself, watched for up to 5 s, so a stop fails only when a process is still running in it. The error now also carries the reason the system gave. A hurried teardown (second Ctrl-C) no longer exits non-zero with nothing left running (#491).
@@ -32,13 +38,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `lightshuttle down --volumes` (`-v`) deletes the data volumes LightShuttle created for the project's managed resources, and the generated passwords remembered for those resources in `.lightshuttle/<project>/generated-secrets.json`; the passwords of resources whose data lives in a volume that was not deleted (a named or bind volume of your own) are kept. When a removal fails, the command still removes the other volumes, announces and erases the passwords of every volume it removed, then reports the first error (#482). `DockerRuntime::list_managed_volumes`, `DockerRuntime::remove_volume`, `HostRuntime::discard_managed_volumes`, `FileGeneratedSecretStore::erase`, `FileGeneratedSecretStore::erase_resources` and `resources_of_managed_volumes` are additive.
 - `lightshuttle_spec::MANAGED_VOLUME_PREFIX`, the prefix (`lightshuttle.`) of every data volume LightShuttle creates for a managed resource, so a tool can tell those volumes from its own, and `lightshuttle_spec::managed_volume_name`, the name of the data volume of a resource (#482).
 - `.lightshuttle/.gitignore`, containing `*`, is now written when the state directory is created, unless one already exists: the directory holds the generated passwords in clear text and must not be committed. `lightshuttle_runtime::ensure_state_directory` and `DiscardedVolumes` are additive (#482).
-- `GeneratedSecretStore`, `InMemoryGeneratedSecretStore` and `FileGeneratedSecretStore` in `lightshuttle-runtime`, and `LifecycleManager::with_generated_secret_store` to choose where generated passwords are remembered.
-- `lightshuttle_runtime::ShutdownListener` and `ShutdownSignal`, `LifecycleManager::run_until_signal_with`, `run_until_signal_borrowing`, `stop_all_hurried`, `close_admission` and `is_admission_closed`. `run_until_signal` and `stop_all` keep their signatures. `MockRuntime` gained `stop_graces` and `hold_stop_of` for tests.
+- `GeneratedSecretStore`, `InMemoryGeneratedSecretStore` and `FileGeneratedSecretStore` in `lightshuttle-runtime`, `GeneratedPassword`, the value they hold, and `LifecycleManager::with_generated_secret_store` to choose where generated passwords are remembered.
+- `lightshuttle_runtime::ShutdownListener` and `ShutdownSignal`, `LifecycleManager::run_until_signal_with`, `run_until_signal_borrowing`, `stop_all_hurried`, `close_admission` and `is_admission_closed`. `run_until_signal` and `stop_all` keep their signatures. `LifecycleManager::runtime` borrows the runtime the manager drives. `MockRuntime` gained `stop_graces`, `hold_stop_of`, `suspend_after_create_of`, `block_thread_during_start_of` and `torn_down_networks` for tests.
 - `lightshuttle_runtime::SupervisorLock`, `SupervisorIdentity`, `SupervisorStatus` and `SupervisorLockError`, the per-project supervisor lock used by `up`. Additive: no existing type changed.
+- `lightshuttle_runtime::ManagedVolume`, a managed data volume with the project and resource its labels name, and `LABEL_MANAGED_VOLUME`, the label that marks it.
+- `RuntimeError` variants `ManagedVolumeOwnedByAnother`, `ManagedVolumeNotLabelled`, `RemoveVolume` and `GeneratedSecrets`. The enum is `#[non_exhaustive]`, so they are not a breaking change.
 
-### Documented
+### Documentation
 - A per-Dockerfile ignore file (`<dockerfile>.dockerignore`) is not honoured: only the root `.dockerignore` applies.
-- A resource that declares a healthcheck is now reported healthy only once the daemon reports `healthy`. `DockerRuntime::inspect` used to map a running container whose probe was still `starting` to `Running`, so `wait_healthy` returned at once and the dependents of a `postgres` resource started before `pg_isready` had passed. A container whose probe has not produced a result is now reported as `Starting`; `Running` means running with no probe. `MockRuntime` models the pending state too (#441).
 
 ## [0.6.0] - 2026-12-09
 
@@ -301,7 +308,8 @@ First public release. Ships a local development orchestrator able to read a Carg
 
 This is the first published version, so no upgrade path applies.
 
-[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/nubster-opensources/lightshuttle/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.6.1
 [0.6.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.6.0
 [0.5.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/nubster-opensources/lightshuttle/releases/tag/v0.4.0

@@ -46,7 +46,10 @@ pub struct PostgresConfig {
     pub user: Option<String>,
 
     /// Superuser password. The runtime generates a random password when
-    /// this is unset and exposes it via `${resources.name.password}`.
+    /// this is unset and exposes it via `${resources.name.password}`. It is
+    /// kept across restarts and, unless `volume` is `false`, remembered in
+    /// clear text in `.lightshuttle/<project>/generated-secrets.json` for
+    /// the next `up`. `down --volumes` erases it with the managed volume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 

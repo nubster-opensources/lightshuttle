@@ -25,7 +25,7 @@ Confirm the install:
 
 ```sh
 $ lightshuttle --version
-lightshuttle 0.6.0
+lightshuttle 0.6.1
 ```
 
 ## Quick start

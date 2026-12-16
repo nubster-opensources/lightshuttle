@@ -58,7 +58,7 @@ Cargo compiles the binary in release mode and drops it in
 
 ```sh
 $ lightshuttle --version
-lightshuttle 0.6.0
+lightshuttle 0.6.1
 ```
 
 If `lightshuttle` is not found, make sure `~/.cargo/bin` is on your
@@ -156,7 +156,7 @@ lightshuttle %*
 
 ```sh
 $ lsh --version
-lightshuttle 0.6.0
+lightshuttle 0.6.1
 ```
 
 If anything in this tutorial reads `lightshuttle`, you can substitute

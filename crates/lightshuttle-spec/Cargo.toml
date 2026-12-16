@@ -24,7 +24,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 openapi = ["dep:utoipa"]
 
 [dependencies]
-lightshuttle-manifest = { version = "0.6.0", path = "../lightshuttle-manifest" }
+lightshuttle-manifest = { version = "0.6.1", path = "../lightshuttle-manifest" }
 indexmap.workspace = true
 serde.workspace = true
 thiserror.workspace = true
