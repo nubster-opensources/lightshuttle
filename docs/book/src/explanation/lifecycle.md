@@ -31,8 +31,9 @@ exactly what the lifecycle is designed to remove.
 So the runtime gates on readiness, not on existence. A resource is ready, and
 only then unblocks its dependents, when:
 
-- its healthcheck succeeds, if one is defined; or
-- its container reports a `running` state, if none is defined.
+- its healthcheck succeeds, if one is defined, in the manifest or by a
+  `HEALTHCHECK` in the image; or
+- its container reports a `running` state, if neither defines one.
 
 A native `process` resource has no healthcheck: it is ready once it runs,
 and it stays `running`, never reported as healthy. A process is a

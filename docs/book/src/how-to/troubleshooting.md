@@ -94,8 +94,10 @@ Error: resource `db` healthcheck timed out after 25s
 
 **Cause.** The resource started but its healthcheck never passed inside
 the allotted time. Common reasons: the database is still initialising on
-a slow first run, the container is crash-looping, or a custom
-`healthcheck` probes the wrong command or port.
+a slow first run, the container is crash-looping, a custom
+`healthcheck` probes the wrong command or port, or the image ships its own
+`HEALTHCHECK` that does not pass in your setup (see
+[Override the healthcheck of an image](dependencies-and-health.md#override-the-healthcheck-of-an-image)).
 
 **Remedy.** Look at the resource's own logs first:
 

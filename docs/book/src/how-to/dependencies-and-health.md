@@ -63,8 +63,9 @@ Explicit and implicit dependencies are merged and de-duplicated, so adding
 
 A resource is *ready*, and therefore unblocks its dependents, when:
 
-- its healthcheck succeeds, if one is defined; or
-- the container reports a `running` state, if no healthcheck is defined.
+- its healthcheck succeeds, if one is defined, in the manifest or by a
+  `HEALTHCHECK` in the image; or
+- the container reports a `running` state, if neither defines one.
 
 A native `process` resource has no `healthcheck` field. It counts as ready
 once it is running, and any exit of the process, whatever its status
@@ -99,6 +100,24 @@ readiness. The fields mirror Docker Compose:
   marked unhealthy; it defaults to `5`.
 - `start_period` is a grace window after start during which failures are
   not counted, so a slow boot does not trip the check.
+
+## Override the healthcheck of an image
+
+Some images ship their own `HEALTHCHECK`. LightShuttle waits for it as it
+does for one you declare, for up to 60 seconds, then fails the resource. If
+that probe is slow, or checks something your setup does not provide, declare
+a `healthcheck` on the resource: it replaces the one of the image and sets
+its own time budget. To be ready as soon as the container runs, turn the
+probe off:
+
+```yaml
+      healthcheck:
+        test: ["NONE"]
+```
+
+`NONE` applies to `lightshuttle up` and to the Compose export. The
+Kubernetes and Helm exports do not recognise it: declare a real probe on a
+resource you export to them.
 
 ## Let `validate` catch wiring mistakes
 

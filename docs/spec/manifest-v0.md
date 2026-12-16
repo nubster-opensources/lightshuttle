@@ -534,6 +534,11 @@ The same parser serves validation, `up` and `export`, so a duration accepted by
 and a positive value shorter than one nanosecond, are both reported rather than
 silently saturated or zeroed.
 
+When the manifest declares no `healthcheck`, a `HEALTHCHECK` shipped by the
+image applies, and the resource has 60 seconds to pass it. A declared
+`healthcheck` replaces it, and `test: ["NONE"]` turns it off. The Kubernetes
+and Helm exports do not recognise `NONE`.
+
 ## Dependencies and ordering
 
 Dependencies between resources are declared in two ways:
@@ -553,8 +558,8 @@ The orchestrator starts resources in topological order. Independent
 branches **MAY** start in parallel. A resource **MUST** be considered
 ready before any dependent resource starts. Readiness is decided by:
 
-- A successful healthcheck if one is defined.
-- The container reporting a `running` state if no healthcheck is defined.
+- A successful healthcheck if one is defined, in the manifest or by the image.
+- The container reporting a `running` state if neither defines one.
 
 Shutdown follows the reverse order.
 
@@ -645,10 +650,11 @@ documents the default behaviour.
 For every resource, the default startup policy is `wait_for_health`:
 
 1. The resource is started.
-2. If a `healthcheck` is defined, the orchestrator waits for the
-   first successful check before considering the resource ready.
-3. If no `healthcheck` is defined, the resource is considered ready
-   as soon as the container reports a `running` state.
+2. If a `healthcheck` is defined, in the manifest or by the image, the
+   orchestrator waits for the first successful check before considering the
+   resource ready.
+3. If neither defines one, the resource is considered ready as soon as the
+   container reports a `running` state.
 
 Dependent resources **MUST NOT** start before their dependencies are
 ready.

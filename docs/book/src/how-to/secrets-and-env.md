@@ -184,6 +184,13 @@ exported Compose file, Kubernetes manifest and Helm chart, the pod spec
 served by the cluster API, and your repository all stay free of the
 plain-text password.
 
+One local file does hold a password in clear text: when a `postgres` resource
+declares no `password`, the generated one is remembered in
+`.lightshuttle/<project>/generated-secrets.json`, so the next `up` can open
+the same data. LightShuttle keeps that directory out of git by writing a
+`.lightshuttle/.gitignore` that ignores everything in it. It never overwrites
+one you wrote yourself: if you have one, make sure it ignores that file.
+
 ### A credential travels with the value, not with the key name
 
 You do not have to declare such a key under `secrets:` for it to be

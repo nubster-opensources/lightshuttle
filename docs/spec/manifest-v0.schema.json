@@ -710,7 +710,7 @@
           ]
         },
         "password": {
-          "description": "Superuser password. The runtime generates a random password when\nthis is unset and exposes it via `${resources.name.password}`.",
+          "description": "Superuser password. The runtime generates a random password when\nthis is unset and exposes it via `${resources.name.password}`. It is\nkept across restarts and, unless `volume` is `false`, remembered in\nclear text in `.lightshuttle/<project>/generated-secrets.json` for\nthe next `up`. `down --volumes` erases it with the managed volume.",
           "type": [
             "string",
             "null"
