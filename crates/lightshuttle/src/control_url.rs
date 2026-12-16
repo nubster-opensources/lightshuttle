@@ -23,7 +23,7 @@ fn path_at(cwd: &Path) -> PathBuf {
 pub(crate) fn write(cwd: &Path, url: &str) -> io::Result<PathBuf> {
     let path = path_at(cwd);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        lightshuttle_runtime::ensure_state_directory(parent)?;
     }
     let mut contents = String::with_capacity(url.len() + 1);
     contents.push_str(url);

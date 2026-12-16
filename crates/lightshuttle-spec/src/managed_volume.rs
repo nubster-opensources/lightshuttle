@@ -1,16 +1,14 @@
 //! Naming of the data volume LightShuttle manages for a resource.
 
 /// Prefix of every volume the runtime creates for a managed resource.
-pub const MANAGED_VOLUME_PREFIX: &str = "lightshuttle_";
+pub const MANAGED_VOLUME_PREFIX: &str = "lightshuttle.";
 
 /// Deterministic name of the data volume of a managed resource:
-/// `lightshuttle_<project>_<resource>_data`.
-///
-/// The prefix keeps the name apart from a volume another tool created, and
-/// the project keeps two stacks apart, since a named volume is global to the
-/// daemon.
-pub(crate) fn managed_volume_name(project: &str, resource: &str) -> String {
-    format!("{MANAGED_VOLUME_PREFIX}{project}_{resource}_data")
+/// `lightshuttle.<project>.<resource>.data`. The dot cannot appear in a
+/// project or resource name, so two resources never share a name.
+#[must_use]
+pub fn managed_volume_name(project: &str, resource: &str) -> String {
+    format!("{MANAGED_VOLUME_PREFIX}{project}.{resource}.data")
 }
 
 #[cfg(test)]
@@ -46,6 +44,15 @@ mod tests {
     }
 
     #[test]
+    fn managed_volume_names_never_collide_across_projects() {
+        assert_ne!(
+            managed_volume_name("a_b", "c"),
+            managed_volume_name("a", "b_c")
+        );
+        assert_eq!(managed_volume_name("p", "db"), "lightshuttle.p.db.data");
+    }
+
+    #[test]
     fn managed_volume_name_is_deterministic_and_project_scoped() {
         assert_eq!(
             managed_volume_name("p", "db"),
@@ -55,14 +62,14 @@ mod tests {
             managed_volume_name("p", "db"),
             managed_volume_name("q", "db")
         );
-        assert_eq!(managed_volume_name("p", "db"), "lightshuttle_p_db_data");
+        assert_eq!(managed_volume_name("p", "db"), "lightshuttle.p.db.data");
     }
 
     #[test]
     fn postgres_without_volume_binds_the_managed_named_volume() {
         let kind = manifest("    postgres:\n      version: '16'\n");
         let (source, target) = only_binding(&kind);
-        assert_eq!(named(source), "lightshuttle_p_db_data");
+        assert_eq!(named(source), "lightshuttle.p.db.data");
         assert_eq!(target, POSTGRES_TARGET);
     }
 
@@ -74,14 +81,14 @@ mod tests {
             named(only_binding(&unset).0),
             named(only_binding(&explicit).0)
         );
-        assert_eq!(named(only_binding(&explicit).0), "lightshuttle_p_db_data");
+        assert_eq!(named(only_binding(&explicit).0), "lightshuttle.p.db.data");
     }
 
     #[test]
     fn redis_without_volume_binds_the_managed_named_volume() {
         let kind = manifest("    redis:\n      version: '7'\n");
         let (source, target) = only_binding(&kind);
-        assert_eq!(named(source), "lightshuttle_p_db_data");
+        assert_eq!(named(source), "lightshuttle.p.db.data");
         assert_eq!(target, "/data");
     }
 
@@ -107,6 +114,6 @@ mod tests {
         let first = named(only_binding(&kind).0);
         let second = named(only_binding(&kind).0);
         assert_eq!(first, second);
-        assert_eq!(first, "lightshuttle_p_db_data");
+        assert_eq!(first, "lightshuttle.p.db.data");
     }
 }

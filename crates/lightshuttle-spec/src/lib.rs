@@ -65,7 +65,7 @@ pub use crate::consumer::{
 };
 pub use crate::error::{Result, SpecError};
 pub use crate::generated_secret::pin_generated_secrets;
-pub use crate::managed_volume::MANAGED_VOLUME_PREFIX;
+pub use crate::managed_volume::{MANAGED_VOLUME_PREFIX, managed_volume_name};
 pub use crate::process_spec::ProcessSpec;
 pub use crate::published_address::{PublishedAddress, published_addresses};
 pub use crate::resource_spec::ResourceSpec;

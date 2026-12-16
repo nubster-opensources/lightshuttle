@@ -206,7 +206,8 @@ Volume persistence specification for a managed resource.
 
 Three forms are accepted in the manifest:
 
-- `true` (default): the runtime provisions an auto-named volume.
+- `true` (default): the runtime provisions the managed named volume
+  `lightshuttle.<project>.<resource>.data`.
 - `false`: no volume; the container data directory is ephemeral and lost
   when `lightshuttle down` removes the container.
 - A string such as `"my-db-data"`: an explicitly named volume,
