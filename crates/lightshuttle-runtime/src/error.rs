@@ -169,7 +169,7 @@ pub enum RuntimeError {
     },
 
     /// A process group could not be signalled, or did not end.
-    #[error("failed to stop the process group led by {pid}")]
+    #[error("failed to stop the process group led by {pid}: {reason}")]
     ProcessStop {
         /// Process number of the group leader.
         pid: u32,
