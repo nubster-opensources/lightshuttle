@@ -140,10 +140,22 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             // does not run on a half-stopped resource. No operation holds one
             // lock while waiting for another, so this wait cannot deadlock.
             let _guard = Arc::clone(&handle.operation_lock).lock_owned().await;
-            let is_running = self
-                .status_of(&dependant)
-                .is_ok_and(|status| status.is_ready());
-            if !is_running {
+            let status = self.status_of(&dependant);
+            if matches!(status, Ok(NodeStatus::Pending | NodeStatus::Starting)) {
+                // Mid-start: it may already have rendered the stale port, and
+                // nothing here can cancel its task. It is marked, failed now,
+                // and its start abandons itself before publishing anything.
+                handle.mark_stale(reason.clone());
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: reason.clone(),
+                });
+                let _ = self.event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: dependant,
+                    error: reason.clone(),
+                });
+                continue;
+            }
+            if !status.is_ok_and(|status| status.is_ready()) {
                 continue;
             }
             match self
@@ -240,6 +252,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .ok_or_else(|| LifecycleError::ResourceNotFound(name.to_owned()))?;
 
         *lock_ignoring_poison(&handle.exit_code) = None;
+        *lock_ignoring_poison(&handle.stale_reason) = None;
         // Reset to Pending so `start_one` drives the full cycle and the
         // resource reads as being started while it waits for its
         // dependencies.

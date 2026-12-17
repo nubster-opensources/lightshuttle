@@ -79,8 +79,19 @@ async fn a_fork_process_reaches_its_own_collector() {
     let runtime = MockRuntime::new();
     runtime.publish_port_of(COLLECTOR_CONTAINER, 4317, PUBLISHED_FOR_THE_FORK);
 
+    let observer = runtime.clone();
     let env = started_process_env(&manifest, scope, runtime).await;
 
+    let collector = observer
+        .started_specs()
+        .into_iter()
+        .find(|spec| spec.name == COLLECTOR_CONTAINER)
+        .expect("the collector of the fork started");
+    assert_eq!(collector.ports.len(), 1);
+    assert_eq!(
+        collector.ports[0].host_port, 0,
+        "a fork asks the daemon for a free host port, never the well-known one"
+    );
     assert_eq!(
         env[OTEL_ENDPOINT],
         format!("http://127.0.0.1:{PUBLISHED_FOR_THE_FORK}")

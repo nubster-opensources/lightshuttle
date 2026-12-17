@@ -801,6 +801,76 @@ mod restart {
         assert_eq!(view.status, ResourceStatus::Failed);
     }
 
+    /// A dependant started by a boot task holds no lock and may have rendered
+    /// the old port already. It must end failed and never reach running.
+    #[tokio::test]
+    async fn a_restart_that_loses_its_port_fails_a_dependant_that_is_still_starting() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+        runtime.delay_start_of("shop.k_api", Duration::from_millis(1500));
+        let observer = runtime.clone();
+        let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+        let manager = Arc::new(manager);
+        let handle = ManagerHandle::new(Arc::clone(&manager));
+        let boot = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move { manager.start_all().await })
+        };
+        let in_flight = async {
+            loop {
+                let api = handle.get("api").await.expect("api is known");
+                let db = handle.get("db").await.expect("db is known");
+                if api.status == ResourceStatus::Starting && db.healthy {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), in_flight)
+            .await
+            .expect("api is held in starting while db is healthy");
+        observer.hold_host_port(PUBLISHED_BY_THE_DAEMON);
+
+        let sampler = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..400 {
+                    if let Ok(view) = handle.get("api").await {
+                        seen.push(view.status);
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                seen
+            })
+        };
+        manager
+            .restart_one("db")
+            .await
+            .expect_err("the port is gone, so is the restart");
+        let _ = boot.await.expect("the boot task joins");
+        let seen = sampler.await.expect("the sampler joins");
+
+        let first_failed = seen
+            .iter()
+            .position(|status| *status == ResourceStatus::Failed)
+            .expect("api is observed failed");
+        assert!(
+            seen[first_failed..]
+                .iter()
+                .all(|status| *status != ResourceStatus::Running),
+            "api must never run again once it failed: {seen:?}"
+        );
+        let view = handle.get("api").await.expect("api is known");
+        assert_ne!(view.status, ResourceStatus::Running, "{view:?}");
+        assert_eq!(view.status, ResourceStatus::Failed, "{view:?}");
+        assert!(
+            view.last_error
+                .unwrap_or_default()
+                .contains("dependency `db` failed"),
+        );
+    }
+
     #[tokio::test]
     async fn the_primary_restart_is_unchanged() {
         let manifest = Manifest::parse(FORK_WITH_DEPENDANTS).expect("manifest parses");
