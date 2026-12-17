@@ -15,11 +15,12 @@
 mod common;
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::{
@@ -32,6 +33,9 @@ const HEALTH_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Upper bound on the cleanup of an instance when its owner is dropped.
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Upper bound on one Docker CLI call that only reads.
+const CALL_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Grace window for teardown.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -77,39 +81,76 @@ impl InstancesCleanup {
 
 impl Drop for InstancesCleanup {
     fn drop(&mut self) {
+        // One budget for the whole cleanup: a daemon that stopped answering
+        // must cost a bounded wait, never a hung test run.
+        let deadline = Instant::now() + CLEANUP_DEADLINE;
         for name in &self.effective_names {
             let filter = format!("label=lightshuttle.project={name}");
-            for id in docker_lines(&["ps", "-aq", "--filter", &filter]) {
-                let _ = Command::new("docker")
-                    .args(["rm", "-f", "-v", &id])
-                    .output();
+            for id in docker_lines_within(&["ps", "-aq", "--filter", &filter], deadline) {
+                let _ = docker_within(&["rm", "-f", "-v", &id], deadline);
             }
-            for id in docker_lines(&["network", "ls", "-q", "--filter", &filter]) {
-                let _ = Command::new("docker").args(["network", "rm", &id]).output();
+            for id in docker_lines_within(&["network", "ls", "-q", "--filter", &filter], deadline) {
+                let _ = docker_within(&["network", "rm", &id], deadline);
             }
-            for volume in docker_lines(&["volume", "ls", "-q", "--filter", &filter]) {
-                let _ = Command::new("docker")
-                    .args(["volume", "rm", "-f", &volume])
-                    .output();
+            for volume in
+                docker_lines_within(&["volume", "ls", "-q", "--filter", &filter], deadline)
+            {
+                let _ = docker_within(&["volume", "rm", "-f", &volume], deadline);
             }
         }
     }
 }
 
-/// The non-empty lines the Docker CLI prints for `args`.
-fn docker_lines(args: &[&str]) -> Vec<String> {
-    Command::new("docker")
+/// Runs the Docker CLI with `args` and returns what it printed on its standard
+/// output, or `None` when it could not be run, failed to start or did not end
+/// before `deadline`. A process still running at the deadline is killed.
+fn docker_within(args: &[&str], deadline: Instant) -> Option<String> {
+    let mut child = Command::new("docker")
         .args(args)
-        .output()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let text = reader.join().ok()?;
+    ended.map(|_| text)
+}
+
+/// The non-empty lines the Docker CLI prints for `args`, within `deadline`.
+fn docker_lines_within(args: &[&str], deadline: Instant) -> Vec<String> {
+    docker_within(args, deadline)
+        .map(|text| {
+            text.lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .map(str::to_owned)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The non-empty lines the Docker CLI prints for `args`.
+fn docker_lines(args: &[&str]) -> Vec<String> {
+    docker_lines_within(args, Instant::now() + CALL_DEADLINE)
 }
 
 /// Names of the containers labelled as belonging to `effective_name`, running
@@ -671,8 +712,9 @@ struct AlienCleanup {
 
 impl Drop for AlienCleanup {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", "-v", &self.name])
-            .output();
+        let _ = docker_within(
+            &["rm", "-f", "-v", &self.name],
+            Instant::now() + CLEANUP_DEADLINE,
+        );
     }
 }

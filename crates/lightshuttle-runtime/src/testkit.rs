@@ -97,6 +97,17 @@ pub struct MockRuntime {
     published: Arc<Mutex<HashMap<String, Vec<PublishedPort>>>>,
     published_ports_calls: Arc<Mutex<usize>>,
     held_host_ports: Arc<Mutex<Vec<u16>>>,
+    removed_scopes: Arc<Mutex<Vec<(String, String)>>>,
+    health_failures: Arc<Mutex<HashMap<String, HealthFailure>>>,
+}
+
+/// How a process of a fork fails the wait for its reserved port.
+#[derive(Clone, Copy)]
+enum HealthFailure {
+    /// The process runs but listens on another port.
+    NotListening { port: u16 },
+    /// The process ended while waited for.
+    ExitedOnReservedPort { port: u16, exit_code: Option<i32> },
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -156,6 +167,8 @@ impl MockRuntime {
             published: Arc::new(Mutex::new(HashMap::new())),
             published_ports_calls: Arc::new(Mutex::new(0)),
             held_host_ports: Arc::new(Mutex::new(Vec::new())),
+            removed_scopes: Arc::new(Mutex::new(Vec::new())),
+            health_failures: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -321,6 +334,45 @@ impl MockRuntime {
     /// free port for it.
     pub fn hold_host_port(&self, host_port: u16) {
         lock_ignoring_poison(&self.held_host_ports).push(host_port);
+    }
+
+    /// Makes the wait for the container named `name` fail as a process of a
+    /// fork does that runs but listens on a port other than `port`, the one
+    /// reserved for it. The process is left running.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn fail_health_not_listening(&self, name: &str, port: u16) {
+        lock_ignoring_poison(&self.health_failures)
+            .insert(name.to_owned(), HealthFailure::NotListening { port });
+    }
+
+    /// Makes the container named `name` end, as a process of a fork does that
+    /// fails to bind the port reserved for it: the wait for it reports that it
+    /// ended on `port`, and it reads as stopped with `exit_code` afterwards.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn fail_health_exited_on_reserved_port(
+        &self,
+        name: &str,
+        port: u16,
+        exit_code: Option<i32>,
+    ) {
+        lock_ignoring_poison(&self.health_failures).insert(
+            name.to_owned(),
+            HealthFailure::ExitedOnReservedPort { port, exit_code },
+        );
+    }
+
+    /// The `(container name, effective project name)` of every removal this
+    /// runtime was asked for, in order, including removals of a container that
+    /// does not exist.
+    ///
+    /// The effective project name is the one of the scope the removal was
+    /// issued for, so a test can tell the removal of a fork from the one of the
+    /// primary instance.
+    #[must_use]
+    pub fn removal_scopes(&self) -> Vec<(String, String)> {
+        lock_ignoring_poison(&self.removed_scopes).clone()
     }
 
     /// How many times [`ResourceRuntime::published_ports`] was called.
@@ -587,7 +639,8 @@ impl ResourceRuntime for MockRuntime {
         Ok(())
     }
 
-    async fn remove(&self, name: &str, _scope: &InstanceScope) -> Result<(), RuntimeError> {
+    async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.removed_scopes).push((name.to_owned(), scope.effective_name()));
         let removed = lock_ignoring_poison(&self.state)
             .remove(&format!("mock-{name}"))
             .is_some();
@@ -616,6 +669,27 @@ impl ResourceRuntime for MockRuntime {
             {
                 let mut state = lock_ignoring_poison(&self.state);
                 if let Some(c) = state.get_mut(id.as_str()) {
+                    let scripted = lock_ignoring_poison(&self.health_failures)
+                        .get(&c.name)
+                        .copied();
+                    match scripted {
+                        Some(HealthFailure::NotListening { port }) => {
+                            return Err(RuntimeError::ProcessNotListening {
+                                resource: c.name.clone(),
+                                port,
+                            });
+                        }
+                        Some(HealthFailure::ExitedOnReservedPort { port, exit_code }) => {
+                            c.status = ContainerStatus::Stopped { exit_code };
+                            lock_ignoring_poison(&self.exits).insert(c.name.clone(), exit_code);
+                            return Err(RuntimeError::ProcessExitedOnReservedPort {
+                                resource: c.name.clone(),
+                                exit_code,
+                                port,
+                            });
+                        }
+                        None => {}
+                    }
                     if let ContainerStatus::Stopped { exit_code } = c.status {
                         return Err(RuntimeError::InvalidSpec(format!(
                             "container `{id}` exited with code {exit_code:?} before becoming healthy"
