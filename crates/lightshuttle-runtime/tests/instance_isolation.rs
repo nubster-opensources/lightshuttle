@@ -30,6 +30,9 @@ use lightshuttle_runtime::{
 /// Generous deadline covering a cold image pull plus the first healthchecks.
 const HEALTH_DEADLINE: Duration = Duration::from_secs(180);
 
+/// Upper bound on the cleanup of an instance when its owner is dropped.
+const CLEANUP_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Grace window for teardown.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 
@@ -185,16 +188,26 @@ struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            eprintln!("cleanup: no runtime to stop the instance on; relying on the label guard");
+            return;
+        };
+        if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+            eprintln!("cleanup: runtime cannot block; relying on the label guard");
+            return;
+        }
         let manager = Arc::clone(&self.manager);
-        let _ = std::thread::spawn(move || {
-            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                let _ = runtime.block_on(manager.stop_all(STOP_GRACE));
+        tokio::task::block_in_place(|| {
+            let stopped = handle.block_on(tokio::time::timeout(
+                CLEANUP_DEADLINE,
+                manager.stop_all(STOP_GRACE),
+            ));
+            if stopped.is_err() {
+                eprintln!(
+                    "cleanup: stopping the instance took over {CLEANUP_DEADLINE:?}; relying on the label guard"
+                );
             }
-        })
-        .join();
+        });
     }
 }
 
@@ -326,7 +339,7 @@ resources:
 
 /// The primary and two forks of one manifest start together, all healthy,
 /// and share no container name and no host port.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a running Docker daemon"]
 async fn two_forks_and_the_primary_run_side_by_side_healthy() {
     if !common::docker_available() {
@@ -432,7 +445,7 @@ async fn two_forks_and_the_primary_run_side_by_side_healthy() {
 
 /// Tearing the primary down sweeps its own containers and nothing else: both
 /// forks keep running, healthy, on their own network.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a running Docker daemon"]
 async fn tearing_down_the_primary_leaves_every_fork_running() {
     if !common::docker_available() {
@@ -521,7 +534,7 @@ async fn tearing_down_the_primary_leaves_every_fork_running() {
 
 /// A native process of a fork consuming a container of the fork is given the
 /// real published port of that container, and really connects to it.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a running Docker daemon"]
 async fn a_process_consuming_a_forked_container_gets_the_real_port() {
     if !common::docker_available() {
@@ -583,7 +596,7 @@ async fn a_process_consuming_a_forked_container_gets_the_real_port() {
 
 /// A container that already carries the name a fork wants, but belongs to
 /// another instance, is refused and left exactly as it was.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a running Docker daemon"]
 async fn a_container_of_another_instance_is_never_removed() {
     if !common::docker_available() {
