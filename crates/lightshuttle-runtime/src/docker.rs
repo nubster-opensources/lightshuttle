@@ -325,6 +325,23 @@ impl DockerRuntime {
     }
 }
 
+/// The resource a listed volume stands for, when it is a managed volume of
+/// the instance `scope` describes.
+///
+/// The label filter of the daemon is not the whole guard: a volume is the
+/// instance's only when its name is the one the instance derives for the
+/// resource its label names. That equality is what keeps a fork from adopting
+/// a volume of the primary, and the primary from adopting one of a fork, even
+/// if a label were copied onto the wrong volume.
+fn owned_volume_resource(
+    scope: &InstanceScope,
+    name: &str,
+    labels: &HashMap<String, String>,
+) -> Option<String> {
+    let resource = labels.get(LABEL_RESOURCE)?;
+    (name == scope.managed_volume_name(resource)).then(|| resource.clone())
+}
+
 /// Build the Docker network name for an instance.
 ///
 /// Derived from the effective name through the canonical DNS normalisation,
@@ -1078,8 +1095,8 @@ impl DockerRuntime {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|volume| {
-                let resource = volume.labels.get(LABEL_RESOURCE)?.clone();
-                (volume.name == scope.managed_volume_name(&resource)).then(|| ManagedVolume {
+                let resource = owned_volume_resource(scope, &volume.name, &volume.labels)?;
+                Some(ManagedVolume {
                     name: volume.name,
                     project: project.clone(),
                     resource,
@@ -1164,8 +1181,9 @@ impl DockerRuntime {
 mod tests {
     use super::resources_of_managed_volumes;
     use super::{
-        LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
-        local_image_reference, network_name, resolve_arguments, split_image_ref,
+        LABEL_PROJECT, LABEL_RESOURCE, PortBinding, build_host_config, ensure_network_ownership,
+        is_image_missing, local_image_reference, network_name, owned_volume_resource,
+        resolve_arguments, split_image_ref,
     };
     use crate::managed_volume::ManagedVolume;
     use lightshuttle_spec::{Argument, InstanceKey, InstanceScope};
@@ -1173,6 +1191,64 @@ mod tests {
     use std::path::PathBuf;
 
     const TEST_ALIAS: &str = "host.docker.internal:172.18.0.1";
+
+    fn volume_labels(resource: &str) -> HashMap<String, String> {
+        HashMap::from([(LABEL_RESOURCE.to_owned(), resource.to_owned())])
+    }
+
+    fn fork_scope(project: &str, key: &str) -> InstanceScope {
+        let key = InstanceKey::parse(key).expect("valid key");
+        InstanceScope::keyed(project, key, PathBuf::from("/work/tree"))
+    }
+
+    #[test]
+    fn each_instance_accepts_its_own_managed_volume() {
+        let primary = InstanceScope::primary("shop");
+        let fork = fork_scope("shop", "k");
+
+        assert_eq!(
+            owned_volume_resource(&primary, "lightshuttle.shop.db.data", &volume_labels("db")),
+            Some("db".to_owned())
+        );
+        assert_eq!(
+            owned_volume_resource(&fork, "lightshuttle.shop.k.db.data", &volume_labels("db")),
+            Some("db".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_primary_never_accepts_a_volume_of_a_fork() {
+        let primary = InstanceScope::primary("shop");
+
+        assert_eq!(
+            owned_volume_resource(
+                &primary,
+                "lightshuttle.shop.k.db.data",
+                &volume_labels("db")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fork_never_accepts_a_volume_of_the_primary() {
+        let fork = fork_scope("shop", "k");
+
+        assert_eq!(
+            owned_volume_resource(&fork, "lightshuttle.shop.db.data", &volume_labels("db")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_volume_without_a_resource_label_is_never_accepted() {
+        let primary = InstanceScope::primary("shop");
+
+        assert_eq!(
+            owned_volume_resource(&primary, "lightshuttle.shop.db.data", &HashMap::new()),
+            None
+        );
+    }
 
     #[test]
     fn missing_image_status_is_detected() {
