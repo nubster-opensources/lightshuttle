@@ -628,6 +628,8 @@ impl ResourceRuntime for MockRuntime {
                         c.status = ContainerStatus::Healthy;
                         return Ok(());
                     }
+                } else {
+                    return Err(RuntimeError::NotFound(id.as_str().to_owned()));
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

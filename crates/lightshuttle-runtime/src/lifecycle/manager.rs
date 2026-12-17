@@ -119,11 +119,24 @@ struct NodeHandle {
     /// exactly them. Empty for the primary instance, which reads nothing back,
     /// and once the run is forgotten.
     held_ports: Arc<Mutex<Vec<PortBinding>>>,
-    /// Why the run being started must not go on: a dependency lost the port
-    /// this run already rendered into its environment. Set while a start is in
-    /// flight, read by the start before each status it publishes, cleared when
-    /// a new start begins.
-    stale_reason: Arc<Mutex<Option<String>>>,
+    /// Which starts of this resource must not go on: a dependency lost the
+    /// port they rendered into their environment. Every start takes a ticket
+    /// when it begins and reads the verdict before each status it publishes.
+    tickets: Arc<Mutex<StartTickets>>,
+}
+
+/// The tickets handed to the starts of one resource, and which of them a
+/// dependency has since made stale.
+///
+/// A ticket is stale for good: a newer start never revives an older one.
+#[derive(Debug, Default)]
+struct StartTickets {
+    /// The last ticket handed out.
+    last: u64,
+    /// Every ticket up to this one is stale.
+    stale_up_to: u64,
+    /// Why they are stale.
+    reason: String,
 }
 
 impl NodeHandle {
@@ -135,14 +148,30 @@ impl NodeHandle {
         }
     }
 
-    /// Marks the start in flight as wired to a port nobody holds any more.
-    fn mark_stale(&self, reason: String) {
-        *lock_ignoring_poison(&self.stale_reason) = Some(reason);
+    /// Takes the ticket of a start that is beginning.
+    fn begin_start(&self) -> u64 {
+        let mut tickets = lock_ignoring_poison(&self.tickets);
+        tickets.last += 1;
+        tickets.last
     }
 
-    /// The reason the start in flight must be abandoned, if one was marked.
-    fn stale_reason(&self) -> Option<String> {
-        lock_ignoring_poison(&self.stale_reason).clone()
+    /// Marks every start begun so far as wired to a port nobody holds any
+    /// more. Starts that begin later are not affected.
+    fn mark_stale(&self, reason: String) {
+        let mut tickets = lock_ignoring_poison(&self.tickets);
+        tickets.stale_up_to = tickets.last;
+        tickets.reason = reason;
+    }
+
+    /// Whether the start holding `ticket` must be abandoned, and why.
+    fn stale_reason(&self, ticket: u64) -> Option<String> {
+        let tickets = lock_ignoring_poison(&self.tickets);
+        (ticket <= tickets.stale_up_to).then(|| tickets.reason.clone())
+    }
+
+    /// Whether no start has begun since the one holding `ticket`.
+    fn is_latest_start(&self, ticket: u64) -> bool {
+        lock_ignoring_poison(&self.tickets).last == ticket
     }
 
     /// Withdraws what the current run published (start instant, addresses,
@@ -258,7 +287,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     exit_code: Arc::new(Mutex::new(None)),
                     exit_watcher: Arc::new(Mutex::new(None)),
                     held_ports: Arc::new(Mutex::new(Vec::new())),
-                    stale_reason: Arc::new(Mutex::new(None)),
+                    tickets: Arc::new(Mutex::new(StartTickets::default())),
                 },
             );
         }
@@ -691,6 +720,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     start_mode: StartMode,
     pinned_ports: Vec<PortBinding>,
 ) -> Result<(), LifecycleError> {
+    let ticket = handle.begin_start();
     // 1. Wait for every dependency to be ready and to have published its
     //    outputs, failing as soon as one fails or stops. Rendering happens
     //    later, once, from the point of view of the resource being started.
@@ -782,8 +812,8 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // them. The primary pins nothing.
     pin_ports(&mut resolved_spec, &pinned_ports);
 
-    if let Some(reason) = handle.stale_reason() {
-        abandon_stale_start(&handle, &event_tx, &name, reason);
+    if handle.stale_reason(ticket).is_some() {
+        abandon_stale_start(&handle, ticket);
         return Ok(());
     }
 
@@ -866,9 +896,9 @@ async fn start_one<R: ResourceRuntime + 'static>(
         Vec::new()
     };
     lock_ignoring_poison(&handle.held_ports).clone_from(&published);
-    if let Some(reason) = handle.stale_reason() {
-        let _ = runtime.stop(&id, Duration::from_secs(10)).await;
-        abandon_stale_start(&handle, &event_tx, &name, reason);
+    if handle.stale_reason(ticket).is_some() {
+        stop_abandoned_run(runtime.as_ref(), &id, &name).await;
+        abandon_stale_start(&handle, ticket);
         return Ok(());
     }
     *lock_ignoring_poison(&handle.addresses) = published_addresses(&resolved_spec, bind_address);
@@ -885,18 +915,20 @@ async fn start_one<R: ResourceRuntime + 'static>(
             .and_then(|container| container.healthcheck.as_ref()),
     );
     let wait_span = info_span!("wait_healthy", resource = %name);
-    match runtime
+    let waited = runtime
         .wait_healthy(&id, budget)
         .instrument(wait_span)
-        .await
-    {
+        .await;
+    // Whatever the wait says, a run whose dependency lost its port is over:
+    // it was stopped and failed by that dependency, and what it reports now
+    // (healthy, or an error of the stop that ended it) is not its own news.
+    if handle.stale_reason(ticket).is_some() {
+        stop_abandoned_run(runtime.as_ref(), &id, &name).await;
+        abandon_stale_start(&handle, ticket);
+        return Ok(());
+    }
+    match waited {
         Ok(()) => {
-            if let Some(reason) = handle.stale_reason() {
-                let _ = runtime.stop(&id, Duration::from_secs(10)).await;
-                handle.withdraw_published();
-                abandon_stale_start(&handle, &event_tx, &name, reason);
-                return Ok(());
-            }
             let _ = handle.outputs_tx.send(Some(ResolvedDependency {
                 kind: resolved_kind,
                 scope: scope.clone(),
@@ -958,23 +990,25 @@ async fn start_one<R: ResourceRuntime + 'static>(
     }
 }
 
-/// Ends a start whose dependency lost the port it rendered: the resource is
-/// failed with the reason and never reaches running afterwards. It is not an
-/// error of the start: the failure belongs to the dependency, and a boot
-/// rollback must not take down the rest of the stack for it.
-fn abandon_stale_start(
-    handle: &NodeHandle,
-    event_tx: &broadcast::Sender<LifecycleEvent>,
-    name: &str,
-    reason: String,
-) {
-    let _ = handle.status_tx.send(NodeStatus::Failed {
-        reason: reason.clone(),
-    });
-    let _ = event_tx.send(LifecycleEvent::ResourceFailed {
-        name: name.to_owned(),
-        error: reason,
-    });
+/// Ends a start whose dependency lost the port it rendered. The failure was
+/// already published by whoever marked it stale, and it belongs to the
+/// dependency: no status or event is published here, and an error is not
+/// returned, so a boot rollback does not take down the rest of the stack.
+///
+/// What the run published is withdrawn, unless a newer start of the resource
+/// has begun: what is published then is that start's.
+fn abandon_stale_start(handle: &NodeHandle, ticket: u64) {
+    if handle.is_latest_start(ticket) {
+        handle.withdraw_published();
+    }
+}
+
+/// Stops the container of a run that is being abandoned, and says so when it
+/// cannot.
+async fn stop_abandoned_run<R: ResourceRuntime>(runtime: &R, id: &ResourceId, name: &str) {
+    if let Err(error) = runtime.stop(id, Duration::from_secs(10)).await {
+        warn!(resource = %name, %error, "could not stop a run abandoned after its dependency lost its port");
+    }
 }
 
 /// Asks `spec` for the host ports a previous run of it was published on.

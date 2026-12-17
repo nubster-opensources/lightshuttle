@@ -664,7 +664,9 @@ async fn the_primary_process_dependant_keeps_the_declared_port_and_reads_nothing
 mod restart {
     use std::sync::Arc;
 
-    use lightshuttle_runtime::{LifecycleHandle, ManagerHandle, ResourceStatus};
+    use lightshuttle_runtime::{
+        LifecycleHandle, ManagerHandle, Operation, ResourceStatus, StartScope,
+    };
 
     use super::*;
 
@@ -868,6 +870,124 @@ mod restart {
             view.last_error
                 .unwrap_or_default()
                 .contains("dependency `db` failed"),
+        );
+    }
+
+    /// Samples the status of `name` every few milliseconds for `ticks` ticks.
+    fn sample_status(
+        handle: &ManagerHandle<MockRuntime>,
+        name: &'static str,
+        ticks: u32,
+    ) -> tokio::task::JoinHandle<Vec<(ResourceStatus, bool)>> {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..ticks {
+                if let Ok(view) = handle.get(name).await {
+                    seen.push((view.status, view.healthy));
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            seen
+        })
+    }
+
+    /// A dependant already running, still inside its boot health wait, must
+    /// not turn healthy over the failure, nor roll the stack back.
+    #[tokio::test]
+    async fn a_restart_that_loses_its_port_fails_a_dependant_inside_its_health_wait() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+        runtime.healthy_after_of("shop.k_api", Duration::from_millis(1500));
+        let observer = runtime.clone();
+        let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+        let manager = Arc::new(manager);
+        let handle = ManagerHandle::new(Arc::clone(&manager));
+        let boot = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move { manager.start_all().await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let api = handle.get("api").await.expect("api is known");
+                let db = handle.get("db").await.expect("db is known");
+                if api.status == ResourceStatus::Running && db.healthy {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("api waits for its health while db is healthy");
+        observer.hold_host_port(PUBLISHED_BY_THE_DAEMON);
+
+        let sampler = sample_status(&handle, "api", 500);
+        manager
+            .restart_one("db")
+            .await
+            .expect_err("the port is gone, so is the restart");
+        let booted = boot.await.expect("the boot task joins");
+        let seen = sampler.await.expect("the sampler joins");
+
+        assert!(
+            booted.is_ok(),
+            "the dependant's failure must not roll the stack back: {booted:?}"
+        );
+        assert!(
+            seen.iter().all(|(_, is_healthy)| !is_healthy),
+            "api must never turn healthy: {seen:?}"
+        );
+        let view = handle.get("api").await.expect("api is known");
+        assert_eq!(view.status, ResourceStatus::Failed, "{view:?}");
+        assert!(view.addresses.is_empty(), "{view:?}");
+        assert!(view.started_at.is_none(), "{view:?}");
+    }
+
+    /// A new start of the dependant must not revive the abandoned one.
+    #[tokio::test]
+    async fn a_newer_start_does_not_let_an_abandoned_start_through() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+        runtime.delay_start_of("shop.k_api", Duration::from_millis(800));
+        let observer = runtime.clone();
+        let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+        let manager = Arc::new(manager);
+        let handle = ManagerHandle::new(Arc::clone(&manager));
+        let boot = {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move { manager.start_all().await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let api = handle.get("api").await.expect("api is known");
+                let db = handle.get("db").await.expect("db is known");
+                if api.status == ResourceStatus::Starting && db.healthy {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("api is held in starting while db is healthy");
+        observer.hold_host_port(PUBLISHED_BY_THE_DAEMON);
+        manager
+            .restart_one("db")
+            .await
+            .expect_err("the port is gone, so is the restart");
+
+        let sampler = sample_status(&handle, "api", 300);
+        let permit = manager
+            .try_begin("api", Operation::Start(StartScope::ResourceOnly))
+            .expect("a failed dependant accepts a start");
+        let _ = manager.run_locked(&permit).await;
+        drop(permit);
+        let _ = boot.await.expect("the boot task joins");
+        let seen = sampler.await.expect("the sampler joins");
+
+        assert!(
+            seen.iter()
+                .all(|(status, _)| *status != ResourceStatus::Running),
+            "the abandoned start must not run: {seen:?}"
         );
     }
 

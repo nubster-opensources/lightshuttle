@@ -158,6 +158,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             if !status.is_ok_and(|status| status.is_ready()) {
                 continue;
             }
+            // Ready, but a boot task may still be waiting on its health: its
+            // start must not turn healthy over the failure written below.
+            handle.mark_stale(reason.clone());
             match self
                 .stop_node(
                     &dependant,
@@ -252,7 +255,6 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             .ok_or_else(|| LifecycleError::ResourceNotFound(name.to_owned()))?;
 
         *lock_ignoring_poison(&handle.exit_code) = None;
-        *lock_ignoring_poison(&handle.stale_reason) = None;
         // Reset to Pending so `start_one` drives the full cycle and the
         // resource reads as being started while it waits for its
         // dependencies.
