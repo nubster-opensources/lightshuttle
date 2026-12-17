@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use lightshuttle_runtime::HostRuntime;
+use lightshuttle_runtime::{HostRuntime, InstanceScope};
 use tracing::warn;
 
 /// Stops whatever the project registry still designates, once the stack is
@@ -29,7 +29,7 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
 ) -> Result<Vec<String>> {
     let survivors: Vec<String> = runtime
         .processes()
-        .recorded_processes(project)
+        .recorded_processes(&InstanceScope::primary(project))
         .context("failed to read the process registry of the project")?
         .into_iter()
         .filter(|process| process.is_live)
@@ -46,14 +46,15 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
         );
     }
     let processes = runtime.processes();
+    let scope = InstanceScope::primary(project);
     let mut hurry = std::pin::pin!(hurry);
     // Biased: a request already received wins over starting the polite stop.
     // The polite stop interrupted by the request leaves its group signalled
     // and still recorded, so the hurried pass reaches it by its number.
     let outcome = tokio::select! {
         biased;
-        () = &mut hurry => processes.reclaim_project(project, Duration::ZERO).await,
-        outcome = processes.reclaim_project(project, grace) => outcome,
+        () = &mut hurry => processes.reclaim_instance(&scope, Duration::ZERO).await,
+        outcome = processes.reclaim_instance(&scope, grace) => outcome,
     };
     outcome.context("failed to stop the processes that outlived the stack")?;
     Ok(survivors)
@@ -85,7 +86,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "survivor_worker".to_owned(),
-            "survivor".to_owned(),
+            InstanceScope::primary("survivor"),
             "worker".to_owned(),
             long_running_command(),
         );
@@ -116,7 +117,7 @@ mod tests {
         assert!(
             runtime
                 .processes()
-                .recorded_processes("survivor")
+                .recorded_processes(&InstanceScope::primary("survivor"))
                 .expect("registry is readable")
                 .is_empty(),
             "the registry must be empty once the survivor is stopped"
@@ -147,7 +148,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "stubborn_worker".to_owned(),
-            "stubborn".to_owned(),
+            InstanceScope::primary("stubborn"),
             "worker".to_owned(),
             ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
                 .map(str::to_owned)
@@ -173,7 +174,7 @@ mod tests {
         assert!(
             runtime
                 .processes()
-                .recorded_processes("stubborn")
+                .recorded_processes(&InstanceScope::primary("stubborn"))
                 .expect("registry is readable")
                 .is_empty(),
             "the registry must be empty once the survivor is killed"
@@ -186,7 +187,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "hurried_worker".to_owned(),
-            "hurried".to_owned(),
+            InstanceScope::primary("hurried"),
             "worker".to_owned(),
             long_running_command(),
         );

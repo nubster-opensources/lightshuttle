@@ -186,6 +186,55 @@ impl RunningProcess {
     }
 }
 
+/// Ends the group of a process that was spawned but not yet handed over, when
+/// the call that spawned it is abandoned.
+///
+/// Nothing stops a process group when its handle goes away, by design: a
+/// supervised process outlives a handle dropped by accident. That is the wrong
+/// default for a start that is cancelled while it waits for the process to
+/// come up: no table and no registry holds the process yet, so nothing could
+/// ever stop it. A call that spawns holds one of these until it has handed the
+/// process over, and [`Self::disarm`]s it then.
+pub(crate) struct AbandonGuard<'process> {
+    process: &'process RunningProcess,
+    is_armed: bool,
+}
+
+impl AbandonGuard<'_> {
+    /// Hands the process over: dropping the guard no longer ends it.
+    pub(crate) fn disarm(mut self) {
+        self.is_armed = false;
+    }
+}
+
+impl Drop for AbandonGuard<'_> {
+    fn drop(&mut self) {
+        if self.is_armed {
+            self.process.kill_now();
+        }
+    }
+}
+
+impl RunningProcess {
+    /// A guard that ends this process if it is dropped before being disarmed.
+    pub(crate) fn abandon_unless_disarmed(&self) -> AbandonGuard<'_> {
+        AbandonGuard {
+            process: self,
+            is_armed: true,
+        }
+    }
+
+    /// Ends the whole group at once, without waiting for it.
+    ///
+    /// Synchronous so that it can run from a `Drop`. The group is the one the
+    /// process was spawned as the leader of (a job on Windows), so a member
+    /// that outlived its leader goes with it. A group that already ended is not
+    /// an error: there is nothing left to end.
+    fn kill_now(&self) {
+        let _ = lock_ignoring_poison(&self.child).start_kill();
+    }
+}
+
 /// Stops the group led by a child this supervisor holds, allowing `grace`
 /// before forcing it.
 ///

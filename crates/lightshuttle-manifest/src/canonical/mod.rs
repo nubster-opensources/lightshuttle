@@ -20,10 +20,12 @@ pub mod credential;
 pub mod dns_name;
 pub mod duration;
 pub mod image_reference;
+pub mod stable_hash;
 pub mod volume_mapping;
 
 pub use credential::{encode_path_segment, encode_userinfo};
 pub use dns_name::{DnsName, DnsNameError, is_dns_label};
 pub use duration::{DurationError, parse_duration, to_whole_seconds};
 pub use image_reference::{ImageReference, ImageReferenceError};
+pub use stable_hash::stable_hash_32;
 pub use volume_mapping::{MappingSource, VolumeMapping, VolumeMappingError, is_drive_qualified};

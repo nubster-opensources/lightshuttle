@@ -6,6 +6,7 @@
 
 mod common;
 
+use lightshuttle_runtime::InstanceScope;
 use std::time::Duration;
 
 use lightshuttle_runtime::{
@@ -84,7 +85,7 @@ async fn wait_for_healthy_times_out_without_events() {
 fn probe_spec(project: &str) -> ContainerSpec {
     let mut spec = ContainerSpec::new(
         format!("{project}-probe"),
-        project.to_owned(),
+        InstanceScope::primary(project),
         "probe".to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     );
@@ -113,7 +114,7 @@ async fn project_cleanup_removes_managed_containers() {
         let _id = runtime.start(&spec).await.expect("probe container starts");
 
         let managed = runtime
-            .list_managed(&project)
+            .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
             .await
             .expect("list managed containers");
         assert_eq!(
@@ -125,7 +126,7 @@ async fn project_cleanup_removes_managed_containers() {
     }
 
     let remaining = runtime
-        .list_managed(&project)
+        .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
         .await
         .expect("list managed containers after cleanup");
     assert!(

@@ -56,4 +56,5 @@
 - [The crate architecture](explanation/architecture.md)
 - [The resource lifecycle](explanation/lifecycle.md)
 - [Networking and service discovery](explanation/networking.md)
+- [Instances: the primary and its forks](explanation/instances.md)
 - [Security model of the control plane](explanation/security.md)

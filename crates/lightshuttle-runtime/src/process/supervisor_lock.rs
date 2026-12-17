@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::launcher;
-use super::registry::{REPLACE_RETRY_DELAY, REPLACE_RETRY_LIMIT, STATE_DIR_NAME};
+use super::registry::{REPLACE_RETRY_DELAY, REPLACE_RETRY_LIMIT};
+use lightshuttle_spec::InstanceScope;
 
 /// File name of the supervisor lock inside the project state directory.
 pub(crate) const LOCK_FILE_NAME: &str = "up.lock";
@@ -146,7 +147,8 @@ fn discard_abandoned_guard(path: &Path) {
 }
 
 impl SupervisorLock {
-    /// Takes the lock of `project` under `root` (the manifest directory).
+    /// Takes the lock of the instance `scope` describes under `root` (the
+    /// manifest directory).
     ///
     /// A lock whose holder is dead, or whose number was recycled, is taken
     /// over. Changes nothing on disk when a live supervisor holds it.
@@ -156,15 +158,15 @@ impl SupervisorLock {
     /// [`SupervisorLockError::AlreadyRunning`] when a live supervisor holds
     /// the project, [`SupervisorLockError::Io`] when the file cannot be
     /// handled.
-    pub fn acquire(root: &Path, project: &str) -> Result<Self, SupervisorLockError> {
-        let path = lock_path(root, project);
+    pub fn acquire(root: &Path, scope: &InstanceScope) -> Result<Self, SupervisorLockError> {
+        let path = lock_path(root, scope);
         let identity = own_identity(&path)?;
         let deadline = Instant::now() + ACQUIRE_DEADLINE;
         loop {
             match observe(&path)? {
                 Observed::Live(holder) => {
                     return Err(SupervisorLockError::AlreadyRunning {
-                        project: project.to_owned(),
+                        project: scope.effective_name(),
                         pid: holder.pid,
                         control_url: holder.control_url,
                     });
@@ -227,8 +229,8 @@ impl SupervisorLock {
         self.remove_if_ours()
     }
 
-    /// Reads the holder of `project`'s lock without taking or changing
-    /// anything. `None` when no lock exists.
+    /// Reads the holder of the lock of the instance `scope` describes without
+    /// taking or changing anything. `None` when no lock exists.
     ///
     /// # Errors
     ///
@@ -236,9 +238,9 @@ impl SupervisorLock {
     /// read.
     pub fn inspect(
         root: &Path,
-        project: &str,
+        scope: &InstanceScope,
     ) -> Result<Option<SupervisorStatus>, SupervisorLockError> {
-        let path = lock_path(root, project);
+        let path = lock_path(root, scope);
         Ok(read_identity(&path)?.map(|identity| SupervisorStatus {
             is_live: is_live(&identity),
             identity,
@@ -275,9 +277,9 @@ impl Drop for SupervisorLock {
     }
 }
 
-/// Path of the lock of `project` under `root`.
-fn lock_path(root: &Path, project: &str) -> PathBuf {
-    root.join(STATE_DIR_NAME).join(project).join(LOCK_FILE_NAME)
+/// Path of the lock of the instance `scope` describes under `root`.
+fn lock_path(root: &Path, scope: &InstanceScope) -> PathBuf {
+    scope.state_directory(root).join(LOCK_FILE_NAME)
 }
 
 /// A file next to `lock_path`, named after it with `suffix`.
@@ -510,7 +512,8 @@ mod tests {
     fn acquire_creates_the_lock_with_own_identity() {
         let root = tempfile::tempdir().expect("tempdir");
 
-        let lock = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free");
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
 
         assert!(lock_path(root.path(), PROJECT).exists());
         let recorded = read_lock(root.path(), PROJECT);
@@ -522,12 +525,13 @@ mod tests {
     #[test]
     fn second_acquire_while_live_fails_naming_the_holder() {
         let root = tempfile::tempdir().expect("tempdir");
-        let mut first = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free");
+        let mut first = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
         first
             .publish_control_url("http://127.0.0.1:4242/")
             .expect("url is published");
 
-        let error = SupervisorLock::acquire(root.path(), PROJECT)
+        let error = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
             .err()
             .expect("a live holder refuses the second acquire");
 
@@ -546,10 +550,11 @@ mod tests {
     #[test]
     fn failed_acquire_changes_nothing_on_disk() {
         let root = tempfile::tempdir().expect("tempdir");
-        let _first = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free");
+        let _first = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
         let before = snapshot(root.path());
 
-        let outcome = SupervisorLock::acquire(root.path(), PROJECT);
+        let outcome = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT));
 
         assert!(outcome.is_err(), "a live holder must refuse");
         assert_eq!(snapshot(root.path()), before);
@@ -560,7 +565,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         write_lock(root.path(), PROJECT, &dead_identity());
 
-        let lock = SupervisorLock::acquire(root.path(), PROJECT)
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
             .expect("a dead holder's lock is taken over");
 
         assert_eq!(lock.identity().pid, std::process::id());
@@ -577,7 +582,7 @@ mod tests {
         };
         write_lock(root.path(), PROJECT, &recycled);
 
-        let lock = SupervisorLock::acquire(root.path(), PROJECT)
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
             .expect("a recycled number is not the holder");
 
         assert_eq!(lock.identity().started_at_epoch_seconds, own_started_at());
@@ -594,8 +599,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("state dir");
         std::fs::write(&path, b"{ not json").expect("garbage is written");
 
-        let lock =
-            SupervisorLock::acquire(root.path(), PROJECT).expect("an unreadable lock is stale");
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("an unreadable lock is stale");
 
         assert_eq!(read_lock(root.path(), PROJECT), *lock.identity());
     }
@@ -603,13 +608,15 @@ mod tests {
     #[test]
     fn release_removes_only_our_own_lock() {
         let root = tempfile::tempdir().expect("tempdir");
-        let lock = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free");
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
         assert!(lock_path(root.path(), PROJECT).exists());
         lock.release().expect("release succeeds");
         assert!(!lock_path(root.path(), PROJECT).exists());
 
         let other = tempfile::tempdir().expect("tempdir");
-        let lock = SupervisorLock::acquire(other.path(), PROJECT).expect("lock is free");
+        let lock = SupervisorLock::acquire(other.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
         let stranger = SupervisorIdentity {
             pid: std::process::id().wrapping_add(1),
             started_at_epoch_seconds: 1,
@@ -624,13 +631,15 @@ mod tests {
     #[test]
     fn drop_releases_the_lock() {
         let root = tempfile::tempdir().expect("tempdir");
-        let lock = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free");
+        let lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
         assert!(lock_path(root.path(), PROJECT).exists());
 
         drop(lock);
 
         assert!(!lock_path(root.path(), PROJECT).exists());
-        let _again = SupervisorLock::acquire(root.path(), PROJECT).expect("lock is free again");
+        let _again = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free again");
     }
 
     #[test]
@@ -668,7 +677,7 @@ mod tests {
                 let root = root.to_path_buf();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    SupervisorLock::acquire(&root, PROJECT)
+                    SupervisorLock::acquire(&root, &InstanceScope::primary(PROJECT))
                 })
             })
             .collect();
@@ -682,7 +691,7 @@ mod tests {
     fn inspect_reports_liveness_without_modifying() {
         let root = tempfile::tempdir().expect("tempdir");
         assert!(
-            SupervisorLock::inspect(root.path(), PROJECT)
+            SupervisorLock::inspect(root.path(), &InstanceScope::primary(PROJECT))
                 .expect("inspect succeeds")
                 .is_none()
         );
@@ -696,7 +705,7 @@ mod tests {
         write_lock(root.path(), PROJECT, &identity);
         let before = snapshot(root.path());
 
-        let alive = SupervisorLock::inspect(root.path(), PROJECT)
+        let alive = SupervisorLock::inspect(root.path(), &InstanceScope::primary(PROJECT))
             .expect("inspect succeeds")
             .expect("a lock exists");
         assert_eq!(alive.identity, identity);
@@ -704,7 +713,7 @@ mod tests {
 
         child.kill().expect("child is killed");
         child.wait().expect("child is reaped");
-        let dead = SupervisorLock::inspect(root.path(), PROJECT)
+        let dead = SupervisorLock::inspect(root.path(), &InstanceScope::primary(PROJECT))
             .expect("inspect succeeds")
             .expect("a lock exists");
         assert!(!dead.is_live);
@@ -715,8 +724,10 @@ mod tests {
     fn locks_of_two_projects_do_not_collide() {
         let root = tempfile::tempdir().expect("tempdir");
 
-        let first = SupervisorLock::acquire(root.path(), "a").expect("a is free");
-        let second = SupervisorLock::acquire(root.path(), "b").expect("b is free");
+        let first =
+            SupervisorLock::acquire(root.path(), &InstanceScope::primary("a")).expect("a is free");
+        let second =
+            SupervisorLock::acquire(root.path(), &InstanceScope::primary("b")).expect("b is free");
 
         assert!(lock_path(root.path(), "a").exists());
         assert!(lock_path(root.path(), "b").exists());

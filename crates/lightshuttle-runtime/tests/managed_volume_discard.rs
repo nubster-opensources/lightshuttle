@@ -4,6 +4,7 @@
 //! Run with `cargo test -p lightshuttle-runtime --test managed_volume_discard
 //! -- --ignored` on a machine where `docker info` succeeds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::{Command, Stdio};
 
 use lightshuttle_manifest::Manifest;
@@ -36,12 +37,12 @@ async fn leave_a_managed_volume(runtime: &DockerRuntime, project: &str, port: u1
     );
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind = manifest.resources.get("db").expect("db exists");
-    let spec = from_resource(project, "db", kind)
+    let spec = from_resource(&InstanceScope::primary(project), "db", kind)
         .expect("spec resolves")
         .spec;
     runtime.start(&spec).await.expect("up");
     runtime
-        .remove(&format!("{project}_db"))
+        .remove(&format!("{project}_db"), &InstanceScope::primary(project))
         .await
         .expect("down");
 }
@@ -62,7 +63,9 @@ async fn discard_removes_the_managed_volume_and_spares_every_other() {
     assert!(volume_exists(&managed), "the managed volume must exist");
 
     let host = HostRuntime::connect(std::path::Path::new(".")).expect("host runtime");
-    let outcome = host.discard_managed_volumes(&project).await;
+    let outcome = host
+        .discard_managed_volumes(&InstanceScope::primary(&project))
+        .await;
     assert!(outcome.failure.is_none(), "got {:?}", outcome.failure);
     let removed = outcome.removed;
 

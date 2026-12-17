@@ -124,7 +124,7 @@ project:
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `name` | string | yes | - | Project identifier, used as a prefix in container names. **MUST** match `^[a-z][a-z0-9_-]{0,31}$`. |
+| `name` | string | yes | - | Project identifier, used as a prefix in container names (the effective name of the instance: the project name for the primary instance, `<project>.<key>` for a fork). **MUST** match `^[a-z][a-z0-9_-]{0,31}$`. |
 | `version` | string | no | none | Free-form version label. Informational only; LightShuttle does not interpret it. |
 | `description` | string | no | none | Free-form description shown in the dashboard. |
 

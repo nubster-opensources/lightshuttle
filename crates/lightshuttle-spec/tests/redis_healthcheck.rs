@@ -4,6 +4,7 @@
 //! so the credential never appears in the probe arguments.
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{ContainerSpec, from_resource};
 
 const DEFAULT_PROBE: [&str; 2] = ["CMD-SHELL", "redis-cli ping | grep -q PONG"];
@@ -12,7 +13,7 @@ fn redis_spec(redis_body: &str) -> ContainerSpec {
     let yaml = format!("project:\n  name: app\nresources:\n  cache:\n    redis:\n{redis_body}");
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind = manifest.resources.get("cache").expect("cache exists");
-    from_resource("app", "cache", kind)
+    from_resource(&InstanceScope::primary("app"), "cache", kind)
         .expect("spec built")
         .spec
         .as_container()

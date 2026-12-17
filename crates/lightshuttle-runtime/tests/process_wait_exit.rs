@@ -4,6 +4,7 @@
 //! These tests run on every platform, by spawning the shortest program the
 //! platform can run.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +32,7 @@ async fn wait_exit_of_a_process_ending_with(code: i32) -> Option<i32> {
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         "wait_probe".to_owned(),
-        "wait".to_owned(),
+        InstanceScope::primary("wait"),
         "probe".to_owned(),
         exit_command(code),
     );
@@ -59,7 +60,7 @@ async fn process_wait_exit_reports_non_zero() {
 fn container(name: &str) -> ResourceSpec {
     ResourceSpec::Container(ContainerSpec::new(
         name.to_owned(),
-        "wait".to_owned(),
+        InstanceScope::primary("wait"),
         name.to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     ))

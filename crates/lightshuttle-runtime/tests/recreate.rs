@@ -2,6 +2,7 @@
 //! duplicate container name and accept a fresh start once the previous
 //! container has been removed.
 
+use lightshuttle_runtime::InstanceScope;
 use std::time::Duration;
 
 use lightshuttle_runtime::testkit::MockRuntime;
@@ -11,7 +12,7 @@ use lightshuttle_spec::ResourceSpec;
 fn spec(name: &str) -> ContainerSpec {
     ContainerSpec::new(
         name.to_owned(),
-        "app".to_owned(),
+        InstanceScope::primary("app"),
         name.to_owned(),
         ImageSource::Pull("alpine".to_owned()),
     )
@@ -49,7 +50,7 @@ async fn remove_then_start_recreates_the_container() {
         .await
         .expect("first start succeeds");
     runtime
-        .remove(&s.name)
+        .remove(&s.name, s.scope())
         .await
         .expect("remove of an existing container succeeds");
     runtime
@@ -62,7 +63,7 @@ async fn remove_then_start_recreates_the_container() {
 async fn remove_is_idempotent_for_an_unknown_name() {
     let runtime = MockRuntime::new();
     runtime
-        .remove("app_ghost")
+        .remove("app_ghost", &InstanceScope::primary("app"))
         .await
         .expect("removing a container that never existed is a no-op");
 }

@@ -1,11 +1,11 @@
-//! Teardown of every container a project owns, independent of a running
+//! Teardown of every container an instance owns, independent of a running
 //! supervisor.
 //!
 //! `lightshuttle down` does not talk to the `up` process: it discovers the
 //! project's containers by label. A supervisor that is still booting the
 //! stack can create a container after a single listing, which then keeps an
 //! endpoint on the project network and makes the network teardown fail.
-//! [`sweep_project`] therefore repeats list, stop and remove until a listing
+//! [`sweep_instance`] therefore repeats list, stop and remove until a listing
 //! comes back empty, within a bounded number of passes, and only then tears
 //! the network down.
 
@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 use crate::docker::ManagedContainer;
 use crate::error::{Result, RuntimeError};
 use crate::runtime::ResourceRuntime;
+use lightshuttle_spec::InstanceScope;
 
 /// Default upper bound on the number of sweep passes.
 const DEFAULT_MAX_PASSES: NonZeroU32 = NonZeroU32::MIN.saturating_add(4);
@@ -26,19 +27,21 @@ const DEFAULT_MAX_PASSES: NonZeroU32 = NonZeroU32::MIN.saturating_add(4);
 /// still-booting supervisor time to reveal its next container.
 const DEFAULT_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
-/// Lists every container a project owns, running or stopped.
+/// Lists every container an instance owns, running or stopped.
 ///
 /// Kept apart from [`ResourceRuntime`], which only exposes what the
-/// lifecycle manager needs: listing by project is a teardown concern.
-pub trait ProjectInventory: Send + Sync {
-    /// Every container labelled as belonging to `project`.
+/// lifecycle manager needs: listing by instance is a teardown concern.
+pub trait InstanceInventory: Send + Sync {
+    /// Every container whose `lightshuttle.project` label is the effective
+    /// name of `scope`. The primary instance never lists a fork, and a fork
+    /// never lists the primary.
     fn list_managed(
         &self,
-        project: &str,
+        scope: &InstanceScope,
     ) -> impl Future<Output = Result<Vec<ManagedContainer>>> + Send;
 }
 
-/// Bounds and pacing of a [`sweep_project`] run.
+/// Bounds and pacing of a [`sweep_instance`] run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SweepPolicy {
     /// `SIGTERM`-to-`SIGKILL` grace window given to each container.
@@ -61,7 +64,7 @@ impl SweepPolicy {
     }
 }
 
-/// Outcome of a [`sweep_project`] run.
+/// Outcome of a [`sweep_instance`] run.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct SweepReport {
@@ -84,7 +87,7 @@ impl SweepReport {
     }
 }
 
-/// What one pass of a [`sweep_project_observed`] run did, handed to the
+/// What one pass of a [`sweep_instance_observed`] run did, handed to the
 /// observer the moment the pass completes.
 ///
 /// Every slice borrows from the report being built: it holds only what this
@@ -122,7 +125,7 @@ impl<'a> SweepPassOutcome<'a> {
     }
 }
 
-/// One failure met during a [`sweep_project`] run.
+/// One failure met during a [`sweep_instance`] run.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SweepFailure {
@@ -157,8 +160,8 @@ pub enum SweepFailure {
     },
 }
 
-/// Stop and remove every container of `project` until a listing comes back
-/// empty, then tear down the project network.
+/// Stop and remove every container of the instance `scope` describes until a
+/// listing comes back empty, then tear down its network.
 ///
 /// A pass lists the project's containers, stops each one and removes it,
 /// attempting the removal even when the stop failed. After a pass that
@@ -171,34 +174,71 @@ pub enum SweepFailure {
 ///
 /// Failures never abort the sweep: they are collected in the returned
 /// [`SweepReport`].
-pub async fn sweep_project<R>(runtime: &R, project: &str, policy: SweepPolicy) -> SweepReport
+pub async fn sweep_instance<R>(
+    runtime: &R,
+    scope: &InstanceScope,
+    policy: SweepPolicy,
+) -> SweepReport
 where
-    R: ResourceRuntime + ProjectInventory,
+    R: ResourceRuntime + InstanceInventory,
 {
-    sweep_project_observed(runtime, project, policy, |_| {}).await
+    sweep_instance_observed(runtime, scope, policy, |_| {}).await
 }
 
-/// [`sweep_project`] that reports each pass as it completes.
+/// [`sweep_instance`] for the primary instance of `project`.
+///
+/// Kept for callers of the 0.6 API. It sweeps the primary instance only.
+#[deprecated(since = "0.7.0", note = "use sweep_instance")]
+pub async fn sweep_project<R>(runtime: &R, project: &str, policy: SweepPolicy) -> SweepReport
+where
+    R: ResourceRuntime + InstanceInventory,
+{
+    sweep_instance(runtime, &InstanceScope::primary(project), policy).await
+}
+
+/// [`sweep_project`] that reports each pass, for the primary instance.
+///
+/// Kept for callers of the 0.6 API.
+#[deprecated(since = "0.7.0", note = "use sweep_instance_observed")]
+pub async fn sweep_project_observed<R, F>(
+    runtime: &R,
+    project: &str,
+    policy: SweepPolicy,
+    on_pass: F,
+) -> SweepReport
+where
+    R: ResourceRuntime + InstanceInventory,
+    F: FnMut(&SweepPassOutcome<'_>),
+{
+    sweep_instance_observed(runtime, &InstanceScope::primary(project), policy, on_pass).await
+}
+
+/// [`sweep_instance`] that reports each pass as it completes.
 ///
 /// `on_pass` is called exactly once per pass, in order, right after the pass
 /// ends and before the settle pause that follows it, so a caller can show
 /// progress while the sweep is still running. The runtime never prints: what
 /// to do with the outcome is the caller's concern. The returned report is the
-/// same as [`sweep_project`] would return.
+/// same as [`sweep_instance`] would return.
 ///
 /// The observer is a plain `FnMut` callback rather than a trait: there is a
 /// single event, no state to share beyond what a closure captures, and it
 /// matches how the rest of the crate takes one-off hooks.
-pub async fn sweep_project_observed<R, F>(
+pub async fn sweep_instance_observed<R, F>(
     runtime: &R,
-    project: &str,
+    scope: &InstanceScope,
     policy: SweepPolicy,
     mut on_pass: F,
 ) -> SweepReport
 where
-    R: ResourceRuntime + ProjectInventory,
+    R: ResourceRuntime + InstanceInventory,
     F: FnMut(&SweepPassOutcome<'_>),
 {
+    // The listing, the removals and the network teardown all use this one
+    // scope: a sweep of the primary never reaches a fork, because ownership is
+    // decided by the effective name and nothing else.
+    let project = scope.effective_name();
+    let project = project.as_str();
     let max_passes = policy.max_passes.get();
     let mut report = SweepReport::default();
     let mut passes = 0_u32;
@@ -207,7 +247,7 @@ where
         passes += 1;
         let mark = PassMark::of(&report);
         debug!(project, pass = passes, "listing project containers");
-        let listing = match runtime.list_managed(project).await {
+        let listing = match runtime.list_managed(scope).await {
             Ok(listing) => listing,
             Err(source) => {
                 if passes < max_passes {
@@ -223,7 +263,7 @@ where
         };
 
         if listing.is_empty() {
-            match runtime.teardown_project_network(project).await {
+            match runtime.teardown_instance_network(scope).await {
                 Ok(()) => {
                     info!(project, passes, "project network reclaimed");
                     notify_pass(&mut on_pass, passes, &report, mark);
@@ -245,10 +285,10 @@ where
             }
         }
 
-        stop_and_remove_pass(runtime, &listing, policy.grace, &mut report).await;
+        stop_and_remove_pass(runtime, scope, &listing, policy.grace, &mut report).await;
 
         if passes == max_passes {
-            report_remaining_state(runtime, project, &mut report).await;
+            report_remaining_state(runtime, scope, &mut report).await;
             notify_pass(&mut on_pass, passes, &report, mark);
             break;
         }
@@ -297,6 +337,7 @@ where
 /// [`SweepFailure`] per failing step without aborting the rest of the pass.
 async fn stop_and_remove_pass<R>(
     runtime: &R,
+    scope: &InstanceScope,
     listing: &[ManagedContainer],
     grace: Duration,
     report: &mut SweepReport,
@@ -312,7 +353,7 @@ async fn stop_and_remove_pass<R>(
             }),
         }
 
-        match runtime.remove(container.id.as_str()).await {
+        match runtime.remove(container.id.as_str(), scope).await {
             Ok(()) => report.removed_resources.push(container.resource.clone()),
             Err(source) => report.failures.push(SweepFailure::Remove {
                 resource: container.resource.clone(),
@@ -325,13 +366,13 @@ async fn stop_and_remove_pass<R>(
 /// Reports what is still left once the pass budget is exhausted: one extra
 /// listing (not counted as a pass) tells whether containers remain or the
 /// network can still be reclaimed.
-async fn report_remaining_state<R>(runtime: &R, project: &str, report: &mut SweepReport)
+async fn report_remaining_state<R>(runtime: &R, scope: &InstanceScope, report: &mut SweepReport)
 where
-    R: ResourceRuntime + ProjectInventory,
+    R: ResourceRuntime + InstanceInventory,
 {
-    match runtime.list_managed(project).await {
+    match runtime.list_managed(scope).await {
         Ok(remaining) if remaining.is_empty() => {
-            if let Err(source) = runtime.teardown_project_network(project).await {
+            if let Err(source) = runtime.teardown_instance_network(scope).await {
                 report
                     .failures
                     .push(SweepFailure::NetworkTeardown { source });

@@ -6,7 +6,7 @@
 //! one in its table and overwrites its record in the registry. If the
 //! replaced entry is merely dropped, nothing ever stops the first group: it is
 //! no longer in the table, no longer in the registry, and survives both `stop`
-//! and `reclaim_project`, hence `down`.
+//! and `reclaim_instance`, hence `down`.
 //!
 //! The invariant these tests hold the runtime to: starting a name that is
 //! already supervised stops the previous group first, so no group outlives its
@@ -17,6 +17,7 @@
 //! after a fixed delay, because how long a group takes to go depends on the
 //! host.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -80,7 +81,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         NAME.to_owned(),
-        PROJECT.to_owned(),
+        InstanceScope::primary(PROJECT),
         "worker".to_owned(),
         long_running_command(),
     );
@@ -127,7 +128,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
 /// The number the registry holds for the single resource of this test.
 fn recorded_pid(runtime: &ProcessRuntime) -> u32 {
     runtime
-        .recorded_processes(PROJECT)
+        .recorded_processes(&InstanceScope::primary(PROJECT))
         .expect("the registry reads back")
         .first()
         .map(|process| process.pid)

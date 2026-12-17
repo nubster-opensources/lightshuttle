@@ -16,6 +16,7 @@
 //! These tests run everywhere, by spawning the shortest possible program that
 //! the platform can run, and by asking the runtime what it made of its exit.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -48,7 +49,7 @@ async fn status_after_exiting_with(code: i32) -> ContainerStatus {
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         "exits_probe".to_owned(),
-        "exits".to_owned(),
+        InstanceScope::primary("exits"),
         "probe".to_owned(),
         exit_with(code),
     );
@@ -112,7 +113,7 @@ async fn a_process_that_exits_with_status_zero_is_never_reported_healthy() {
     let runtime = HostRuntime::connect(root.path()).expect("the host runtime is built");
     let spec = ProcessSpec::new(
         "exits_zero_probe".to_owned(),
-        "exits".to_owned(),
+        InstanceScope::primary("exits"),
         "probe".to_owned(),
         exit_with(0),
     );

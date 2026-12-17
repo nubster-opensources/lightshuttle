@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use anyhow::Result;
-use lightshuttle_runtime::{ContainerStatus, HostRuntime, ManagedContainer, ResourceId};
+use lightshuttle_runtime::{
+    ContainerStatus, HostRuntime, InstanceScope, ManagedContainer, ResourceId,
+};
 use tracing::warn;
 
 use super::{ExitOutcome, load_manifest};
@@ -37,7 +39,7 @@ pub(crate) async fn collect_rows(
     // so an unreachable one is not necessarily a failure here. It is said
     // rather than hidden, and the processes are listed regardless.
     let listing = match runtime.docker() {
-        Ok(docker) => docker.list_managed(project).await,
+        Ok(docker) => docker.list_managed(&InstanceScope::primary(project)).await,
         Err(error) => Err(error),
     };
     let mut rows = match listing {
@@ -53,7 +55,7 @@ pub(crate) async fn collect_rows(
     rows.extend(
         runtime
             .processes()
-            .recorded_processes(project)?
+            .recorded_processes(&InstanceScope::primary(project))?
             .into_iter()
             .map(|recorded| ManagedContainer {
                 // The process number, which is the identity the operating
@@ -70,6 +72,7 @@ pub(crate) async fn collect_rows(
                     // never declared.
                     ContainerStatus::Stopped { exit_code: None }
                 },
+                instance: None,
             }),
     );
     Ok(rows)
@@ -77,6 +80,7 @@ pub(crate) async fn collect_rows(
 
 #[cfg(test)]
 mod tests {
+    use lightshuttle_runtime::InstanceScope;
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
@@ -106,7 +110,7 @@ mod tests {
         let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
         let spec = ProcessSpec::new(
             "pslist_worker".to_owned(),
-            "pslist".to_owned(),
+            InstanceScope::primary("pslist"),
             "worker".to_owned(),
             long_running_command(),
         );

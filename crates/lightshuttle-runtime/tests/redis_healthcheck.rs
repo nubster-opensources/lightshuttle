@@ -11,6 +11,7 @@
 
 mod common;
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::Command;
 use std::time::Duration;
 
@@ -68,7 +69,8 @@ fn default_probe_passes_when_authenticated_and_fails_when_refused() {
 
     let manifest = Manifest::parse(MANIFEST).expect("manifest parses");
     let kind = manifest.resources.get("cache").expect("cache exists");
-    let resolved = from_resource("probe", "cache", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("probe"), "cache", kind).expect("spec built");
     let spec = resolved.spec.as_container().expect("a container");
     let probe = spec
         .healthcheck

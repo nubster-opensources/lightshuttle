@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use futures::stream::Stream;
 
 use crate::error::Result;
-use lightshuttle_spec::ResourceSpec;
+use lightshuttle_spec::{InstanceScope, ResourceSpec};
 
 /// Opaque identifier for a container managed by the runtime.
 ///
@@ -64,6 +64,18 @@ pub enum ContainerStatus {
         /// Exit code reported by the container, when known.
         exit_code: Option<i32>,
     },
+}
+
+/// One port a resource publishes on the host, as the daemon bound it.
+///
+/// Read back after the start because a fork asks the daemon for a free port
+/// (host port `0`): the real one exists only once the container runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedPort {
+    /// Port the service listens on inside its container.
+    pub container_port: u16,
+    /// Port bound on the host loopback.
+    pub host_port: u16,
 }
 
 /// Which stream a log chunk came from.
@@ -127,10 +139,19 @@ pub trait ResourceRuntime: Send + Sync {
     /// running. Idempotent: removing a container that does not exist is a
     /// no-op. Named volumes are preserved.
     ///
+    /// The container is inspected first, and removed only when `scope` owns
+    /// it. One owned by another instance, or by nobody, is left untouched and
+    /// reported as [`crate::RuntimeError::NotOwned`]: two instances can derive
+    /// the same container name, and a name is not proof of ownership.
+    ///
     /// The lifecycle manager calls this before every `start` so that a
     /// re-up or restart replaces the previous container instead of
     /// colliding with its name.
-    fn remove(&self, name: &str) -> impl std::future::Future<Output = Result<()>> + Send;
+    fn remove(
+        &self,
+        name: &str,
+        scope: &InstanceScope,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
 
     /// Report the current status of a container.
     fn inspect(
@@ -171,28 +192,45 @@ pub trait ResourceRuntime: Send + Sync {
         follow: bool,
     ) -> impl std::future::Future<Output = Result<LogChunkStream>> + Send;
 
-    /// Ensure a per-project user-defined bridge network exists, creating
+    /// Ensure the user-defined bridge network of an instance exists, creating
     /// it when absent. Idempotent: concurrent calls are safe because a
     /// `409 Conflict` response (network already exists) is treated as
     /// success. Containers attached to this network can reach each other
     /// by their container name, enabling `resources.<name>.url` hostnames
     /// to resolve without extra configuration.
-    fn ensure_project_network(
+    fn ensure_instance_network(
         &self,
-        project: &str,
+        scope: &InstanceScope,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
 
-    /// Remove the per-project bridge network. Idempotent: a `404 Not
+    /// Remove the bridge network of an instance. Idempotent: a `404 Not
     /// Found` response is treated as success. Call after all containers
-    /// belonging to the project have been removed; Docker refuses to
-    /// delete a network that still has active endpoints.
-    fn teardown_project_network(
+    /// belonging to the instance have been removed; Docker refuses to
+    /// delete a network that still has active endpoints. A network that
+    /// another instance owns is never removed.
+    fn teardown_instance_network(
         &self,
-        project: &str,
+        scope: &InstanceScope,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
 
-    /// Address a native process of `project` must bind to, so that the
-    /// containers of that project can reach it.
+    /// The TCP ports `id` publishes on the host loopback, as bound.
+    ///
+    /// For a container this is read from the daemon, after the start: a fork
+    /// publishes on a port the daemon chose, which nothing else knows. A
+    /// native process reports the port it was told to listen on. Only the
+    /// lifecycle manager of a fork calls this; the primary instance publishes
+    /// the ports it declared and reads nothing back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the resource cannot be inspected.
+    fn published_ports(
+        &self,
+        id: &ResourceId,
+    ) -> impl std::future::Future<Output = Result<Vec<PublishedPort>>> + Send;
+
+    /// Address a native process of the instance `scope` describes must bind
+    /// to, so that the containers of that instance can reach it.
     ///
     /// Only the runtime can answer: the value depends on the daemon and on
     /// what the project holds, never on the manifest. Under a Docker Desktop
@@ -205,6 +243,6 @@ pub trait ResourceRuntime: Send + Sync {
     /// network for nobody.
     fn process_bind_address(
         &self,
-        project: &str,
+        scope: &InstanceScope,
     ) -> impl std::future::Future<Output = Result<IpAddr>> + Send;
 }

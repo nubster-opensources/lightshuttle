@@ -266,8 +266,8 @@ resources publish on your machine. This stack publishes no port, so
 there is nothing to list yet. Progress is not narrated line by line:
 watch the dashboard, or run `lightshuttle ps` as shown below.
 
-By default `up` also starts an OpenTelemetry collector container named
-`lightshuttle_otel` next to your resources (see
+By default `up` also starts an OpenTelemetry collector container, reachable as
+`lightshuttle_otel`, next to your resources (see
 [Observability](../how-to/observability.md)). It shows up in `ps` and
 `down` below. Pass `--no-otel` to leave it out.
 

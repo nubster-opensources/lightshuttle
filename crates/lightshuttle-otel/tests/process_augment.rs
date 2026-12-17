@@ -83,9 +83,9 @@ fn process_resource_never_receives_the_collector_dns_name() {
         .env
         .get(OTEL_ENDPOINT)
         .expect("the process must receive an OTLP endpoint");
-    let dns_name = config.hostname(&manifest.project.name);
+    let dns_name = config.hostname();
     assert!(
-        !endpoint.contains(dns_name.as_str()),
+        !endpoint.contains(dns_name),
         "a process cannot resolve the collector's Docker-network DNS name `{dns_name}`, but the \
          endpoint `{endpoint}` contains it"
     );
@@ -142,13 +142,7 @@ fn container_resource_still_receives_the_collector_dns_name() {
 
     assert_eq!(
         api.env.get(OTEL_ENDPOINT).map(String::as_str),
-        Some(
-            format!(
-                "http://demo_{SYNTHETIC_RESOURCE_NAME}:{}",
-                config.otlp_grpc_port
-            )
-            .as_str()
-        ),
+        Some(format!("http://{SYNTHETIC_RESOURCE_NAME}:{}", config.otlp_grpc_port).as_str()),
         "a container must keep resolving the collector by its Docker-network DNS name, got env: {:?}",
         api.env
     );

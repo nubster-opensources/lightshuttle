@@ -1,6 +1,6 @@
-//! Tests of [`sweep_project`] against a scripted in-memory double.
+//! Tests of [`sweep_instance`] against a scripted in-memory double.
 //!
-//! `sweep_project` exists because `lightshuttle down` never talks to a
+//! `sweep_instance` exists because `lightshuttle down` never talks to a
 //! running `up` supervisor: it discovers a project's containers purely by
 //! label. If `up` is still booting the stack, it can create a container
 //! right after `down` took its first listing, leaving a container attached
@@ -18,11 +18,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use lightshuttle_runtime::{
-    ContainerStatus, LogChunkStream, ManagedContainer, ProjectInventory, ResourceId,
-    ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy, sweep_project,
-    sweep_project_observed,
+    ContainerStatus, InstanceInventory, InstanceScope, LogChunkStream, ManagedContainer,
+    PublishedPort, ResourceId, ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy,
+    sweep_instance, sweep_instance_observed,
 };
-use lightshuttle_spec::ResourceSpec;
+use lightshuttle_spec::{InstanceKey, LABEL_PROJECT, LABEL_RESOURCE, ResourceSpec};
 use tokio::time::Instant;
 
 /// One container tracked by [`ScriptedRuntime`]: its identifier and the
@@ -32,6 +32,18 @@ struct Container {
     id: ResourceId,
     resource: String,
     status: ContainerStatus,
+    labels: HashMap<String, String>,
+}
+
+/// Scope of the primary instance every untargeted test sweeps.
+fn demo() -> InstanceScope {
+    InstanceScope::primary("demo")
+}
+
+/// Scope of the fork `key` of `project`.
+fn fork_of(project: &str, key: &str) -> InstanceScope {
+    let key = InstanceKey::parse(key).expect("the key is valid");
+    InstanceScope::keyed(project, key, std::path::PathBuf::from("/work/tree"))
 }
 
 /// A scripted supervisor reaction: removing a container for `trigger`
@@ -46,7 +58,7 @@ struct SpawnRule {
 }
 
 /// Mutable state behind [`ScriptedRuntime`], behind a single mutex so the
-/// double stays consistent across the sequential calls `sweep_project`
+/// double stays consistent across the sequential calls `sweep_instance`
 /// makes.
 struct State {
     containers: Vec<Container>,
@@ -58,14 +70,17 @@ struct State {
     failing_stops: HashSet<String>,
     spawn_rules: HashMap<String, SpawnRule>,
     next_spawned_id: u64,
+    stopped_ids: Vec<String>,
+    removed_ids: Vec<String>,
+    torn_down_networks: Vec<String>,
 }
 
 /// In-memory double standing in for a Docker daemon plus a still-booting
-/// `lightshuttle up` supervisor. `sweep_project` only ever reaches this type
-/// through the narrow [`ResourceRuntime`] and [`ProjectInventory`] traits,
+/// `lightshuttle up` supervisor. `sweep_instance` only ever reaches this type
+/// through the narrow [`ResourceRuntime`] and [`InstanceInventory`] traits,
 /// exactly like the real `DockerRuntime`.
 ///
-/// Faithfulness: a single-pass implementation of `sweep_project` (list once,
+/// Faithfulness: a single-pass implementation of `sweep_instance` (list once,
 /// stop and remove what it saw, tear the network down immediately) fails
 /// `sweep_removes_a_container_created_after_the_first_listing` against this
 /// double, because the container spawned by removing `lightshuttle_otel` is
@@ -99,6 +114,9 @@ impl ScriptedRuntime {
                 failing_stops: HashSet::new(),
                 spawn_rules: HashMap::new(),
                 next_spawned_id: 0,
+                stopped_ids: Vec::new(),
+                removed_ids: Vec::new(),
+                torn_down_networks: Vec::new(),
             }),
         }
     }
@@ -112,11 +130,34 @@ impl ScriptedRuntime {
     /// Seeds the daemon with a container for `resource`, present before the
     /// sweep's first listing.
     fn with_initial_container(self, resource: &str) -> Self {
-        let id = ResourceId::new(format!("seed-{resource}"));
+        self.with_container_of(&demo(), resource)
+    }
+
+    /// Seeds the daemon with a running container of `resource` carrying the
+    /// labels `scope` gives its containers.
+    fn with_container_of(self, scope: &InstanceScope, resource: &str) -> Self {
+        let id = ResourceId::new(format!("seed-{}-{resource}", scope.effective_name()));
         self.lock().containers.push(Container {
             id,
             resource: resource.to_owned(),
             status: ContainerStatus::Running,
+            labels: scope.resource_labels(resource),
+        });
+        self
+    }
+
+    /// Seeds the daemon with a container as a 0.6.1 release created it: the
+    /// project and resource labels only.
+    fn with_legacy_container(self, project: &str, resource: &str) -> Self {
+        let id = ResourceId::new(format!("legacy-{resource}"));
+        self.lock().containers.push(Container {
+            id,
+            resource: resource.to_owned(),
+            status: ContainerStatus::Running,
+            labels: HashMap::from([
+                (LABEL_PROJECT.to_owned(), project.to_owned()),
+                (LABEL_RESOURCE.to_owned(), resource.to_owned()),
+            ]),
         });
         self
     }
@@ -131,6 +172,7 @@ impl ScriptedRuntime {
             status: ContainerStatus::Stopped {
                 exit_code: Some(exit_code),
             },
+            labels: demo().resource_labels(resource),
         });
         self
     }
@@ -143,7 +185,7 @@ impl ScriptedRuntime {
         self
     }
 
-    /// Configures `teardown_project_network` to fail unconditionally,
+    /// Configures `teardown_instance_network` to fail unconditionally,
     /// modelling a network the daemon refuses to remove for a reason
     /// unrelated to dangling containers.
     fn always_fail_network_teardown(self) -> Self {
@@ -151,7 +193,7 @@ impl ScriptedRuntime {
         self
     }
 
-    /// Configures `teardown_project_network` to fail its first `times` calls
+    /// Configures `teardown_instance_network` to fail its first `times` calls
     /// then behave normally, modelling a daemon that is briefly busy
     /// releasing the last endpoint.
     fn fail_network_teardown_times(self, times: u32) -> Self {
@@ -196,19 +238,39 @@ impl ScriptedRuntime {
         self
     }
 
+    /// Identifiers of every container the sweep asked to stop.
+    fn stopped_ids(&self) -> Vec<String> {
+        self.lock().stopped_ids.clone()
+    }
+
+    /// Identifiers of every container the sweep removed.
+    fn removed_ids(&self) -> Vec<String> {
+        self.lock().removed_ids.clone()
+    }
+
+    /// Effective names of the instances whose network was torn down.
+    fn torn_down_networks(&self) -> Vec<String> {
+        self.lock().torn_down_networks.clone()
+    }
+
+    /// Number of containers the daemon still holds.
+    fn container_count(&self) -> usize {
+        self.lock().containers.len()
+    }
+
     /// Number of times `list_managed` was called.
     fn list_calls(&self) -> u32 {
         self.lock().list_calls
     }
 
-    /// Number of times `teardown_project_network` was called.
+    /// Number of times `teardown_instance_network` was called.
     fn network_teardown_calls(&self) -> u32 {
         self.lock().network_teardown_calls
     }
 }
 
-impl ProjectInventory for ScriptedRuntime {
-    async fn list_managed(&self, _project: &str) -> Result<Vec<ManagedContainer>> {
+impl InstanceInventory for ScriptedRuntime {
+    async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
         let mut state = self.lock();
         state.list_calls += 1;
         if state.transient_list_failures > 0 {
@@ -218,10 +280,15 @@ impl ProjectInventory for ScriptedRuntime {
         let mut containers: Vec<ManagedContainer> = state
             .containers
             .iter()
+            .filter(|container| scope.owns(&container.labels))
             .map(|container| ManagedContainer {
                 id: container.id.clone(),
                 resource: container.resource.clone(),
                 status: container.status.clone(),
+                instance: container
+                    .labels
+                    .get(lightshuttle_spec::LABEL_INSTANCE)
+                    .cloned(),
             })
             .collect();
         containers.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -231,11 +298,12 @@ impl ProjectInventory for ScriptedRuntime {
 
 impl ResourceRuntime for ScriptedRuntime {
     async fn start(&self, _spec: &ResourceSpec) -> Result<ResourceId> {
-        Err(scripted_error("start is not used by sweep_project"))
+        Err(scripted_error("start is not used by sweep_instance"))
     }
 
     async fn stop(&self, id: &ResourceId, _grace: Duration) -> Result<()> {
-        let state = self.lock();
+        let mut state = self.lock();
+        state.stopped_ids.push(id.as_str().to_owned());
         let Some(resource) = state
             .containers
             .iter()
@@ -254,7 +322,7 @@ impl ResourceRuntime for ScriptedRuntime {
         std::future::pending().await
     }
 
-    async fn remove(&self, name: &str) -> Result<()> {
+    async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<()> {
         let mut state = self.lock();
         let Some(position) = state
             .containers
@@ -263,7 +331,20 @@ impl ResourceRuntime for ScriptedRuntime {
         else {
             return Ok(());
         };
+        // The same guard the real runtime applies: another instance's
+        // container is refused, never removed.
+        if !scope.owns(&state.containers[position].labels) {
+            return Err(RuntimeError::NotOwned {
+                name: name.to_owned(),
+                owner: state.containers[position]
+                    .labels
+                    .get(LABEL_PROJECT)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
         let removed = state.containers.remove(position);
+        state.removed_ids.push(name.to_owned());
 
         if let Some(rule) = state.spawn_rules.get(&removed.resource).cloned() {
             state.next_spawned_id += 1;
@@ -273,6 +354,7 @@ impl ResourceRuntime for ScriptedRuntime {
                 id: spawned_id,
                 resource: rule.spawns.clone(),
                 status: ContainerStatus::Running,
+                labels: removed.labels.clone(),
             });
             if !rule.repeats {
                 state.spawn_rules.remove(&removed.resource);
@@ -282,26 +364,27 @@ impl ResourceRuntime for ScriptedRuntime {
     }
 
     async fn inspect(&self, _id: &ResourceId) -> Result<ContainerStatus> {
-        Err(scripted_error("inspect is not used by sweep_project"))
+        Err(scripted_error("inspect is not used by sweep_instance"))
     }
 
     async fn wait_healthy(&self, _id: &ResourceId, _timeout: Duration) -> Result<()> {
-        Err(scripted_error("wait_healthy is not used by sweep_project"))
+        Err(scripted_error("wait_healthy is not used by sweep_instance"))
     }
 
     async fn logs(&self, _id: &ResourceId, _follow: bool) -> Result<LogChunkStream> {
-        Err(scripted_error("logs is not used by sweep_project"))
+        Err(scripted_error("logs is not used by sweep_instance"))
     }
 
-    async fn ensure_project_network(&self, _project: &str) -> Result<()> {
+    async fn ensure_instance_network(&self, _scope: &InstanceScope) -> Result<()> {
         Err(scripted_error(
-            "ensure_project_network is not used by sweep_project",
+            "ensure_instance_network is not used by sweep_instance",
         ))
     }
 
-    async fn teardown_project_network(&self, _project: &str) -> Result<()> {
+    async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<()> {
         let mut state = self.lock();
         state.network_teardown_calls += 1;
+        state.torn_down_networks.push(scope.effective_name());
         if state.always_fail_network_teardown {
             return Err(scripted_error("scripted network teardown failure"));
         }
@@ -311,16 +394,24 @@ impl ResourceRuntime for ScriptedRuntime {
                 "scripted transient network teardown failure",
             ));
         }
-        if state.containers.is_empty() {
-            Ok(())
-        } else {
+        if state
+            .containers
+            .iter()
+            .any(|container| scope.owns(&container.labels))
+        {
             Err(scripted_error(
                 "network teardown fails while a container is still attached",
             ))
+        } else {
+            Ok(())
         }
     }
 
-    async fn process_bind_address(&self, _project: &str) -> Result<IpAddr> {
+    async fn published_ports(&self, _id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        unimplemented!("not used by this test")
+    }
+
+    async fn process_bind_address(&self, _scope: &InstanceScope) -> Result<IpAddr> {
         unimplemented!("not used by this test")
     }
 }
@@ -339,7 +430,7 @@ async fn sweep_removes_a_container_created_after_the_first_listing() {
     let settle_delay = policy.settle_delay;
 
     let started_at = Instant::now();
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
     let elapsed = started_at.elapsed();
     let sweep_list_calls = runtime.list_calls();
 
@@ -360,7 +451,7 @@ async fn sweep_removes_a_container_created_after_the_first_listing() {
     );
     assert!(
         runtime
-            .list_managed("demo")
+            .list_managed(&demo())
             .await
             .expect("listing succeeds")
             .is_empty(),
@@ -390,7 +481,7 @@ async fn sweep_reclaims_an_orphaned_network_without_settling() {
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
 
     let started_at = Instant::now();
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
     let elapsed = started_at.elapsed();
 
     assert_eq!(
@@ -419,7 +510,7 @@ async fn sweep_stops_after_max_passes_when_containers_keep_reappearing() {
     let mut policy = SweepPolicy::with_grace(Duration::from_secs(1));
     policy.max_passes = NonZeroU32::new(3).expect("3 is nonzero");
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     assert_eq!(
         report.passes, 3,
@@ -449,7 +540,7 @@ async fn sweep_removes_a_container_whose_stop_failed() {
         .fail_stop_for("app");
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     assert!(
         report.failures.iter().any(|failure| matches!(
@@ -464,7 +555,7 @@ async fn sweep_removes_a_container_whose_stop_failed() {
     );
     assert!(
         runtime
-            .list_managed("demo")
+            .list_managed(&demo())
             .await
             .expect("listing succeeds")
             .is_empty(),
@@ -486,7 +577,7 @@ async fn sweep_reports_a_persistent_network_teardown_failure() {
     let mut policy = SweepPolicy::with_grace(Duration::from_secs(1));
     policy.max_passes = NonZeroU32::new(3).expect("3 is nonzero");
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     let network_teardown_failures = report
         .failures
@@ -516,7 +607,7 @@ async fn sweep_recovers_from_a_transient_network_teardown_failure() {
     let runtime = ScriptedRuntime::new().fail_network_teardown_times(2);
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     assert_eq!(
         runtime.network_teardown_calls(),
@@ -540,7 +631,7 @@ async fn sweep_recovers_from_a_transient_listing_failure() {
         .fail_list_times(1);
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     assert_eq!(
         report.removed_resources,
@@ -569,7 +660,7 @@ async fn down_sweeps_manual_resources_whatever_their_status() {
         .with_exited_container("job_failed", 3);
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &demo(), policy).await;
 
     let mut removed = report.removed_resources.clone();
     removed.sort();
@@ -577,7 +668,7 @@ async fn down_sweeps_manual_resources_whatever_their_status() {
     assert!(report.is_clean(), "report should be clean: {report:?}");
     assert!(
         runtime
-            .list_managed("demo")
+            .list_managed(&demo())
             .await
             .expect("listing succeeds")
             .is_empty(),
@@ -610,7 +701,7 @@ async fn sweep_reports_each_pass_when_it_completes() {
     let started_at = Instant::now();
     let mut observed = Vec::new();
 
-    let report = sweep_project_observed(&runtime, "demo", policy, |outcome| {
+    let report = sweep_instance_observed(&runtime, &demo(), policy, |outcome| {
         observed.push(ObservedPass {
             pass: outcome.pass,
             stopped_resources: outcome.stopped_resources.to_vec(),
@@ -666,7 +757,7 @@ async fn sweep_reports_a_pass_failure_with_the_pass_that_met_it() {
     let policy = SweepPolicy::with_grace(Duration::from_secs(1));
     let mut failure_counts = Vec::new();
 
-    let report = sweep_project_observed(&runtime, "demo", policy, |outcome| {
+    let report = sweep_instance_observed(&runtime, &demo(), policy, |outcome| {
         failure_counts.push((outcome.pass, outcome.failures.len()));
     })
     .await;
@@ -681,4 +772,125 @@ async fn sweep_reports_a_pass_failure_with_the_pass_that_met_it() {
         failure_counts.iter().skip(1).all(|(_, count)| *count == 0),
         "later passes must not repeat it: {failure_counts:?}"
     );
+}
+
+/// A `down` of the primary while forks run leaves the forks
+/// alone. The double decides ownership with [`InstanceScope::owns`], like the
+/// real runtime, so a sweep that reached a fork would show in the table.
+#[tokio::test(start_paused = true)]
+async fn sweeping_the_primary_leaves_every_fork_alone() {
+    let fork = fork_of("demo", "k");
+    let runtime = ScriptedRuntime::new()
+        .with_container_of(&demo(), "api")
+        .with_container_of(&demo(), "db")
+        .with_container_of(&fork, "api")
+        .with_container_of(&fork, "db");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+
+    let report = sweep_instance(&runtime, &demo(), policy).await;
+
+    assert!(report.is_clean(), "report should be clean: {report:?}");
+    assert_eq!(
+        report.removed_resources,
+        vec!["api".to_owned(), "db".to_owned()]
+    );
+    let untouched = ["seed-demo.k-api".to_owned(), "seed-demo.k-db".to_owned()];
+    for id in &untouched {
+        assert!(
+            !runtime.stopped_ids().contains(id),
+            "the fork container {id} must not be stopped"
+        );
+        assert!(
+            !runtime.removed_ids().contains(id),
+            "the fork container {id} must not be removed"
+        );
+    }
+    assert_eq!(runtime.container_count(), 2, "both fork containers remain");
+    assert_eq!(
+        runtime.torn_down_networks(),
+        vec!["demo".to_owned()],
+        "only the network of the primary is torn down"
+    );
+    assert_eq!(
+        runtime
+            .list_managed(&fork)
+            .await
+            .expect("listing succeeds")
+            .len(),
+        2,
+        "the fork still lists its containers"
+    );
+}
+
+/// The converse: sweeping a fork leaves the primary alone.
+#[tokio::test(start_paused = true)]
+async fn sweeping_a_fork_leaves_the_primary_alone() {
+    let fork = fork_of("demo", "k");
+    let runtime = ScriptedRuntime::new()
+        .with_container_of(&demo(), "api")
+        .with_container_of(&fork, "api");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+
+    let report = sweep_instance(&runtime, &fork, policy).await;
+
+    assert!(report.is_clean(), "report should be clean: {report:?}");
+    assert_eq!(runtime.removed_ids(), vec!["seed-demo.k-api".to_owned()]);
+    assert_eq!(runtime.torn_down_networks(), vec!["demo.k".to_owned()]);
+    assert_eq!(
+        runtime.container_count(),
+        1,
+        "the primary container remains"
+    );
+}
+
+/// A container created by a 0.6.1 release carries only
+/// `lightshuttle.project=<project>`. The primary still lists, stops and
+/// removes it, and it reports no fork key.
+#[tokio::test(start_paused = true)]
+async fn containers_from_0_6_1_are_still_swept_by_the_primary() {
+    let runtime = ScriptedRuntime::new().with_legacy_container("demo", "db");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+
+    let listed = runtime
+        .list_managed(&demo())
+        .await
+        .expect("listing succeeds");
+    assert_eq!(listed.len(), 1, "the legacy container is the primary's");
+    assert_eq!(listed[0].instance, None, "it names no fork");
+
+    let report = sweep_instance(&runtime, &demo(), policy).await;
+
+    assert!(report.is_clean(), "report should be clean: {report:?}");
+    assert_eq!(report.removed_resources, vec!["db".to_owned()]);
+    assert_eq!(runtime.container_count(), 0);
+}
+
+/// A fork container reports the key of its fork.
+#[tokio::test]
+async fn a_fork_container_reports_its_instance_key() {
+    let fork = fork_of("demo", "k");
+    let runtime = ScriptedRuntime::new().with_container_of(&fork, "api");
+
+    let listed = runtime.list_managed(&fork).await.expect("listing succeeds");
+
+    assert_eq!(listed[0].instance.as_deref(), Some("k"));
+}
+
+/// `sweep_project` is published since 0.6.0: it keeps working, for the
+/// primary instance only.
+#[tokio::test(start_paused = true)]
+#[allow(deprecated)]
+async fn deprecated_sweep_project_still_sweeps_the_primary() {
+    let fork = fork_of("demo", "k");
+    let runtime = ScriptedRuntime::new()
+        .with_container_of(&demo(), "api")
+        .with_container_of(&fork, "api");
+    let policy = SweepPolicy::with_grace(Duration::from_secs(1));
+
+    let report = lightshuttle_runtime::sweep_project(&runtime, "demo", policy).await;
+
+    assert!(report.is_clean(), "report should be clean: {report:?}");
+    assert_eq!(report.removed_resources, vec!["api".to_owned()]);
+    assert_eq!(runtime.container_count(), 1, "the fork container remains");
+    assert_eq!(runtime.torn_down_networks(), vec!["demo".to_owned()]);
 }

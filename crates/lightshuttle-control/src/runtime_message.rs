@@ -22,6 +22,9 @@ pub(crate) fn public_message(err: &RuntimeError) -> &'static str {
         }
         RuntimeError::Start(_)
         | RuntimeError::ProcessStart { .. }
+        | RuntimeError::ProcessPortReservation { .. }
+        | RuntimeError::ProcessPortUnavailable { .. }
+        | RuntimeError::ProcessNotListening { .. }
         | RuntimeError::ExecutableNotFound { .. }
         | RuntimeError::InvalidSpec(_) => {
             "the resource could not be started; see the lightshuttle up logs for details"
@@ -33,7 +36,8 @@ pub(crate) fn public_message(err: &RuntimeError) -> &'static str {
         }
         RuntimeError::NotFound(_)
         | RuntimeError::ProcessNotSupervised { .. }
-        | RuntimeError::ProcessExited { .. } => {
+        | RuntimeError::ProcessExited { .. }
+        | RuntimeError::ProcessExitedOnReservedPort { .. } => {
             "the resource is not running; see the lightshuttle up logs for details"
         }
         RuntimeError::Timeout { .. } => {

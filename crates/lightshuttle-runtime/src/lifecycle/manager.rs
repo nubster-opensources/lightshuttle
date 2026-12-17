@@ -26,7 +26,7 @@
 //! `SIGKILL`. After all containers are removed, the per-project bridge network
 //! is torn down.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -62,8 +62,9 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
-    ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
-    outputs_for_consumer, published_addresses,
+    ConsumerKind, InstanceScope, PortBinding, ProcessSpec, PublishedAddress, ResourceOutputs,
+    ResourceSpec, declared_host_ports, lower_spec, outputs_for_consumer_with_published,
+    published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -85,8 +86,13 @@ use lightshuttle_spec::{
 struct ResolvedDependency {
     /// The dependency as it stands after its own interpolation ran.
     kind: ResourceKind,
-    /// Project the dependency belongs to.
-    project: String,
+    /// Instance the dependency belongs to.
+    scope: InstanceScope,
+    /// The ports the dependency published, with the host port the daemon
+    /// really bound. Empty for the primary instance, which publishes the ports
+    /// it declared and reads nothing back; filled for a fork, whose declared
+    /// host ports belong to the primary and must never reach a consumer.
+    published: Vec<PortBinding>,
 }
 
 /// Per-resource shared state.
@@ -109,6 +115,29 @@ struct NodeHandle {
     exit_code: Arc<Mutex<Option<i32>>>,
     /// The task waiting for the current run to end on its own, if any.
     exit_watcher: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+    /// The ports the last run of a fork was published on, as read back. The
+    /// dependants of the resource hold these ports, so a restart asks for
+    /// exactly them. Empty for the primary instance, which reads nothing back,
+    /// and once the run is forgotten.
+    held_ports: Arc<Mutex<Vec<PortBinding>>>,
+    /// Which starts of this resource must not go on: a dependency lost the
+    /// port they rendered into their environment. Every start takes a ticket
+    /// when it begins and reads the verdict before each status it publishes.
+    tickets: Arc<Mutex<StartTickets>>,
+}
+
+/// The tickets handed to the starts of one resource, and which of them a
+/// dependency has since made stale.
+///
+/// A ticket is stale for good: a newer start never revives an older one.
+#[derive(Debug, Default)]
+struct StartTickets {
+    /// The last ticket handed out.
+    last: u64,
+    /// Every ticket up to this one is stale.
+    stale_up_to: u64,
+    /// Why they are stale.
+    reason: String,
 }
 
 impl NodeHandle {
@@ -118,6 +147,32 @@ impl NodeHandle {
         if let Some(watcher) = watcher {
             watcher.abort();
         }
+    }
+
+    /// Takes the ticket of a start that is beginning.
+    fn begin_start(&self) -> u64 {
+        let mut tickets = lock_ignoring_poison(&self.tickets);
+        tickets.last += 1;
+        tickets.last
+    }
+
+    /// Marks every start begun so far as wired to a port nobody holds any
+    /// more. Starts that begin later are not affected.
+    fn mark_stale(&self, reason: String) {
+        let mut tickets = lock_ignoring_poison(&self.tickets);
+        tickets.stale_up_to = tickets.last;
+        tickets.reason = reason;
+    }
+
+    /// Whether the start holding `ticket` must be abandoned, and why.
+    fn stale_reason(&self, ticket: u64) -> Option<String> {
+        let tickets = lock_ignoring_poison(&self.tickets);
+        (ticket <= tickets.stale_up_to).then(|| tickets.reason.clone())
+    }
+
+    /// Whether no start has begun since the one holding `ticket`.
+    fn is_latest_start(&self, ticket: u64) -> bool {
+        lock_ignoring_poison(&self.tickets).last == ticket
     }
 
     /// Withdraws what the current run published (start instant, addresses,
@@ -140,6 +195,7 @@ impl NodeHandle {
         *lock_ignoring_poison(&self.started_at) = None;
         lock_ignoring_poison(&self.addresses).clear();
         *lock_ignoring_poison(&self.exit_code) = None;
+        lock_ignoring_poison(&self.held_ports).clear();
         let _ = self.outputs_tx.send(None);
     }
 }
@@ -200,6 +256,27 @@ pub struct LifecycleManager<R: ResourceRuntime + 'static> {
     extra_env: Arc<HashMap<String, String>>,
     generated_secrets: Arc<dyn GeneratedSecretStore>,
     admission_closed: Arc<AtomicBool>,
+    /// Every host port the manifest declares, for any resource. A fork never
+    /// publishes one of them: the primary instance may be using it.
+    declared_host_ports: Arc<BTreeSet<u16>>,
+}
+
+/// A manager shares everything it holds, so a copy drives the same stack. A
+/// task that must act on the other resources of the stack, such as the one
+/// following a run that ends on its own, owns one.
+impl<R: ResourceRuntime + 'static> Clone for LifecycleManager<R> {
+    fn clone(&self) -> Self {
+        Self {
+            plan: Arc::clone(&self.plan),
+            runtime: Arc::clone(&self.runtime),
+            nodes: self.nodes.clone(),
+            event_tx: self.event_tx.clone(),
+            extra_env: Arc::clone(&self.extra_env),
+            generated_secrets: Arc::clone(&self.generated_secrets),
+            admission_closed: Arc::clone(&self.admission_closed),
+            declared_host_ports: Arc::clone(&self.declared_host_ports),
+        }
+    }
 }
 
 impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
@@ -231,9 +308,16 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     operation_lock: Arc::new(tokio::sync::Mutex::new(())),
                     exit_code: Arc::new(Mutex::new(None)),
                     exit_watcher: Arc::new(Mutex::new(None)),
+                    held_ports: Arc::new(Mutex::new(Vec::new())),
+                    tickets: Arc::new(Mutex::new(StartTickets::default())),
                 },
             );
         }
+        let declared_host_ports: BTreeSet<u16> = plan
+            .nodes()
+            .iter()
+            .flat_map(|node| declared_host_ports(&node.resource))
+            .collect();
         let manager = Self {
             plan: Arc::new(plan),
             runtime: Arc::new(runtime),
@@ -242,6 +326,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             extra_env: Arc::new(HashMap::new()),
             generated_secrets: Arc::new(InMemoryGeneratedSecretStore::new()),
             admission_closed: Arc::new(AtomicBool::new(false)),
+            declared_host_ports: Arc::new(declared_host_ports),
         };
         (manager, event_rx)
     }
@@ -309,7 +394,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// started would give a process that the plan happens to start first the
     /// loopback, and no container could then reach it.
     async fn ensure_network_if_the_project_holds_a_container(&self) -> Result<(), LifecycleError> {
-        let Some(project) = self.plan.nodes().first().map(|node| node.project.as_str()) else {
+        let Some(scope) = self.plan.nodes().first().map(|node| node.scope.clone()) else {
             return Ok(());
         };
         if self.plan.nodes().iter().all(|node| node.kind == "process") {
@@ -317,10 +402,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         }
 
         self.runtime
-            .ensure_project_network(project)
+            .ensure_instance_network(&scope)
             .await
             .map_err(|source| LifecycleError::Start {
-                resource: project.to_owned(),
+                resource: scope.effective_name(),
                 source,
             })
     }
@@ -381,19 +466,20 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
 
             let node_handle = self.nodes[&node.name].clone();
             let resource = node.resource.clone();
-            let project = node.project.clone();
+            let scope = node.scope.clone();
             let name = node.name.clone();
             let start_mode = node.start_mode;
             let runtime = Arc::clone(&self.runtime);
             let event_tx = self.event_tx.clone();
             let extra_env = Arc::clone(&self.extra_env);
             let generated_secrets = Arc::clone(&self.generated_secrets);
+            let owner = self.clone();
 
             tasks.spawn(async move {
                 start_one(
                     name,
                     resource,
-                    project,
+                    scope,
                     runtime,
                     node_handle,
                     dep_status_rxs,
@@ -402,6 +488,8 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     extra_env,
                     generated_secrets,
                     start_mode,
+                    Vec::new(),
+                    owner,
                 )
                 .await
             });
@@ -651,7 +739,7 @@ async fn await_dependency(
 async fn start_one<R: ResourceRuntime + 'static>(
     name: String,
     resource: ResourceKind,
-    project: String,
+    scope: InstanceScope,
     runtime: Arc<R>,
     handle: NodeHandle,
     dep_status_rxs: HashMap<String, watch::Receiver<NodeStatus>>,
@@ -660,7 +748,10 @@ async fn start_one<R: ResourceRuntime + 'static>(
     extra_env: Arc<HashMap<String, String>>,
     generated_secrets: Arc<dyn GeneratedSecretStore>,
     start_mode: StartMode,
+    pinned_ports: Vec<PortBinding>,
+    owner: LifecycleManager<R>,
 ) -> Result<(), LifecycleError> {
+    let ticket = handle.begin_start();
     // 1. Wait for every dependency to be ready and to have published its
     //    outputs, failing as soon as one fails or stops. Rendering happens
     //    later, once, from the point of view of the resource being started.
@@ -704,7 +795,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // 3. Resolve interpolations on the raw resource, lower it, then inject
     //    the LSH_<DEP>_<PROP> env vars.
     let consumer = match &resource {
-        ResourceKind::Process(_) => match runtime.process_bind_address(&project).await {
+        ResourceKind::Process(_) => match runtime.process_bind_address(&scope).await {
             Ok(process_address) => ConsumerKind::Process { process_address },
             Err(source) => {
                 let _ = handle.status_tx.send(NodeStatus::Failed {
@@ -726,15 +817,9 @@ async fn start_one<R: ResourceRuntime + 'static>(
         ConsumerKind::Process { process_address } => Some(*process_address),
         ConsumerKind::Container => None,
     };
-    let (
-        ResolvedResource {
-            spec: resolved_spec,
-            outputs: _,
-        },
-        resolved_kind,
-    ) = match interpolate_lower_and_inject(
+    let (mut resolved_spec, resolved_kind) = match interpolate_lower_and_inject(
         &resource,
-        &project,
+        &scope,
         &name,
         &dep_resources,
         &extra_env,
@@ -753,10 +838,25 @@ async fn start_one<R: ResourceRuntime + 'static>(
         }
     };
 
+    // A restart of a fork asks for the ports the previous run was published
+    // on: its dependants hold them, and a different one would reach none of
+    // them. The primary pins nothing.
+    pin_ports(&mut resolved_spec, &pinned_ports);
+    // A fork never reserves a port the manifest declares. The primary reserves
+    // nothing and is left as it is.
+    if scope.remaps_host_ports() {
+        avoid_declared_ports(&mut resolved_spec, &owner.declared_host_ports);
+    }
+
+    if handle.stale_reason(ticket).is_some() {
+        abandon_stale_start(&handle, ticket);
+        return Ok(());
+    }
+
     // 4. Remove any container left over from a previous run so the
     //    create call below never collides with a stale name.
     let _ = handle.status_tx.send(NodeStatus::Starting);
-    if let Err(source) = runtime.remove(resolved_spec.name()).await {
+    if let Err(source) = runtime.remove(resolved_spec.name(), &scope).await {
         let _ = handle.status_tx.send(NodeStatus::Failed {
             reason: source.to_string(),
         });
@@ -796,6 +896,57 @@ async fn start_one<R: ResourceRuntime + 'static>(
         let mut guard = lock_ignoring_poison(&handle.started_at);
         *guard = Some(SystemTime::now());
     }
+
+    // A fork asked the daemon for free host ports, so the real ones exist only
+    // now. They are read back before anything is published or handed to a
+    // dependant, and replace the zeros of the spec: an address built from a
+    // zero, or from the declared port of the primary, would point nowhere or at
+    // the wrong instance. The primary publishes what it declared and reads
+    // nothing. Read right after the start rather than after the health wait:
+    // the addresses below are published before it, and a binding is there as
+    // soon as the container runs.
+    let published = if scope.remaps_host_ports() {
+        let read = read_back_host_ports(
+            runtime.as_ref(),
+            &id,
+            &name,
+            &mut resolved_spec,
+            &owner.declared_host_ports,
+        )
+        .await
+        .and_then(|published| {
+            ensure_ports_kept(&name, &pinned_ports, &published)?;
+            Ok(published)
+        });
+        match read {
+            Ok(published) => published,
+            Err(source) => {
+                // A fork run whose ports are unknown, or are ports of the
+                // primary instance, must not be left running on them.
+                stop_failed_run(runtime.as_ref(), &id, &name).await;
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: source.to_string(),
+                });
+                let _ = event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: name.clone(),
+                    error: source.to_string(),
+                });
+                return Err(LifecycleError::Start {
+                    resource: name,
+                    source,
+                });
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    lock_ignoring_poison(&handle.held_ports).clone_from(&published);
+    let holds_ports = !published.is_empty();
+    if handle.stale_reason(ticket).is_some() {
+        stop_abandoned_run(runtime.as_ref(), &id, &name).await;
+        abandon_stale_start(&handle, ticket);
+        return Ok(());
+    }
     *lock_ignoring_poison(&handle.addresses) = published_addresses(&resolved_spec, bind_address);
     let _ = handle.status_tx.send(NodeStatus::Running);
     let _ = event_tx.send(LifecycleEvent::ResourceStarted {
@@ -810,18 +961,30 @@ async fn start_one<R: ResourceRuntime + 'static>(
             .and_then(|container| container.healthcheck.as_ref()),
     );
     let wait_span = info_span!("wait_healthy", resource = %name);
-    match runtime
+    let waited = runtime
         .wait_healthy(&id, budget)
         .instrument(wait_span)
-        .await
-    {
+        .await;
+    // Whatever the wait says, a run whose dependency lost its port is over:
+    // it was stopped and failed by that dependency, and what it reports now
+    // (healthy, or an error of the stop that ended it) is not its own news.
+    if handle.stale_reason(ticket).is_some() {
+        stop_abandoned_run(runtime.as_ref(), &id, &name).await;
+        abandon_stale_start(&handle, ticket);
+        return Ok(());
+    }
+    match waited {
         Ok(()) => {
             let _ = handle.outputs_tx.send(Some(ResolvedDependency {
                 kind: resolved_kind,
-                project: project.clone(),
+                scope: scope.clone(),
+                published,
             }));
             let _ = handle.status_tx.send(NodeStatus::Healthy);
             let _ = event_tx.send(LifecycleEvent::ResourceHealthy { name: name.clone() });
+            // A fork resource that ends on its own frees the host ports its
+            // dependants hold, so the one following it fails them. The primary
+            // holds no port and is followed as it always was.
             exit_watch::watch_exit(
                 Arc::clone(&runtime),
                 &handle,
@@ -829,6 +992,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
                 name,
                 start_mode,
                 id,
+                holds_ports.then_some(owner),
             );
             Ok(())
         }
@@ -853,13 +1017,28 @@ async fn start_one<R: ResourceRuntime + 'static>(
             // not broken). When the inspection cannot say the run ended, it
             // is kept as it is, as it is after a timeout: a service that
             // still runs stays reachable for debugging.
-            if let Ok(ContainerStatus::Stopped { exit_code }) = runtime.inspect(&id).await {
+            //
+            // A fork process that missed the port reserved for it is the
+            // exception: it may sit on a port of the primary instance, so it
+            // is stopped and withdrawn whatever it still does.
+            let missed_reserved_port = scope.remaps_host_ports()
+                && matches!(
+                    source,
+                    RuntimeError::ProcessNotListening { .. }
+                        | RuntimeError::ProcessExitedOnReservedPort { .. }
+                );
+            let mut ended = missed_reserved_port;
+            if missed_reserved_port {
+                stop_failed_run(runtime.as_ref(), &id, &name).await;
+                handle.withdraw_published();
+            } else if let Ok(ContainerStatus::Stopped { exit_code }) = runtime.inspect(&id).await {
                 if start_mode == StartMode::Manual && exit_code == Some(0) {
                     exit_watch::settle_after_exit(&handle, &event_tx, &name, start_mode, exit_code);
                     return Ok(());
                 }
                 *lock_ignoring_poison(&handle.exit_code) = exit_code;
                 handle.withdraw_published();
+                ended = true;
             }
             let _ = handle.status_tx.send(NodeStatus::Failed {
                 reason: source.to_string(),
@@ -868,12 +1047,217 @@ async fn start_one<R: ResourceRuntime + 'static>(
                 name: name.clone(),
                 error: source.to_string(),
             });
+            if ended && holds_ports {
+                // The ports this run held are free now, and a dependant may
+                // still be wired to them.
+                owner.fail_running_dependants(&name, &source).await;
+            }
             Err(LifecycleError::Start {
                 resource: name,
                 source,
             })
         }
     }
+}
+
+/// Ends a start whose dependency lost the port it rendered. The failure was
+/// already published by whoever marked it stale, and it belongs to the
+/// dependency: no status or event is published here, and an error is not
+/// returned, so a boot rollback does not take down the rest of the stack.
+///
+/// What the run published is withdrawn, unless a newer start of the resource
+/// has begun: what is published then is that start's.
+fn abandon_stale_start(handle: &NodeHandle, ticket: u64) {
+    if handle.is_latest_start(ticket) {
+        handle.withdraw_published();
+    }
+}
+
+/// Stops the container of a run that is being abandoned, and says so when it
+/// cannot.
+async fn stop_abandoned_run<R: ResourceRuntime>(runtime: &R, id: &ResourceId, name: &str) {
+    if let Err(error) = runtime.stop(id, Duration::from_secs(10)).await {
+        warn!(resource = %name, %error, "could not stop a run abandoned after its dependency lost its port");
+    }
+}
+
+/// Stops the run of a fork resource that failed in a way that leaves it on
+/// ports nobody vetted, and says so when it cannot.
+///
+/// The container is kept on the node, so its logs stay readable and the next
+/// stop or teardown removes it.
+async fn stop_failed_run<R: ResourceRuntime>(runtime: &R, id: &ResourceId, name: &str) {
+    if let Err(error) = runtime.stop(id, Duration::from_secs(10)).await {
+        warn!(resource = %name, %error, "could not stop a fork run that failed on its ports");
+    }
+}
+
+/// Tells a fork process which host ports it must never reserve.
+fn avoid_declared_ports(spec: &mut ResourceSpec, declared: &BTreeSet<u16>) {
+    if let ResourceSpec::Process(process) = spec {
+        process.avoided_ports.clone_from(declared);
+    }
+}
+
+/// Asks `spec` for the host ports a previous run of it was published on.
+///
+/// A container binding takes the host port of the pinned binding with the same
+/// container port, in place of the `0` a fork starts with. A process takes the
+/// pinned binding of its declared port as the port the runtime must reserve.
+/// A binding with nothing pinned for it is left as it is: on a first start
+/// there is nothing pinned at all.
+fn pin_ports(spec: &mut ResourceSpec, pinned: &[PortBinding]) {
+    if pinned.is_empty() {
+        return;
+    }
+    match spec {
+        ResourceSpec::Container(container) => {
+            for binding in &mut container.ports {
+                if let Some(held) = pinned
+                    .iter()
+                    .find(|held| held.container_port == binding.container_port)
+                {
+                    binding.host_port = held.host_port;
+                }
+            }
+        }
+        ResourceSpec::Process(process) => {
+            process.pinned_port = process.port.and_then(|declared| {
+                pinned
+                    .iter()
+                    .find(|held| held.container_port == declared)
+                    .map(|held| held.host_port)
+            });
+        }
+    }
+}
+
+/// Fails when a restarted resource came back on other ports than the ones its
+/// dependants hold.
+///
+/// The runtime is asked for exactly those ports and fails the start when it
+/// cannot have them, so a mismatch here means the answer of the runtime cannot
+/// be trusted: the restart fails rather than publish a port nobody reads.
+fn ensure_ports_kept(
+    resource: &str,
+    pinned: &[PortBinding],
+    published: &[PortBinding],
+) -> Result<(), RuntimeError> {
+    for held in pinned {
+        let kept = published.iter().any(|binding| {
+            binding.container_port == held.container_port && binding.host_port == held.host_port
+        });
+        if !kept {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "`{resource}` came back without port {} published on {}, the port its \
+                 dependants hold",
+                held.container_port, held.host_port
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the host ports a fork really got, and writes them into `spec`, in
+/// place of the zeros a container was started with and of the port a process
+/// declared.
+///
+/// Returns the resulting bindings, which a consumer renders its references
+/// from. A container binding carries the container port and the host port the
+/// daemon chose. A process binding carries its declared port and the port
+/// reserved for it, which is also written into the spec: the declared port
+/// belongs to the primary instance. A spec declaring no port has nothing to
+/// read and returns no binding.
+///
+/// # Errors
+///
+/// Returns the runtime's error when the ports cannot be read, and
+/// [`RuntimeError::MissingPublishedPort`] naming `resource` and the container
+/// port when the daemon reports no usable host port for a declared one: a zero
+/// would be propagated into every address built from it.
+async fn read_back_host_ports<R: ResourceRuntime>(
+    runtime: &R,
+    id: &ResourceId,
+    resource: &str,
+    spec: &mut ResourceSpec,
+    declared: &BTreeSet<u16>,
+) -> Result<Vec<PortBinding>, RuntimeError> {
+    let container = match spec {
+        ResourceSpec::Container(container) => container,
+        ResourceSpec::Process(process) => {
+            return read_back_process_port(runtime, id, resource, process, declared).await;
+        }
+    };
+    if container.ports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let published = runtime.published_ports(id).await?;
+    for binding in &mut container.ports {
+        let real = published
+            .iter()
+            .find(|port| port.container_port == binding.container_port && port.host_port != 0)
+            .ok_or_else(|| RuntimeError::MissingPublishedPort {
+                resource: resource.to_owned(),
+                container_port: binding.container_port,
+            })?;
+        ensure_not_declared(resource, real.host_port, declared)?;
+        binding.host_port = real.host_port;
+    }
+    Ok(container.ports.clone())
+}
+
+/// Fails when a fork was given a host port that the manifest declares.
+///
+/// The declared ports belong to the primary instance: it may be using one
+/// while the fork starts, or start on it later.
+fn ensure_not_declared(
+    resource: &str,
+    host_port: u16,
+    declared: &BTreeSet<u16>,
+) -> Result<(), RuntimeError> {
+    if declared.contains(&host_port) {
+        return Err(RuntimeError::DeclaredPortTaken {
+            resource: resource.to_owned(),
+            port: host_port,
+        });
+    }
+    Ok(())
+}
+
+/// Reads the port reserved for a fork's process and writes it into `process`.
+///
+/// # Errors
+///
+/// Returns the runtime's error when the ports cannot be read, and
+/// [`RuntimeError::MissingPublishedPort`] naming `resource` and the declared
+/// port when the runtime reports no usable port for it.
+async fn read_back_process_port<R: ResourceRuntime>(
+    runtime: &R,
+    id: &ResourceId,
+    resource: &str,
+    process: &mut ProcessSpec,
+    declared_elsewhere: &BTreeSet<u16>,
+) -> Result<Vec<PortBinding>, RuntimeError> {
+    let Some(declared) = process.port else {
+        return Ok(Vec::new());
+    };
+    let reserved = runtime
+        .published_ports(id)
+        .await?
+        .into_iter()
+        .find(|port| port.container_port == declared && port.host_port != 0)
+        .ok_or_else(|| RuntimeError::MissingPublishedPort {
+            resource: resource.to_owned(),
+            container_port: declared,
+        })?;
+    ensure_not_declared(resource, reserved.host_port, declared_elsewhere)?;
+    process.port = Some(reserved.host_port);
+    Ok(vec![PortBinding::new(
+        declared,
+        None,
+        reserved.host_port,
+        process.port_scheme,
+    )])
 }
 
 /// Resolve every interpolatable field of `resource` against `dep_outputs`
@@ -897,13 +1281,13 @@ async fn start_one<R: ResourceRuntime + 'static>(
 /// variable, or when lowering the resolved resource fails.
 fn interpolate_lower_and_inject(
     resource: &ResourceKind,
-    project: &str,
+    scope: &InstanceScope,
     name: &str,
     dep_resources: &HashMap<String, ResolvedDependency>,
     extra_env: &HashMap<String, String>,
     consumer: ConsumerKind,
     secrets: &dyn GeneratedSecretStore,
-) -> std::result::Result<(ResolvedResource, ResourceKind), String> {
+) -> std::result::Result<(ResourceSpec, ResourceKind), String> {
     // `consumer` says which side is asking. This is the whole reason the
     // rendering happens here, in the consumer, rather than once in each
     // producer: the same reference on the same dependency renders to two
@@ -912,9 +1296,14 @@ fn interpolate_lower_and_inject(
 
     let mut dep_outputs: HashMap<String, ResourceOutputs> = HashMap::new();
     for (dep_name, dependency) in dep_resources {
-        let outputs =
-            outputs_for_consumer(&dependency.project, dep_name, &dependency.kind, consumer)
-                .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
+        let outputs = outputs_for_consumer_with_published(
+            &dependency.scope,
+            dep_name,
+            &dependency.kind,
+            consumer,
+            &dependency.published,
+        )
+        .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
         dep_outputs.insert(dep_name.clone(), outputs);
     }
 
@@ -935,16 +1324,17 @@ fn interpolate_lower_and_inject(
     // and every consumer rendering the stored resource then read the same one.
     secrets
         .pin(
-            project,
+            &scope.effective_name(),
             name,
             &mut resolved_resource,
             has_persistent_data(resource),
         )
         .map_err(|e| e.to_string())?;
 
-    // Lower the fully resolved resource to its spec and outputs.
-    let mut resolved =
-        from_resource(project, name, &resolved_resource).map_err(|e| e.to_string())?;
+    // Lower the fully resolved resource to the spec it starts from. Its own
+    // outputs are not read: a dependant renders them for itself, from what the
+    // resource published.
+    let mut lowered = lower_spec(scope, name, &resolved_resource).map_err(|e| e.to_string())?;
 
     // Inject LSH_<DEP>_<PROPERTY> variables from the same rendering the
     // interpolations used, so a reference and its automatic variable can never
@@ -954,13 +1344,12 @@ fn interpolate_lower_and_inject(
         for (prop, value) in outputs {
             let prop_upper = prop.to_uppercase().replace('-', "_");
             let key = format!("LSH_{dep_upper}_{prop_upper}");
-            resolved
-                .spec
+            lowered
                 .env_mut()
                 .entry(key)
                 .or_insert_with(|| value.clone());
         }
     }
 
-    Ok((resolved, resolved_resource))
+    Ok((lowered, resolved_resource))
 }

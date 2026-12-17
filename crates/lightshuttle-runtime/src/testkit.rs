@@ -56,9 +56,14 @@ use futures::stream::{Stream, StreamExt};
 use crate::docker::DockerRuntime;
 use crate::error::RuntimeError;
 use crate::host_runtime::HostRuntime;
-use crate::runtime::{ContainerStatus, LogChunk, LogChunkStream, ResourceId, ResourceRuntime};
+use crate::runtime::{
+    ContainerStatus, LogChunk, LogChunkStream, PublishedPort, ResourceId, ResourceRuntime,
+};
 use crate::sync::lock_ignoring_poison;
-use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
+use lightshuttle_spec::{ContainerSpec, InstanceScope, ProcessSpec, ResourceSpec};
+
+/// First of the host ports the mock hands out for a binding declared on `0`.
+const MOCK_FREE_PORT_BASE: u16 = 49_152;
 
 /// In-memory [`ResourceRuntime`] for tests.
 ///
@@ -89,6 +94,20 @@ pub struct MockRuntime {
     create_suspensions: Arc<Mutex<HashMap<String, Duration>>>,
     stop_graces: Arc<Mutex<Vec<(String, Duration)>>>,
     torn_down_networks: Arc<Mutex<Vec<String>>>,
+    published: Arc<Mutex<HashMap<String, Vec<PublishedPort>>>>,
+    published_ports_calls: Arc<Mutex<usize>>,
+    held_host_ports: Arc<Mutex<Vec<u16>>>,
+    removed_scopes: Arc<Mutex<Vec<(String, String)>>>,
+    health_failures: Arc<Mutex<HashMap<String, HealthFailure>>>,
+}
+
+/// How a process of a fork fails the wait for its reserved port.
+#[derive(Clone, Copy)]
+enum HealthFailure {
+    /// The process runs but listens on another port.
+    NotListening { port: u16 },
+    /// The process ended while waited for.
+    ExitedOnReservedPort { port: u16, exit_code: Option<i32> },
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -145,6 +164,11 @@ impl MockRuntime {
             create_suspensions: Arc::new(Mutex::new(HashMap::new())),
             stop_graces: Arc::new(Mutex::new(Vec::new())),
             torn_down_networks: Arc::new(Mutex::new(Vec::new())),
+            published: Arc::new(Mutex::new(HashMap::new())),
+            published_ports_calls: Arc::new(Mutex::new(0)),
+            held_host_ports: Arc::new(Mutex::new(Vec::new())),
+            removed_scopes: Arc::new(Mutex::new(Vec::new())),
+            health_failures: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -276,6 +300,87 @@ impl MockRuntime {
         lock_ignoring_poison(&self.create_suspensions).insert(name.to_owned(), delay);
     }
 
+    /// Makes the container named `name` report `host_port` as the host port
+    /// bound for `container_port`, as a daemon does for a port published on `0`.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// Once any port is scripted for a name, only the scripted ones are
+    /// reported for it. A name with none scripted reports every port its spec
+    /// declares, on the declared host port or, for `0`, on a free one the mock
+    /// picks.
+    pub fn publish_port_of(&self, name: &str, container_port: u16, host_port: u16) {
+        lock_ignoring_poison(&self.published)
+            .entry(name.to_owned())
+            .or_default()
+            .push(PublishedPort {
+                container_port,
+                host_port,
+            });
+    }
+
+    /// Makes the container named `name` report no published port at all, as a
+    /// daemon does when the binding it was asked for did not happen.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn publish_nothing_for(&self, name: &str) {
+        lock_ignoring_poison(&self.published).insert(name.to_owned(), Vec::new());
+    }
+
+    /// Makes `host_port` belong to another program: a later start that asks
+    /// for exactly that host port fails, as a daemon refuses a port that is
+    /// already allocated, and a process asked to reuse it fails the same way.
+    ///
+    /// A binding declared on `0` is never refused, since the daemon picks a
+    /// free port for it.
+    pub fn hold_host_port(&self, host_port: u16) {
+        lock_ignoring_poison(&self.held_host_ports).push(host_port);
+    }
+
+    /// Makes the wait for the container named `name` fail as a process of a
+    /// fork does that runs but listens on a port other than `port`, the one
+    /// reserved for it. The process is left running.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn fail_health_not_listening(&self, name: &str, port: u16) {
+        lock_ignoring_poison(&self.health_failures)
+            .insert(name.to_owned(), HealthFailure::NotListening { port });
+    }
+
+    /// Makes the container named `name` end, as a process of a fork does that
+    /// fails to bind the port reserved for it: the wait for it reports that it
+    /// ended on `port`, and it reads as stopped with `exit_code` afterwards.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn fail_health_exited_on_reserved_port(
+        &self,
+        name: &str,
+        port: u16,
+        exit_code: Option<i32>,
+    ) {
+        lock_ignoring_poison(&self.health_failures).insert(
+            name.to_owned(),
+            HealthFailure::ExitedOnReservedPort { port, exit_code },
+        );
+    }
+
+    /// The `(container name, effective project name)` of every removal this
+    /// runtime was asked for, in order, including removals of a container that
+    /// does not exist.
+    ///
+    /// The effective project name is the one of the scope the removal was
+    /// issued for, so a test can tell the removal of a fork from the one of the
+    /// primary instance.
+    #[must_use]
+    pub fn removal_scopes(&self) -> Vec<(String, String)> {
+        lock_ignoring_poison(&self.removed_scopes).clone()
+    }
+
+    /// How many times [`ResourceRuntime::published_ports`] was called.
+    #[must_use]
+    pub fn published_ports_calls(&self) -> usize {
+        *lock_ignoring_poison(&self.published_ports_calls)
+    }
+
     /// Projects whose bridge network this runtime was asked to tear down.
     #[must_use]
     pub fn torn_down_networks(&self) -> Vec<String> {
@@ -354,6 +459,21 @@ impl MockRuntime {
         lock_ignoring_poison(&self.started_processes).clone()
     }
 
+    fn is_held(&self, host_port: u16) -> bool {
+        lock_ignoring_poison(&self.held_host_ports).contains(&host_port)
+    }
+
+    /// Starts `spec` unless it asks to reuse a port another program holds.
+    fn start_process_checked(&self, spec: &ProcessSpec) -> Result<ResourceId, RuntimeError> {
+        if let Some(port) = spec.pinned_port.filter(|port| self.is_held(*port)) {
+            return Err(RuntimeError::ProcessPinnedPortUnavailable {
+                resource: spec.resource.clone(),
+                port,
+            });
+        }
+        Ok(self.start_process(spec))
+    }
+
     /// Records `spec` as started and reports it running.
     ///
     /// A mock process needs no grace before being healthy: there is nothing to
@@ -402,7 +522,7 @@ impl MockRuntime {
     fn project_holds_a_container(&self, project: &str) -> bool {
         lock_ignoring_poison(&self.started_specs)
             .iter()
-            .any(|spec| spec.project == project)
+            .any(|spec| spec.scope().effective_name() == project)
     }
 }
 
@@ -420,8 +540,18 @@ impl ResourceRuntime for MockRuntime {
             // so the lifecycle manager can be driven without a daemon, and a
             // manager that can no longer be driven over a mixed project would
             // leave exactly the routing this lot adds untested.
-            ResourceSpec::Process(process) => return Ok(self.start_process(process)),
+            ResourceSpec::Process(process) => return self.start_process_checked(process),
         };
+        if let Some(held) = spec
+            .ports
+            .iter()
+            .map(|port| port.host_port)
+            .find(|port| *port != 0 && self.is_held(*port))
+        {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "port {held} is already allocated"
+            )));
+        }
         if lock_ignoring_poison(&self.fail_on).as_deref() == Some(spec.name.as_str()) {
             return Err(RuntimeError::InvalidSpec(format!(
                 "mock failure for `{}`",
@@ -509,7 +639,8 @@ impl ResourceRuntime for MockRuntime {
         Ok(())
     }
 
-    async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
+    async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.removed_scopes).push((name.to_owned(), scope.effective_name()));
         let removed = lock_ignoring_poison(&self.state)
             .remove(&format!("mock-{name}"))
             .is_some();
@@ -538,6 +669,27 @@ impl ResourceRuntime for MockRuntime {
             {
                 let mut state = lock_ignoring_poison(&self.state);
                 if let Some(c) = state.get_mut(id.as_str()) {
+                    let scripted = lock_ignoring_poison(&self.health_failures)
+                        .get(&c.name)
+                        .copied();
+                    match scripted {
+                        Some(HealthFailure::NotListening { port }) => {
+                            return Err(RuntimeError::ProcessNotListening {
+                                resource: c.name.clone(),
+                                port,
+                            });
+                        }
+                        Some(HealthFailure::ExitedOnReservedPort { port, exit_code }) => {
+                            c.status = ContainerStatus::Stopped { exit_code };
+                            lock_ignoring_poison(&self.exits).insert(c.name.clone(), exit_code);
+                            return Err(RuntimeError::ProcessExitedOnReservedPort {
+                                resource: c.name.clone(),
+                                exit_code,
+                                port,
+                            });
+                        }
+                        None => {}
+                    }
                     if let ContainerStatus::Stopped { exit_code } = c.status {
                         return Err(RuntimeError::InvalidSpec(format!(
                             "container `{id}` exited with code {exit_code:?} before becoming healthy"
@@ -550,6 +702,8 @@ impl ResourceRuntime for MockRuntime {
                         c.status = ContainerStatus::Healthy;
                         return Ok(());
                     }
+                } else {
+                    return Err(RuntimeError::NotFound(id.as_str().to_owned()));
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -587,17 +741,69 @@ impl ResourceRuntime for MockRuntime {
         Ok(empty)
     }
 
-    async fn ensure_project_network(&self, project: &str) -> Result<(), RuntimeError> {
-        lock_ignoring_poison(&self.ensured_networks).push(project.to_owned());
+    async fn ensure_instance_network(&self, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.ensured_networks).push(scope.effective_name());
         Ok(())
     }
 
-    async fn teardown_project_network(&self, project: &str) -> Result<(), RuntimeError> {
-        lock_ignoring_poison(&self.torn_down_networks).push(project.to_owned());
+    async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.torn_down_networks).push(scope.effective_name());
         Ok(())
     }
 
-    async fn process_bind_address(&self, project: &str) -> Result<IpAddr, RuntimeError> {
+    async fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>, RuntimeError> {
+        *lock_ignoring_poison(&self.published_ports_calls) += 1;
+        let name = lock_ignoring_poison(&self.state)
+            .get(id.as_str())
+            .map(|container| container.name.clone())
+            .ok_or_else(|| RuntimeError::NotFound(id.to_string()))?;
+        if let Some(scripted) = lock_ignoring_poison(&self.published).get(&name) {
+            return Ok(scripted.clone());
+        }
+        // A process of a fork reserves a port the way a daemon picks one for a
+        // published `0`: a free one, never the declared one.
+        let reserved: Option<Vec<PublishedPort>> = lock_ignoring_poison(&self.started_processes)
+            .iter()
+            .rfind(|spec| spec.name == name)
+            .map(|spec| {
+                spec.port
+                    .map(|port| PublishedPort {
+                        container_port: port,
+                        host_port: match spec.pinned_port {
+                            Some(pinned) => pinned,
+                            None if spec.scope().remaps_host_ports() => {
+                                MOCK_FREE_PORT_BASE + port % 1000
+                            }
+                            None => port,
+                        },
+                    })
+                    .into_iter()
+                    .collect()
+            });
+        if let Some(reserved) = reserved {
+            return Ok(reserved);
+        }
+        let declared = lock_ignoring_poison(&self.started_specs)
+            .iter()
+            .rfind(|spec| spec.name == name)
+            .map(|spec| {
+                spec.ports
+                    .iter()
+                    .map(|port| PublishedPort {
+                        container_port: port.container_port,
+                        host_port: if port.host_port == 0 {
+                            MOCK_FREE_PORT_BASE + port.container_port % 1000
+                        } else {
+                            port.host_port
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(declared)
+    }
+
+    async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr, RuntimeError> {
         // The table of the process networking design, made answerable without a
         // daemon. Docker Desktop proxies the host loopback into every container
         // itself, so it answers loopback whatever the project holds. A Linux
@@ -605,7 +811,7 @@ impl ResourceRuntime for MockRuntime {
         // project gateway, and that gateway is only worth binding when a
         // container exists to use it.
         if let DaemonKind::Linux { gateway } = self.simulated_daemon()
-            && self.project_holds_a_container(project)
+            && self.project_holds_a_container(&scope.effective_name())
         {
             return Ok(gateway);
         }

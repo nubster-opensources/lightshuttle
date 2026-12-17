@@ -4,6 +4,7 @@
 //! consumed by every emitter without further resolution of manifest details.
 
 use lightshuttle_manifest::{Manifest, ResourceKind};
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::from_resource;
 
 use crate::error::{ExportError, Result};
@@ -49,11 +50,10 @@ pub fn lower(manifest: &Manifest) -> Result<ExportModel> {
 
     let mut services = Vec::with_capacity(manifest.resources.len());
     for (name, kind) in &manifest.resources {
-        let resolved = from_resource(&manifest.project.name, name, kind).map_err(|source| {
-            ExportError::Spec {
-                resource: name.clone(),
-                source,
-            }
+        let resolved = from_resource(&InstanceScope::primary(&manifest.project.name), name, kind)
+            .map_err(|source| ExportError::Spec {
+            resource: name.clone(),
+            source,
         })?;
         // Unreachable while the pass above holds: it refuses every process
         // before this loop runs. Kept as the type-level guard rather than

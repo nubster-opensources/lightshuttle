@@ -2,6 +2,7 @@
 //! passed (#441). Driven through the in-memory `MockRuntime` under tokio's
 //! paused clock, so minutes of waiting cost nothing.
 
+use lightshuttle_runtime::InstanceScope;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,7 +60,9 @@ resources:
 fn spec_of(yaml: &str) -> ResourceSpec {
     let manifest = Manifest::parse(yaml).expect("manifest parses");
     let kind = manifest.resources.get("db").expect("db exists");
-    from_resource("app", "db", kind).expect("spec built").spec
+    from_resource(&InstanceScope::primary("app"), "db", kind)
+        .expect("spec built")
+        .spec
 }
 
 fn manager(yaml: &str, runtime: MockRuntime) -> Arc<LifecycleManager<MockRuntime>> {

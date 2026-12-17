@@ -8,6 +8,7 @@
 //! to `from_resource`.
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{SENSITIVE_OUTPUTS, from_resource, from_resource_on_host};
 use url::Url;
 
@@ -17,7 +18,12 @@ fn resolve(yaml: &str, resource: &str) -> lightshuttle_spec::ResolvedResource {
         .resources
         .get(resource)
         .unwrap_or_else(|| panic!("resource `{resource}` is missing"));
-    from_resource(&manifest.project.name, resource, kind).expect("resolution succeeds")
+    from_resource(
+        &InstanceScope::primary(&manifest.project.name),
+        resource,
+        kind,
+    )
+    .expect("resolution succeeds")
 }
 
 fn resolve_on_host(
@@ -30,8 +36,13 @@ fn resolve_on_host(
         .resources
         .get(resource)
         .unwrap_or_else(|| panic!("resource `{resource}` is missing"));
-    from_resource_on_host(&manifest.project.name, resource, kind, service_host)
-        .expect("resolution succeeds")
+    from_resource_on_host(
+        &InstanceScope::primary(&manifest.project.name),
+        resource,
+        kind,
+        service_host,
+    )
+    .expect("resolution succeeds")
 }
 
 fn postgres_stack(password: &str) -> String {
@@ -133,10 +144,11 @@ fn redis_outputs_other_than_host_and_url_are_unchanged() {
 }
 
 #[test]
-fn from_resource_is_unchanged_host_stays_the_runtime_container_name() {
+fn from_resource_host_is_the_resource_alias() {
     let yaml = postgres_stack("s3cret");
     let runtime = resolve(&yaml, "db");
-    assert_eq!(runtime.outputs["host"], "shop_db");
+    assert_eq!(runtime.outputs["host"], "db");
+    assert_eq!(runtime.spec.name(), "shop_db");
 }
 
 #[test]

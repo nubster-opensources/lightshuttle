@@ -6,6 +6,7 @@
 //! carries a reserved character.
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::from_resource;
 use url::Url;
 
@@ -16,17 +17,22 @@ fn output(yaml: &str, resource: &str, key: &str) -> String {
         .resources
         .get(resource)
         .unwrap_or_else(|| panic!("resource `{resource}` is missing"));
-    from_resource(&manifest.project.name, resource, kind)
-        .expect("resolution succeeds")
-        .outputs
-        .get(key)
-        .unwrap_or_else(|| panic!("output `{key}` is missing"))
-        .clone()
+    from_resource(
+        &InstanceScope::primary(&manifest.project.name),
+        resource,
+        kind,
+    )
+    .expect("resolution succeeds")
+    .outputs
+    .get(key)
+    .unwrap_or_else(|| panic!("output `{key}` is missing"))
+    .clone()
 }
 
-/// The service host a resource is reachable at, as the resolver builds it.
-fn host_of(project: &str, resource: &str) -> String {
-    format!("{project}_{resource}")
+/// The host a container dependant reaches a resource at: its network alias,
+/// which is the resource name.
+fn host_of(resource: &str) -> String {
+    resource.to_owned()
 }
 
 fn postgres_stack(password: &str) -> String {
@@ -51,7 +57,7 @@ fn a_reserved_character_in_a_postgres_password_does_not_move_the_host() {
     let parsed = Url::parse(&raw).unwrap_or_else(|error| panic!("`{raw}` must parse: {error}"));
 
     assert_eq!(parsed.scheme(), "postgres");
-    assert_eq!(parsed.host_str(), Some(host_of("shop", "db").as_str()));
+    assert_eq!(parsed.host_str(), Some(host_of("db").as_str()));
     assert_eq!(parsed.port(), Some(5432));
     assert_eq!(parsed.path(), "/appdb");
 }
@@ -69,7 +75,7 @@ fn the_structured_postgres_outputs_stay_raw() {
 #[test]
 fn an_ordinary_postgres_password_keeps_the_url_unchanged() {
     let raw = output(&postgres_stack("s3cret"), "db", "url");
-    let host = host_of("shop", "db");
+    let host = host_of("db");
     assert_eq!(raw, format!("postgres://appuser:s3cret@{host}:5432/appdb"));
 }
 
@@ -88,7 +94,7 @@ resources:
     let parsed = Url::parse(&raw).unwrap_or_else(|error| panic!("`{raw}` must parse: {error}"));
 
     assert_eq!(parsed.scheme(), "redis");
-    assert_eq!(parsed.host_str(), Some(host_of("shop", "cache").as_str()));
+    assert_eq!(parsed.host_str(), Some(host_of("cache").as_str()));
     assert_eq!(parsed.port(), Some(6379));
     assert!(parsed.username().is_empty(), "redis carries no user name");
 }
@@ -104,7 +110,7 @@ resources:
       version: '7'
       password: 's3cret'
 ";
-    let host = host_of("shop", "cache");
+    let host = host_of("cache");
     assert_eq!(
         output(yaml, "cache", "url"),
         format!("redis://:s3cret@{host}:6379")

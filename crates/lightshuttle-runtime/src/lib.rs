@@ -98,6 +98,12 @@ pub use crate::docker::{
 };
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;
+pub use crate::instance_sweep::{
+    InstanceInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_instance,
+    sweep_instance_observed,
+};
+#[allow(deprecated)]
+pub use crate::instance_sweep::{sweep_project, sweep_project_observed};
 pub use crate::lifecycle::{
     EnvReport, EnvSource, EnvVarReport, EnvVarStatus, FileGeneratedSecretStore, GeneratedPassword,
     GeneratedSecretStore, InMemoryGeneratedSecretStore, LifecycleError, LifecycleEvent,
@@ -111,20 +117,17 @@ pub use crate::process::{
     ProcessRuntime, RecordedProcess, RunningProcess, SupervisorIdentity, SupervisorLock,
     SupervisorLockError, SupervisorStatus,
 };
-pub use crate::project_sweep::{
-    ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_project,
-    sweep_project_observed,
-};
 pub use crate::runtime::{
-    ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
+    ContainerStatus, LogChunk, LogChunkStream, LogStream, PublishedPort, ResourceId,
+    ResourceRuntime,
 };
 pub use crate::state_directory::ensure_state_directory;
 pub use crate::volume_discard::DiscardedVolumes;
 pub use lightshuttle_spec::{
     Argument, ConsumerKind, ContainerSpec, HOST_GATEWAY_NAME, HealthcheckSpec, ImageSource,
-    LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec, PublishedAddress, ResolvedResource,
-    ResourceOutputs, ResourceSpec, SpecError, VolumeBinding, VolumeSource, from_resource,
-    outputs_for_consumer,
+    InstanceKey, InstanceScope, LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec,
+    PublishedAddress, ResolvedResource, ResourceOutputs, ResourceSpec, SpecError, VolumeBinding,
+    VolumeSource, from_resource, outputs_for_consumer,
 };
 
 mod build_context;
@@ -134,10 +137,11 @@ mod error;
 mod health_status;
 mod host_reachability;
 mod host_runtime;
+mod instance_sweep;
 mod lifecycle;
 mod managed_volume;
 mod process;
-mod project_sweep;
+mod published_ports;
 mod removal_outcome;
 mod runtime;
 mod state_directory;

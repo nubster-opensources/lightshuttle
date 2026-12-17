@@ -3,12 +3,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lightshuttle_runtime::FileGeneratedSecretStore;
+use lightshuttle_runtime::{FileGeneratedSecretStore, InstanceScope};
 
 /// Store remembering generated passwords under the project state folder of
 /// `root`, so they survive across `up` when the data does.
 pub(super) fn generated_secret_store(root: &Path, project: &str) -> Arc<FileGeneratedSecretStore> {
-    Arc::new(FileGeneratedSecretStore::for_project(root, project))
+    Arc::new(FileGeneratedSecretStore::for_instance(
+        root,
+        &InstanceScope::primary(project),
+    ))
 }
 
 #[cfg(test)]
