@@ -120,8 +120,11 @@ async fn a_fork_process_receives_port_and_publishes_it() {
     );
 }
 
+/// Lowering refuses a fork process that sets `PORT` itself, so none reaches the
+/// runtime from a manifest. A spec built by hand that does still gets the
+/// reserved port: the declared value never bypasses the reservation.
 #[tokio::test]
-async fn a_declared_port_variable_is_never_overwritten() {
+async fn a_port_variable_that_got_past_lowering_never_bypasses_the_reservation() {
     let root = tempfile::tempdir().expect("state root");
     let runtime = fast_runtime(root.path());
     let mut declared = spec(fork(), Some(DECLARED_PORT));
@@ -135,7 +138,8 @@ async fn a_declared_port_variable_is_never_overwritten() {
     let published = runtime.published_ports(&id).expect("ports are known");
     stop(&runtime, &id).await;
 
-    assert_eq!(printed, "7777");
+    assert_ne!(printed, "7777");
+    assert_eq!(printed, published[0].host_port.to_string());
     assert_ne!(published[0].host_port, DECLARED_PORT);
 }
 

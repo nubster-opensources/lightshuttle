@@ -130,6 +130,21 @@ pub enum RuntimeError {
         container_port: u16,
     },
 
+    /// A fork was given a host port that the manifest declares for a resource.
+    ///
+    /// The declared ports belong to the primary instance, which may be using
+    /// the port or start on it later. The resource is stopped rather than left
+    /// running on it.
+    #[error(
+        "`{resource}` was given host port {port}, which the manifest declares for a resource of the primary instance; it was stopped"
+    )]
+    DeclaredPortTaken {
+        /// Resource that was given the port.
+        resource: String,
+        /// The host port that is declared in the manifest.
+        port: u16,
+    },
+
     /// The container does not exist on the daemon.
     #[error("container `{0}` not found")]
     NotFound(String),

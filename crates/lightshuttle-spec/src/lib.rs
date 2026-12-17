@@ -78,7 +78,7 @@ pub use crate::published_address::{PublishedAddress, published_addresses};
 pub use crate::resource_spec::ResourceSpec;
 pub use crate::spec::{
     Argument, ContainerSpec, HealthcheckSpec, ImageSource, PortBinding, ResolvedResource,
-    ResourceOutputs, SENSITIVE_OUTPUTS, VolumeBinding, VolumeSource, from_resource,
-    from_resource_on_host, image_label, lower_spec,
+    ResourceOutputs, SENSITIVE_OUTPUTS, VolumeBinding, VolumeSource, declared_host_ports,
+    from_resource, from_resource_on_host, image_label, lower_spec,
 };
 pub use lightshuttle_manifest::PortScheme;

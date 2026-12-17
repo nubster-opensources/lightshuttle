@@ -312,7 +312,9 @@ impl ProcessRuntime {
             // other: they were never told of another one.
             let (port, running) = match spec.pinned_port {
                 Some(pinned) => start_on_pinned_port(&resource, pinned, attempt).await?,
-                None => start_with_reservation(&resource, reserve, attempt).await?,
+                None => {
+                    start_with_reservation(&resource, &spec.avoided_ports, reserve, attempt).await?
+                }
             };
             (running, Some(port))
         } else {

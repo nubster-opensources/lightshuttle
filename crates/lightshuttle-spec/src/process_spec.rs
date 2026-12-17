@@ -61,6 +61,14 @@ pub struct ProcessSpec {
     /// instead of publishing a different port to nobody. `None` for a first
     /// start, and always for the primary instance, which reserves nothing.
     pub pinned_port: Option<u16>,
+    /// Host ports the runtime must never reserve for this process, in an
+    /// instance that remaps host ports.
+    ///
+    /// Every host port the manifest declares for any resource: the primary
+    /// instance may be using one of them while the fork starts, and a
+    /// reservation that landed on it would put two instances on one port.
+    /// Empty for the primary instance, which reserves nothing.
+    pub avoided_ports: BTreeSet<u16>,
 }
 
 impl ProcessSpec {
@@ -79,6 +87,7 @@ impl ProcessSpec {
             port: None,
             port_scheme: PortScheme::Http,
             pinned_port: None,
+            avoided_ports: BTreeSet::new(),
         }
     }
 

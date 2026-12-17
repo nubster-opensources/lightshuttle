@@ -538,12 +538,15 @@ pub fn lower_spec(
     kind: &ResourceKind,
 ) -> Result<ResourceSpec> {
     let lowered = match kind {
-        ResourceKind::Process(config) => spec_process(
-            scope.container_name(resource_name),
-            scope,
-            resource_name,
-            config,
-        ),
+        ResourceKind::Process(config) => {
+            refuse_port_variable_in_fork(scope, resource_name, config)?;
+            spec_process(
+                scope.container_name(resource_name),
+                scope,
+                resource_name,
+                config,
+            )
+        }
         _ => resolve(
             scope,
             resource_name,
@@ -553,6 +556,67 @@ pub fn lower_spec(
         )?,
     };
     Ok(lowered.spec)
+}
+
+/// Host ports `kind` declares, as the primary instance would publish them.
+///
+/// A container or Dockerfile resource lists the host side of each of its port
+/// mappings, a managed database its `port` or the default of its engine, and a
+/// process its `port`. A declaration that cannot be read is skipped: lowering
+/// reports it with its own diagnostic.
+///
+/// A fork reserves its ports away from the union of these over the whole
+/// manifest, because the primary instance may be using any of them.
+#[must_use]
+pub fn declared_host_ports(kind: &ResourceKind) -> Vec<u16> {
+    match kind {
+        ResourceKind::Postgres(config) => {
+            vec![config.port.unwrap_or(POSTGRES_CONTAINER_PORT)]
+        }
+        ResourceKind::Redis(config) => vec![config.port.unwrap_or(REDIS_CONTAINER_PORT)],
+        ResourceKind::Container(config) => host_ports_of(&config.ports),
+        ResourceKind::Dockerfile(config) => host_ports_of(&config.ports),
+        ResourceKind::Process(config) => config
+            .port
+            .as_ref()
+            .map(ProcessPort::number)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn host_ports_of(mappings: &[PortMapping]) -> Vec<u16> {
+    mappings
+        .iter()
+        .filter_map(|mapping| parse_port_mapping(mapping).ok())
+        .map(|binding| binding.host_port)
+        .collect()
+}
+
+/// Refuses a process that declares a port and sets `PORT` itself, in an
+/// instance that remaps host ports.
+///
+/// The reserved port reaches a fork process through `PORT`. A declared `PORT`
+/// would replace it, so the process would listen on a port nothing reserved.
+/// Names are case-insensitive on Windows, so `port` is a declaration there.
+fn refuse_port_variable_in_fork(
+    scope: &InstanceScope,
+    resource_name: &str,
+    config: &ProcessConfig,
+) -> Result<()> {
+    let sets_port_variable = config.env.keys().any(|key| {
+        if cfg!(windows) {
+            key.eq_ignore_ascii_case("PORT")
+        } else {
+            key == "PORT"
+        }
+    });
+    if scope.remaps_host_ports() && config.port.is_some() && sets_port_variable {
+        return Err(SpecError::PortVariableInFork {
+            resource: resource_name.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Resolves a resource as [`from_resource`] does, with `host` (and every
@@ -745,6 +809,7 @@ fn spec_process(
             LinkPolicy::Web,
         ),
         pinned_port: None,
+        avoided_ports: BTreeSet::new(),
     };
 
     let outputs = crate::consumer::process_outputs(

@@ -114,8 +114,8 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// Stops the dependants of `resource` that are running, and marks them
     /// failed because of it.
     ///
-    /// Called when a fork resource could not come back on the ports it held. A
-    /// running dependant still points at one of them, and a port nobody holds
+    /// Called when a fork resource could not come back on the ports it held, or
+    /// ended on its own and let them go. A running dependant still points at one of them, and a port nobody holds
     /// any more may go to another instance, so leaving the dependant wired to
     /// it would send its traffic to a stranger. Dependants go first, the
     /// farthest from `resource` before the nearest. A dependant that is not
@@ -123,7 +123,11 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     ///
     /// A dependant that cannot be stopped is logged and the others are still
     /// stopped: the restart error is the one reported.
-    async fn fail_running_dependants(&self, resource: &str, cause: &LifecycleError) {
+    pub(super) async fn fail_running_dependants(
+        &self,
+        resource: &str,
+        cause: &impl std::fmt::Display,
+    ) {
         let reason = format!("dependency `{resource}` failed: {cause}");
         let dependants: Vec<String> = self
             .plan
@@ -285,6 +289,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             Arc::clone(&self.generated_secrets),
             node.start_mode,
             pinned_ports,
+            self.clone(),
         )
         .await
     }

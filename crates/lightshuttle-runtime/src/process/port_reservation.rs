@@ -6,6 +6,7 @@
 //! chosen before, handed to the process through `PORT`, and published to its
 //! dependants.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -78,33 +79,30 @@ pub(crate) fn needs_reservation(spec: &ProcessSpec) -> bool {
 }
 
 /// The spec a fork process is started from: the declared port replaced by
-/// `reserved`, and `PORT` set to it unless the declared environment already
-/// holds one.
+/// `reserved`, and `PORT` set to it.
 ///
-/// A declared `PORT` is the manifest author's choice and is left alone; the
-/// reserved port is still the one published to dependants.
+/// Lowering refuses a fork process whose environment already holds `PORT`, so
+/// there is nothing to keep here; a `PORT` that got past it is replaced rather
+/// than honoured, because the port the process listens on is the one that was
+/// reserved and published.
 pub(crate) fn fork_launch_spec(spec: &ProcessSpec, reserved: u16) -> ProcessSpec {
     let mut launch = spec.clone();
     launch.port = Some(reserved);
-    if !declares_port_variable(&launch) {
-        launch
-            .env
-            .insert(PORT_VARIABLE.to_owned(), reserved.to_string());
-    }
+    launch.env.retain(|key, _| !is_port_variable(key));
+    launch
+        .env
+        .insert(PORT_VARIABLE.to_owned(), reserved.to_string());
     launch
 }
 
-/// Whether the declared environment of `spec` already sets `PORT`.
-///
-/// Names are case-insensitive on Windows, so `port` is a declaration there.
-fn declares_port_variable(spec: &ProcessSpec) -> bool {
-    spec.env.keys().any(|key| {
-        if cfg!(windows) {
-            key.eq_ignore_ascii_case(PORT_VARIABLE)
-        } else {
-            key == PORT_VARIABLE
-        }
-    })
+/// Whether `key` names the `PORT` variable. Names are case-insensitive on
+/// Windows, so `port` is the same variable there.
+fn is_port_variable(key: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case(PORT_VARIABLE)
+    } else {
+        key == PORT_VARIABLE
+    }
 }
 
 /// How one attempt to start a process on a reserved port ended.
@@ -118,16 +116,19 @@ pub(crate) enum Attempt<T> {
 /// Starts a process on a freshly reserved port, reserving another one when
 /// another program took it first, up to [`MAX_RESERVATION_ATTEMPTS`] times.
 ///
-/// `reserve` picks a port and `attempt` starts the process on it. Returns the
-/// port the start succeeded on with what `attempt` produced.
+/// `reserve` picks a port and `attempt` starts the process on it. A port in
+/// `avoided` is never started on: it is a host port the manifest declares, so
+/// the primary instance may be using it. Drawing one counts as an attempt.
+/// Returns the port the start succeeded on with what `attempt` produced.
 ///
 /// # Errors
 ///
 /// Returns [`RuntimeError::ProcessPortReservation`] when no port can be
 /// reserved, [`RuntimeError::ProcessPortUnavailable`] when every attempt lost
-/// its port, and the error of `attempt` otherwise.
+/// its port or drew a declared one, and the error of `attempt` otherwise.
 pub(crate) async fn start_with_reservation<T, Reserve, Start, Pending>(
     resource: &str,
+    avoided: &BTreeSet<u16>,
     mut reserve: Reserve,
     mut attempt: Start,
 ) -> Result<(u16, T)>
@@ -141,6 +142,9 @@ where
             resource: resource.to_owned(),
             source,
         })?;
+        if avoided.contains(&port) {
+            continue;
+        }
         if let Attempt::Started(started) = attempt(port).await? {
             return Ok((port, started));
         }
@@ -182,7 +186,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::path::PathBuf;
 
     use lightshuttle_spec::{InstanceKey, InstanceScope};
@@ -241,13 +245,16 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_port_variable_is_never_overwritten() {
+    fn the_reserved_port_always_replaces_a_port_variable() {
         let mut declared = spec(fork(), Some(3000));
         declared.env = HashMap::from([("PORT".to_owned(), "7777".to_owned())]);
 
         let launch = fork_launch_spec(&declared, 41873);
 
-        assert_eq!(launch.env["PORT"], "7777");
+        assert_eq!(
+            launch.env["PORT"], "41873",
+            "a PORT that got past lowering never bypasses the reservation"
+        );
         assert_eq!(launch.port, Some(41873));
     }
 
@@ -268,6 +275,7 @@ mod tests {
 
         let (port, started) = start_with_reservation(
             "web",
+            &BTreeSet::new(),
             || Ok(reservations.next().expect("a port is left")),
             |port| {
                 tried.push(port);
@@ -288,12 +296,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reserved_declared_port_is_drawn_again() {
+        let mut reservations = vec![41001_u16, 41002].into_iter();
+        let avoided = BTreeSet::from([41001_u16]);
+        let mut tried = Vec::new();
+
+        let (port, ()) = start_with_reservation(
+            "web",
+            &avoided,
+            || Ok(reservations.next().expect("a port is left")),
+            |port| {
+                tried.push(port);
+                async { Ok(Attempt::Started(())) }
+            },
+        )
+        .await
+        .expect("the second draw is free");
+
+        assert_eq!(port, 41002);
+        assert_eq!(tried, vec![41002], "the declared port was never started on");
+    }
+
+    #[tokio::test]
+    async fn declared_ports_count_toward_the_attempts() {
+        let mut next = 41000_u16;
+        let avoided = BTreeSet::from([41001_u16, 41002, 41003]);
+        let mut tried = 0_u32;
+
+        let error = start_with_reservation::<(), _, _, _>(
+            "web",
+            &avoided,
+            || {
+                next += 1;
+                Ok(next)
+            },
+            |_| {
+                tried += 1;
+                async { Ok(Attempt::Started(())) }
+            },
+        )
+        .await
+        .expect_err("every draw was a declared port");
+
+        assert_eq!(tried, 0);
+        assert!(matches!(
+            error,
+            RuntimeError::ProcessPortUnavailable { attempts: 3, .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn three_lost_races_give_up() {
         let mut next = 41000_u16;
         let mut tried = 0_u32;
 
         let error = start_with_reservation::<(), _, _, _>(
             "web",
+            &BTreeSet::new(),
             || {
                 next += 1;
                 Ok(next)
@@ -322,6 +381,7 @@ mod tests {
 
         let error = start_with_reservation::<(), _, _, _>(
             "web",
+            &BTreeSet::new(),
             || Ok(41001),
             |_| {
                 tried += 1;
@@ -343,6 +403,7 @@ mod tests {
     async fn a_reservation_failure_is_reported_with_the_resource() {
         let error = start_with_reservation::<(), _, _, _>(
             "web",
+            &BTreeSet::new(),
             || Err(io::Error::from(io::ErrorKind::AddrNotAvailable)),
             |_| async { Ok(Attempt::LostRace) },
         )

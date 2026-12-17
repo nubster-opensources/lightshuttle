@@ -411,11 +411,16 @@ impl ResourceRuntime for DockerRuntime {
             ..Default::default()
         };
         match self.client.create_network(config).await {
-            // 409 = another concurrent start already created the network.
-            Ok(_)
-            | Err(bollard::errors::Error::DockerResponseServerError {
+            Ok(_) => Ok(()),
+            // 409 = a network of this name was created since the inspection.
+            // A concurrent start of this instance is fine; anything else that
+            // took the name is not shared.
+            Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 409, ..
-            }) => Ok(()),
+            }) => match self.client.inspect_network(&name, None).await {
+                Ok(existing) => ensure_network_ownership(&name, scope, existing.labels.as_ref()),
+                Err(e) => Err(RuntimeError::NetworkCreate { name, source: e }),
+            },
             Err(e) => Err(RuntimeError::NetworkCreate { name, source: e }),
         }
     }

@@ -20,7 +20,7 @@ use lightshuttle_manifest::StartMode;
 use tokio::sync::broadcast;
 use tracing::warn;
 
-use crate::lifecycle::manager::NodeHandle;
+use crate::lifecycle::manager::{LifecycleManager, NodeHandle};
 use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
@@ -37,6 +37,10 @@ const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(20);
 /// then. An operation holding the node at that moment is waited for, never
 /// raced: settling takes the node's lock, and a stop that got there first has
 /// already cleared the run.
+///
+/// `on_end` is given for a resource of a fork that holds host ports: when its
+/// run ends on its own, the ports its dependants hold are free, so the
+/// dependants are stopped and failed. `None` for every other resource.
 pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
     runtime: Arc<R>,
     handle: &NodeHandle,
@@ -44,6 +48,7 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
     name: String,
     start_mode: StartMode,
     id: ResourceId,
+    on_end: Option<LifecycleManager<R>>,
 ) {
     let node = handle.clone();
     let task = tokio::spawn(async move {
@@ -61,10 +66,16 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
                 return;
             }
             if let Ok(guard) = Arc::clone(&node.operation_lock).try_lock_owned() {
-                if node.holds_run(&id) {
-                    settle_after_exit(&node, &event_tx, &name, start_mode, exit_code);
-                }
+                let ended = node
+                    .holds_run(&id)
+                    .then(|| settle_after_exit(&node, &event_tx, &name, start_mode, exit_code));
                 drop(guard);
+                // The lock of this resource is released first: failing its
+                // dependants waits for theirs, and no lock is held while
+                // waiting for another.
+                if let (Some(reason), Some(owner)) = (ended, on_end) {
+                    owner.fail_running_dependants(&name, &reason).await;
+                }
                 return;
             }
             tokio::time::sleep(LOCK_RETRY_INTERVAL).await;
@@ -84,13 +95,16 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
 /// start, stop or teardown removes it. What the run published (start instant,
 /// addresses, outputs) is withdrawn, so a dependent started later reads fresh
 /// ones.
+///
+/// Returns how the run ended, worded for the status of a dependant that was
+/// reading it.
 pub(super) fn settle_after_exit(
     handle: &NodeHandle,
     event_tx: &broadcast::Sender<LifecycleEvent>,
     name: &str,
     start_mode: StartMode,
     exit_code: Option<i32>,
-) {
+) -> String {
     handle.withdraw_published();
     *lock_ignoring_poison(&handle.exit_code) = exit_code;
 
@@ -99,7 +113,7 @@ pub(super) fn settle_after_exit(
         let _ = event_tx.send(LifecycleEvent::ResourceStopped {
             name: name.to_owned(),
         });
-        return;
+        return "exited with status 0".to_owned();
     }
 
     let reason = match (start_mode, exit_code) {
@@ -115,8 +129,9 @@ pub(super) fn settle_after_exit(
     });
     let _ = event_tx.send(LifecycleEvent::ResourceFailed {
         name: name.to_owned(),
-        error: reason,
+        error: reason.clone(),
     });
+    reason
 }
 
 #[cfg(test)]
