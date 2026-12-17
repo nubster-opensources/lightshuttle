@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::{
-    HostRuntime, InstanceKey, InstanceScope, LifecycleHandle, LifecycleManager, LifecyclePlan,
-    ManagerHandle, SweepPolicy, sweep_instance,
+    HostRuntime, InstanceKey, InstanceScope, LifecycleError, LifecycleHandle, LifecycleManager,
+    LifecyclePlan, ManagerHandle, RuntimeError, SweepPolicy, sweep_instance,
 };
 
 /// Generous deadline covering a cold image pull plus the first healthchecks.
@@ -145,12 +145,57 @@ fn network_exists_for(effective_name: &str) -> bool {
     .is_empty()
 }
 
+/// Names of the networks labelled as belonging to `effective_name`.
+fn network_names_for(effective_name: &str) -> Vec<String> {
+    docker_lines(&[
+        "network",
+        "ls",
+        "--filter",
+        &format!("label=lightshuttle.project={effective_name}"),
+        "--format",
+        "{{.Name}}",
+    ])
+}
+
+/// Whether a working Python interpreter is on the path. The Windows Store stub
+/// answers with a failure status and no version, and counts as absent.
+fn python_available() -> bool {
+    Command::new(PYTHON)
+        .arg("--version")
+        .output()
+        .map(|output| {
+            output.status.success()
+                && (String::from_utf8_lossy(&output.stdout).starts_with("Python")
+                    || String::from_utf8_lossy(&output.stderr).starts_with("Python"))
+        })
+        .unwrap_or(false)
+}
+
 /// A running instance: its manager, a handle on it, and the state directory
 /// its processes use.
+///
+/// Dropping it stops the instance, so a native process is never left running
+/// when an assertion panics: the runtime does not kill its processes on drop.
 struct Instance {
     manager: Arc<LifecycleManager<HostRuntime>>,
     handle: ManagerHandle<HostRuntime>,
+    expected_resources: usize,
     _state_root: tempfile::TempDir,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let manager = Arc::clone(&self.manager);
+        let _ = std::thread::spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                let _ = runtime.block_on(manager.stop_all(STOP_GRACE));
+            }
+        })
+        .join();
+    }
 }
 
 /// Builds the plan of `yaml` inside `scope`, without starting anything.
@@ -165,6 +210,7 @@ fn build_instance(yaml: &str, scope: &InstanceScope) -> Instance {
     Instance {
         manager,
         handle,
+        expected_resources: manifest.resources.len(),
         _state_root: state_root,
     }
 }
@@ -189,7 +235,7 @@ impl Instance {
                 .list()
                 .await
                 .map_err(|error| error.to_string())?;
-            if views.iter().all(|view| view.healthy) {
+            if views.len() == self.expected_resources && views.iter().all(|view| view.healthy) {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -240,7 +286,7 @@ fn process_stack(project: &str, database_port: u16) -> String {
         socket.create_connection((os.environ['DB_HOST'],int(os.environ['DB_PORT'])),5).close();\
         s=socket.socket();\
         s.bind((os.environ['LIGHTSHUTTLE_BIND_ADDRESS'],int(os.environ['PORT'])));\
-        s.listen();time.sleep(300)";
+        s.listen();time.sleep(120)";
     format!(
         r#"
 project:
@@ -344,6 +390,24 @@ async fn two_forks_and_the_primary_run_side_by_side_healthy() {
         distinct.len(),
         every_name.len(),
         "no container name may be shared: {every_name:?}"
+    );
+
+    let mut networks: Vec<String> = Vec::new();
+    for scope in &scopes {
+        let found = network_names_for(&scope.effective_name());
+        assert_eq!(
+            found.len(),
+            1,
+            "`{}` must own exactly one network, got {found:?}",
+            scope.effective_name()
+        );
+        networks.extend(found);
+    }
+    let distinct_networks: HashSet<&String> = networks.iter().collect();
+    assert_eq!(
+        distinct_networks.len(),
+        3,
+        "the three instances need three distinct networks: {networks:?}"
     );
 
     let mut ports: Vec<u16> = Vec::new();
@@ -465,6 +529,11 @@ async fn a_process_consuming_a_forked_container_gets_the_real_port() {
         return;
     }
 
+    if !python_available() {
+        eprintln!("skipping: `{PYTHON}` is not available on this machine");
+        return;
+    }
+
     let project = common::unique_project("proc");
     let fork = fork_of(&project, "k");
     let _cleanup = InstancesCleanup::new(&[&fork]);
@@ -560,10 +629,15 @@ async fn a_container_of_another_instance_is_never_removed() {
         .await
         .expect_err("the fork must not take over a container it does not own");
 
-    let rendered = format!("{error:?}");
     assert!(
-        rendered.contains("NotOwned") && rendered.contains(&other_owner),
-        "the refusal must name the owner: {rendered}"
+        matches!(
+            &error,
+            LifecycleError::Start {
+                source: RuntimeError::NotOwned { owner, .. },
+                ..
+            } if *owner == other_owner
+        ),
+        "the refusal must be `NotOwned` and name the owner `{other_owner}`: {error:?}"
     );
     let identifiers = docker_lines(&["ps", "-q", "--filter", &format!("name=^{alien}$")]);
     assert_eq!(
