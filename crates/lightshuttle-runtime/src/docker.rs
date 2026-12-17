@@ -740,13 +740,7 @@ fn build_labels(project: &str, resource: &str) -> HashMap<String, String> {
     labels
 }
 
-/// Docker label key set on every container managed by LightShuttle to
-/// carry the manifest project name.
-pub const LABEL_PROJECT: &str = "lightshuttle.project";
-
-/// Docker label key set on every container to carry the manifest
-/// resource name.
-pub const LABEL_RESOURCE: &str = "lightshuttle.resource";
+pub use lightshuttle_spec::{LABEL_PROJECT, LABEL_RESOURCE};
 
 /// One entry returned by [`DockerRuntime::list_managed`].
 #[derive(Debug, Clone)]
