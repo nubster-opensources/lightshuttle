@@ -67,7 +67,7 @@ pub struct ProcessRecord {
 /// from another terminal can reclaim them.
 ///
 /// A container daemon remembers the containers of a project and hands them
-/// back on request, which is how `sweep_project` finds them by label. Nothing
+/// back on request, which is how `sweep_instance` finds them by label. Nothing
 /// plays that role for a native process: this supervisor is mortal, a process
 /// carries no label, and under Unix a process group outlives the death of its
 /// leader. Persisting nothing would therefore leave a server holding its port

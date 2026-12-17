@@ -77,7 +77,7 @@ struct State {
 
 /// In-memory double standing in for a Docker daemon plus a still-booting
 /// `lightshuttle up` supervisor. `sweep_instance` only ever reaches this type
-/// through the narrow [`ResourceRuntime`] and [`ProjectInventory`] traits,
+/// through the narrow [`ResourceRuntime`] and [`InstanceInventory`] traits,
 /// exactly like the real `DockerRuntime`.
 ///
 /// Faithfulness: a single-pass implementation of `sweep_instance` (list once,
@@ -774,7 +774,7 @@ async fn sweep_reports_a_pass_failure_with_the_pass_that_met_it() {
     );
 }
 
-/// Review focus 3: a `down` of the primary while forks run leaves the forks
+/// A `down` of the primary while forks run leaves the forks
 /// alone. The double decides ownership with [`InstanceScope::owns`], like the
 /// real runtime, so a sweep that reached a fork would show in the table.
 #[tokio::test(start_paused = true)]
@@ -843,7 +843,7 @@ async fn sweeping_a_fork_leaves_the_primary_alone() {
     );
 }
 
-/// Review focus 4: a container created by a 0.6.1 release carries only
+/// A container created by a 0.6.1 release carries only
 /// `lightshuttle.project=<project>`. The primary still lists, stops and
 /// removes it, and it reports no fork key.
 #[tokio::test(start_paused = true)]
