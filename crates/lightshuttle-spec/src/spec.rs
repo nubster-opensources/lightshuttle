@@ -580,16 +580,34 @@ enum PortView {
     /// The port published on the host: what a native process reaches it on.
     Host {
         /// The port the daemon bound, when it was read back. `None` falls back
-        /// to the declared one, which is right for the primary instance only.
+        /// to the declared one in the primary instance only: in a fork it is
+        /// an error.
         published_port: Option<u16>,
     },
 }
 
 impl PortView {
-    fn pick(self, container_port: u16, declared_host_port: u16) -> u16 {
+    /// Port the address outputs of `resource_name` name.
+    ///
+    /// A host view falls back to the declared host port only in an instance
+    /// that does not remap host ports: that port is the real one there. In a
+    /// fork the declared port belongs to the primary instance, so a missing
+    /// or zero read-back port is an error and never a fallback.
+    fn pick(
+        self,
+        scope: &InstanceScope,
+        resource_name: &str,
+        container_port: u16,
+        declared_host_port: u16,
+    ) -> Result<u16> {
         match self {
-            Self::Container => container_port,
-            Self::Host { published_port } => published_port.unwrap_or(declared_host_port),
+            Self::Container => Ok(container_port),
+            Self::Host { published_port } if scope.remaps_host_ports() => published_port
+                .filter(|port| *port != 0)
+                .ok_or_else(|| SpecError::NoPublishedPort {
+                    resource: resource_name.to_owned(),
+                }),
+            Self::Host { published_port } => Ok(published_port.unwrap_or(declared_host_port)),
         }
     }
 }
@@ -739,7 +757,7 @@ fn spec_postgres(
     let user = c.user.clone().unwrap_or_else(|| DEFAULT_PG_USER.to_owned());
     let password = c.password.clone().unwrap_or_else(generate_random_password);
     let host_port = c.port.unwrap_or(POSTGRES_CONTAINER_PORT);
-    let output_port = port_view.pick(POSTGRES_CONTAINER_PORT, host_port);
+    let output_port = port_view.pick(scope, resource_name, POSTGRES_CONTAINER_PORT, host_port)?;
 
     let mut env = HashMap::new();
     env.insert("POSTGRES_DB".to_owned(), database);
@@ -838,7 +856,7 @@ fn spec_redis(
         .clone()
         .unwrap_or_else(|| format!("redis:{version}-alpine"));
     let host_port = c.port.unwrap_or(REDIS_CONTAINER_PORT);
-    let output_port = port_view.pick(REDIS_CONTAINER_PORT, host_port);
+    let output_port = port_view.pick(scope, resource_name, REDIS_CONTAINER_PORT, host_port)?;
 
     let mut command = vec![Argument::literal("redis-server")];
     let mut env = HashMap::new();
@@ -1252,7 +1270,9 @@ mod tests {
         Argument, InstanceScope, VolumeSource, from_resource, generate_random_password,
         parse_command, parse_duration, parse_port_string, parse_volume_string,
     };
-    use lightshuttle_manifest::Command;
+    use crate::error::SpecError;
+    use lightshuttle_manifest::{Command, ResourceKind};
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -1527,6 +1547,71 @@ resources:
             Some(vec![Argument::literal("redis-server")]),
             "the redis command must be untouched"
         );
+    }
+
+    fn fork_scope() -> InstanceScope {
+        let key = crate::instance::InstanceKey::parse("k").unwrap();
+        InstanceScope::keyed("app", key, PathBuf::from("/w"))
+    }
+
+    fn postgres_kind() -> ResourceKind {
+        ResourceKind::Postgres(lightshuttle_manifest::PostgresConfig::default())
+    }
+
+    #[test]
+    fn a_fork_never_falls_back_to_the_declared_host_port() {
+        let error = super::from_resource_for_native_process(
+            &fork_scope(),
+            "db",
+            &postgres_kind(),
+            "127.0.0.1",
+            None,
+        )
+        .expect_err("a fork without a read-back port must fail closed");
+
+        assert!(matches!(error, SpecError::NoPublishedPort { .. }));
+    }
+
+    #[test]
+    fn a_fork_never_renders_a_zero_host_port() {
+        let error = super::from_resource_for_native_process(
+            &fork_scope(),
+            "db",
+            &postgres_kind(),
+            "127.0.0.1",
+            Some(0),
+        )
+        .expect_err("zero names nothing");
+
+        assert!(matches!(error, SpecError::NoPublishedPort { .. }));
+    }
+
+    #[test]
+    fn a_fork_renders_the_port_read_back() {
+        let resolved = super::from_resource_for_native_process(
+            &fork_scope(),
+            "db",
+            &postgres_kind(),
+            "127.0.0.1",
+            Some(49153),
+        )
+        .unwrap();
+
+        assert_eq!(resolved.outputs["port"], "49153");
+    }
+
+    #[test]
+    fn the_primary_keeps_the_declared_host_port_without_a_read_back() {
+        let resolved = super::from_resource_for_native_process(
+            &InstanceScope::primary("app"),
+            "db",
+            &postgres_kind(),
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(resolved.outputs["port"], "5432");
     }
 }
 

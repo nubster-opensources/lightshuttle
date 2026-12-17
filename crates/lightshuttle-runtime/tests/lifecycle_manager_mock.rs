@@ -554,3 +554,105 @@ resources:
     assert_eq!(worker.env["WEB_PORT"], "50001");
     assert_eq!(worker.env["LSH_WEB_PORT"], "50001");
 }
+
+/// Two processes of a fork, the second reading the first. The declared port
+/// of `web` belongs to the primary's `web`.
+const FORK_PROCESS_TO_PROCESS: &str = r#"
+project:
+  name: shop
+resources:
+  web:
+    process:
+      command: ["node", "web.js"]
+      port: 3000
+  api:
+    process:
+      command: ["node", "api.js"]
+      depends_on: [web]
+      env:
+        WEB_PORT: "${resources.web.port}"
+        WEB_HOST: "${resources.web.host}"
+"#;
+
+const RESERVED_FOR_WEB: u16 = 41873;
+
+async fn wait_for_processes(observer: &MockRuntime, count: usize) {
+    let started = async {
+        while observer.started_processes().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .expect("every process started");
+}
+
+/// The safety property: a fork process that depends on another fork process
+/// must reach the reserved port, never the declared one, which is the
+/// primary's.
+#[tokio::test]
+async fn a_fork_process_reads_the_reserved_port_of_another_fork_process() {
+    let runtime = MockRuntime::new();
+    runtime.publish_port_of("shop.k_web", 3000, RESERVED_FOR_WEB);
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_PROCESS_TO_PROCESS), runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_processes(&observer, 2).await;
+
+    let processes = observer.started_processes();
+    let api = processes
+        .iter()
+        .find(|spec| spec.resource == "api")
+        .expect("api started");
+    assert_eq!(api.env["WEB_PORT"], RESERVED_FOR_WEB.to_string());
+    assert_eq!(api.env["LSH_WEB_PORT"], RESERVED_FOR_WEB.to_string());
+    for (key, value) in &api.env {
+        assert!(
+            !value.contains("3000"),
+            "`{key}` must not carry the declared port, got `{value}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fork_process_that_reserved_no_port_fails_the_start_naming_it() {
+    let runtime = MockRuntime::new();
+    runtime.publish_nothing_for("shop.k_web");
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_PROCESS_TO_PROCESS), runtime);
+
+    let error = manager
+        .start_all()
+        .await
+        .expect_err("a process without a reserved port fails the start");
+
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        message.push_str(" : ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    assert!(message.contains("web"), "names the resource: {message}");
+    assert!(message.contains("3000"), "names the port: {message}");
+}
+
+#[tokio::test]
+async fn the_primary_process_dependant_keeps_the_declared_port_and_reads_nothing_back() {
+    let manifest = Manifest::parse(FORK_PROCESS_TO_PROCESS).expect("manifest parses");
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    let runtime = MockRuntime::new();
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(plan, runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_processes(&observer, 2).await;
+
+    assert_eq!(observer.published_ports_calls(), 0);
+    let processes = observer.started_processes();
+    let api = processes
+        .iter()
+        .find(|spec| spec.resource == "api")
+        .expect("api started");
+    assert_eq!(api.env["WEB_PORT"], "3000");
+}

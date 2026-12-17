@@ -62,8 +62,9 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
-    ConsumerKind, InstanceScope, PortBinding, PublishedAddress, ResolvedResource, ResourceOutputs,
-    ResourceSpec, from_resource, outputs_for_consumer_with_published, published_addresses,
+    ConsumerKind, InstanceScope, PortBinding, ProcessSpec, PublishedAddress, ResolvedResource,
+    ResourceOutputs, ResourceSpec, from_resource, outputs_for_consumer_with_published,
+    published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -911,11 +912,15 @@ async fn start_one<R: ResourceRuntime + 'static>(
     }
 }
 
-/// Reads the host ports the daemon bound for a fork's container and writes
-/// them into `spec`, in place of the zeros it was started with.
+/// Reads the host ports a fork really got, and writes them into `spec`, in
+/// place of the zeros a container was started with and of the port a process
+/// declared.
 ///
 /// Returns the resulting bindings, which a consumer renders its references
-/// from. A spec that is not a container, or declares no port, has nothing to
+/// from. A container binding carries the container port and the host port the
+/// daemon chose. A process binding carries its declared port and the port
+/// reserved for it, which is also written into the spec: the declared port
+/// belongs to the primary instance. A spec declaring no port has nothing to
 /// read and returns no binding.
 ///
 /// # Errors
@@ -930,8 +935,11 @@ async fn read_back_host_ports<R: ResourceRuntime>(
     resource: &str,
     spec: &mut ResourceSpec,
 ) -> Result<Vec<PortBinding>, RuntimeError> {
-    let ResourceSpec::Container(container) = spec else {
-        return Ok(Vec::new());
+    let container = match spec {
+        ResourceSpec::Container(container) => container,
+        ResourceSpec::Process(process) => {
+            return read_back_process_port(runtime, id, resource, process).await;
+        }
     };
     if container.ports.is_empty() {
         return Ok(Vec::new());
@@ -948,6 +956,40 @@ async fn read_back_host_ports<R: ResourceRuntime>(
         binding.host_port = real.host_port;
     }
     Ok(container.ports.clone())
+}
+
+/// Reads the port reserved for a fork's process and writes it into `process`.
+///
+/// # Errors
+///
+/// Returns the runtime's error when the ports cannot be read, and
+/// [`RuntimeError::MissingPublishedPort`] naming `resource` and the declared
+/// port when the runtime reports no usable port for it.
+async fn read_back_process_port<R: ResourceRuntime>(
+    runtime: &R,
+    id: &ResourceId,
+    resource: &str,
+    process: &mut ProcessSpec,
+) -> Result<Vec<PortBinding>, RuntimeError> {
+    let Some(declared) = process.port else {
+        return Ok(Vec::new());
+    };
+    let reserved = runtime
+        .published_ports(id)
+        .await?
+        .into_iter()
+        .find(|port| port.container_port == declared && port.host_port != 0)
+        .ok_or_else(|| RuntimeError::MissingPublishedPort {
+            resource: resource.to_owned(),
+            container_port: declared,
+        })?;
+    process.port = Some(reserved.host_port);
+    Ok(vec![PortBinding::new(
+        declared,
+        None,
+        reserved.host_port,
+        process.port_scheme,
+    )])
 }
 
 /// Resolve every interpolatable field of `resource` against `dep_outputs`

@@ -11,6 +11,10 @@ use lightshuttle_spec::{InstanceScope, ProcessSpec};
 
 use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
+use crate::process::port_reservation::{
+    Attempt, fork_launch_spec, is_loopback_port_free, needs_reservation, reserve_loopback_port,
+    start_with_reservation,
+};
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
 use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId};
 use crate::sync::lock_ignoring_poison;
@@ -47,8 +51,17 @@ struct Supervised {
     scope: InstanceScope,
     resource: String,
     process: Arc<RunningProcess>,
-    /// Port the process was told to listen on, when it declared one.
+    /// Port the process was told to listen on, when it declared one: the
+    /// declared port, or the one reserved for it in a fork.
     port: Option<u16>,
+    /// Port the manifest declared, which is what a consumer's binding is
+    /// keyed by.
+    declared_port: Option<u16>,
+    /// Port reserved for the process, in an instance that remaps host ports.
+    /// `None` for the primary instance, which is never probed.
+    reserved_port: Option<u16>,
+    /// Address the process was told to bind to.
+    bind_address: IpAddr,
 }
 
 /// A process the registry of a project holds, and whether its number still
@@ -96,6 +109,36 @@ const ABANDONED_START_GRACE: Duration = Duration::ZERO;
 
 /// How often [`ProcessRuntime::wait_exit`] looks at the process.
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long a process started on a reserved port is watched for ending at
+/// once, the sign that another program took the port first.
+const PORT_RACE_WINDOW: Duration = Duration::from_millis(250);
+
+/// How often the settle window and the listening probe look again.
+const PROBE_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Spawns `launch` on the reserved `port` and watches it for a moment.
+///
+/// A process that ends within [`PORT_RACE_WINDOW`] while another program holds
+/// its port lost the race for it: it is reaped and the attempt reports it. A
+/// process that ends with the port free failed for another reason, which the
+/// health wait reports with the exit it observed.
+async fn start_on_reserved_port(
+    launch: &ProcessSpec,
+    bind_address: IpAddr,
+    port: u16,
+) -> Result<Attempt<RunningProcess>> {
+    let running = launcher::spawn(launch, bind_address)?;
+    let deadline = tokio::time::Instant::now() + PORT_RACE_WINDOW;
+    while running.exit().is_none() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(PROBE_INTERVAL).await;
+    }
+    if running.exit().is_some() && !is_loopback_port_free(port) {
+        let _ = running.stop(ABANDONED_START_GRACE).await;
+        return Ok(Attempt::LostRace);
+    }
+    Ok(Attempt::Started(running))
+}
 
 /// Stops the group behind `process`, allowing `grace`.
 ///
@@ -187,7 +230,18 @@ impl ProcessRuntime {
         self.stop(&ResourceId::new(spec.name.clone()), REPLACED_GROUP_GRACE)
             .await?;
 
-        let running = launcher::spawn(spec, bind_address)?;
+        let (running, effective_port) = if needs_reservation(spec) {
+            let resource = spec.resource.clone();
+            let (port, running) =
+                start_with_reservation(&resource, reserve_loopback_port, |port| {
+                    let launch = fork_launch_spec(spec, port);
+                    async move { start_on_reserved_port(&launch, bind_address, port).await }
+                })
+                .await?;
+            (running, Some(port))
+        } else {
+            (launcher::spawn(spec, bind_address)?, spec.port)
+        };
 
         // Recorded only when the system reported a start instant. Without one
         // there is nothing a later `down` could safely match against, and a
@@ -215,7 +269,10 @@ impl ProcessRuntime {
                 scope: spec.scope().clone(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
-                port: spec.port,
+                port: effective_port,
+                declared_port: spec.port,
+                reserved_port: needs_reservation(spec).then_some(effective_port).flatten(),
+                bind_address,
             },
         );
 
@@ -577,14 +634,76 @@ impl ProcessRuntime {
                 .ok_or_else(|| RuntimeError::ProcessNotSupervised {
                     name: id.as_str().to_owned(),
                 })?;
+        // Keyed by the declared port, the one a manifest and a consumer know;
+        // the host port is the one the process really listens on. They are the
+        // same in the primary instance.
         Ok(entry
             .port
             .map(|port| PublishedPort {
-                container_port: port,
+                container_port: entry.declared_port.unwrap_or(port),
                 host_port: port,
             })
             .into_iter()
             .collect())
+    }
+
+    /// Waits until the process behind `id` accepts connections on the port
+    /// reserved for it, when it has one.
+    ///
+    /// Only a process of an instance that remaps host ports is probed: it was
+    /// told its port through `PORT`, and a program that ignores it listens
+    /// somewhere nobody looks. Failing here, with the port named, replaces a
+    /// dependant that would wait on a port nothing listens on. The primary
+    /// instance has no reserved port and returns at once, exactly as before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::ProcessNotSupervised`] for an unknown process,
+    /// [`RuntimeError::ProcessExited`] when it ends while waited for, and
+    /// [`RuntimeError::ProcessNotListening`] when nothing listens on the
+    /// reserved port within `timeout`.
+    pub async fn wait_listening(&self, id: &ResourceId, timeout: Duration) -> Result<()> {
+        let (process, resource, port, address) = {
+            let supervised = lock_ignoring_poison(&self.supervised);
+            let entry =
+                supervised
+                    .get(id.as_str())
+                    .ok_or_else(|| RuntimeError::ProcessNotSupervised {
+                        name: id.as_str().to_owned(),
+                    })?;
+            let Some(port) = entry.reserved_port else {
+                return Ok(());
+            };
+            (
+                Arc::clone(&entry.process),
+                entry.resource.clone(),
+                port,
+                entry.bind_address,
+            )
+        };
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(exit) = process.exit() {
+                return Err(RuntimeError::ProcessExited {
+                    resource,
+                    exit_code: match exit {
+                        ProcessExit::Code(code) => Some(code),
+                        ProcessExit::Signal(_) => None,
+                    },
+                });
+            }
+            if tokio::net::TcpStream::connect((address, port))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(RuntimeError::ProcessNotListening { resource, port });
+            }
+            tokio::time::sleep(PROBE_INTERVAL).await;
+        }
     }
 
     /// The live process behind `id`, when this supervisor started it.
@@ -801,6 +920,9 @@ mod tests {
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
                 port: spec.port,
+                declared_port: spec.port,
+                reserved_port: None,
+                bind_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
             },
         );
 

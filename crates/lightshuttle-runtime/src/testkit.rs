@@ -647,6 +647,27 @@ impl ResourceRuntime for MockRuntime {
         if let Some(scripted) = lock_ignoring_poison(&self.published).get(&name) {
             return Ok(scripted.clone());
         }
+        // A process of a fork reserves a port the way a daemon picks one for a
+        // published `0`: a free one, never the declared one.
+        let reserved: Option<Vec<PublishedPort>> = lock_ignoring_poison(&self.started_processes)
+            .iter()
+            .find(|spec| spec.name == name)
+            .map(|spec| {
+                spec.port
+                    .map(|port| PublishedPort {
+                        container_port: port,
+                        host_port: if spec.scope().remaps_host_ports() {
+                            MOCK_FREE_PORT_BASE + port % 1000
+                        } else {
+                            port
+                        },
+                    })
+                    .into_iter()
+                    .collect()
+            });
+        if let Some(reserved) = reserved {
+            return Ok(reserved);
+        }
         let declared = lock_ignoring_poison(&self.started_specs)
             .iter()
             .find(|spec| spec.name == name)

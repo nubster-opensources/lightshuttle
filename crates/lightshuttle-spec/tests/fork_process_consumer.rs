@@ -155,3 +155,114 @@ fn a_fork_container_consumer_still_sees_container_ports() {
     assert_eq!(outputs["port"], "5432");
     assert_eq!(outputs["host"], "db");
 }
+
+const PROCESS_ON_3000: &str = r#"
+project:
+  name: shop
+resources:
+  web:
+    process:
+      command: ["node", "web.js"]
+      port: 3000
+"#;
+
+const RESERVED_PORT: u16 = 41873;
+
+#[test]
+fn a_fork_process_gets_the_reserved_port_of_another_process_never_the_declared_one() {
+    let kind = resource(PROCESS_ON_3000, "web");
+
+    let outputs = outputs_for_consumer_with_published(
+        &fork(),
+        "web",
+        &kind,
+        as_process(),
+        &[binding(3000, RESERVED_PORT)],
+    )
+    .expect("outputs render");
+
+    assert_eq!(outputs["port"], RESERVED_PORT.to_string());
+    assert!(
+        !outputs.values().any(|value| value.contains("3000")),
+        "the declared port belongs to the primary, got {outputs:?}"
+    );
+}
+
+#[test]
+fn a_fork_container_gets_the_reserved_port_of_a_process_never_the_declared_one() {
+    let kind = resource(PROCESS_ON_3000, "web");
+
+    let outputs = outputs_for_consumer_with_published(
+        &fork(),
+        "web",
+        &kind,
+        ConsumerKind::Container,
+        &[binding(3000, RESERVED_PORT)],
+    )
+    .expect("outputs render");
+
+    assert_eq!(outputs["port"], RESERVED_PORT.to_string());
+    assert!(!outputs.values().any(|value| value.contains("3000")));
+}
+
+#[test]
+fn a_fork_process_without_a_reserved_port_is_an_error_not_the_declared_port() {
+    let kind = resource(PROCESS_ON_3000, "web");
+
+    let error = outputs_for_consumer(&fork(), "web", &kind, as_process())
+        .expect_err("a fork process has no port before one was reserved");
+
+    assert!(matches!(error, SpecError::NoPublishedPort { .. }));
+}
+
+#[test]
+fn a_zero_reserved_port_is_not_a_port() {
+    let kind = resource(PROCESS_ON_3000, "web");
+
+    let error = outputs_for_consumer_with_published(
+        &fork(),
+        "web",
+        &kind,
+        as_process(),
+        &[binding(3000, 0)],
+    )
+    .expect_err("zero names nothing");
+
+    assert!(matches!(error, SpecError::NoPublishedPort { .. }));
+}
+
+#[test]
+fn the_primary_process_keeps_its_declared_port() {
+    let kind = resource(PROCESS_ON_3000, "web");
+
+    let outputs = outputs_for_consumer_with_published(
+        &InstanceScope::primary("shop"),
+        "web",
+        &kind,
+        as_process(),
+        &[binding(3000, RESERVED_PORT)],
+    )
+    .expect("outputs render");
+
+    assert_eq!(outputs["port"], "3000");
+}
+
+#[test]
+fn a_fork_process_without_a_port_renders_nothing_and_needs_no_binding() {
+    let kind = resource(
+        r#"
+project:
+  name: shop
+resources:
+  worker:
+    process:
+      command: ["node", "worker.js"]
+"#,
+        "worker",
+    );
+
+    let outputs = outputs_for_consumer(&fork(), "worker", &kind, as_process())
+        .expect("a process without a port is not an error");
+
+    assert!(outputs.is_empty());
+}

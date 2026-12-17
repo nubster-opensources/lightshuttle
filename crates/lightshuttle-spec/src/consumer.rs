@@ -98,8 +98,10 @@ pub fn outputs_for_consumer(
 /// resource or a container, and only in an instance that remaps host ports
 /// (a fork): there the declared host port belongs to the primary instance, so
 /// it is never rendered. A binding missing from `published`, or published on
-/// `0`, is an error rather than a fallback. In the primary instance the
-/// declared ports are the real ones and `published` is not read.
+/// `0`, is an error rather than a fallback. The same holds for a `process`
+/// declaring a port: its binding carries the declared port as the container
+/// port and the port reserved for the fork as the host port. In the primary
+/// instance the declared ports are the real ones and `published` is not read.
 ///
 /// # Errors
 ///
@@ -122,13 +124,21 @@ pub fn outputs_for_consumer_with_published(
                 ConsumerKind::Container => HOST_GATEWAY_NAME.to_owned(),
                 ConsumerKind::Process { process_address } => process_address.to_string(),
             };
-            Ok(process_outputs(
-                &host,
-                config
-                    .port
-                    .as_ref()
-                    .map(lightshuttle_manifest::ProcessPort::number),
-            ))
+            // In a fork the declared port of a process belongs to the primary
+            // instance: its own is the one reserved before the start, and a
+            // consumer that was handed the declared one would connect to the
+            // primary. Fail closed, for a process and a container alike.
+            let port = match config
+                .port
+                .as_ref()
+                .map(lightshuttle_manifest::ProcessPort::number)
+            {
+                Some(declared) if scope.remaps_host_ports() => {
+                    Some(published_host_port(resource_name, declared, published)?)
+                }
+                other => other,
+            };
+            Ok(process_outputs(&host, port))
         }
 
         // A managed resource listens on a fixed port inside its container and

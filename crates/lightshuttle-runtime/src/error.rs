@@ -212,6 +212,41 @@ pub enum RuntimeError {
         exit_code: Option<i32>,
     },
 
+    /// No free loopback port could be reserved for a process of a fork.
+    #[error("failed to reserve a port for process `{resource}`")]
+    ProcessPortReservation {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Underlying operating system error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Every port reserved for a process of a fork was taken by another
+    /// program before the process could listen on it.
+    #[error("no free port could be given to process `{resource}` after {attempts} attempts")]
+    ProcessPortUnavailable {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// How many ports were reserved and lost.
+        attempts: u32,
+    },
+
+    /// A process of a fork is running but does not listen on the port that was
+    /// reserved for it.
+    ///
+    /// The usual cause is a program that listens on a hard-coded port instead
+    /// of the one in `PORT`.
+    #[error(
+        "process `{resource}` did not listen on PORT={port}; read the port from the PORT environment variable"
+    )]
+    ProcessNotListening {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Port reserved for the process.
+        port: u16,
+    },
+
     /// A process group could not be signalled, or did not end.
     #[error("failed to stop the process group led by {pid}: {reason}")]
     ProcessStop {

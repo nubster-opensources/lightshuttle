@@ -187,12 +187,17 @@ impl ResourceRuntime for HostRuntime {
 
     async fn wait_healthy(&self, id: &ResourceId, timeout: Duration) -> Result<()> {
         if self.processes.supervises(id) {
-            // A process carries no health probe, so `timeout` bounds nothing
-            // here and there is nothing to wait for. What can still be
+            // A process carries no health probe of its own. What can be
             // checked is that it has not already ended: for a long-running
             // service every exit is a failure, status zero included, and
             // declaring a dead process healthy would let its dependents start
             // against nothing.
+            //
+            // A process of a fork is told its port through `PORT`, and one
+            // that ignores it is waited for until `timeout` and reported with
+            // the port it was expected on. The primary instance has no
+            // reserved port, so nothing is probed there and `timeout` bounds
+            // nothing, as before.
             return match self.processes.inspect(id).await? {
                 ContainerStatus::Stopped { exit_code } => Err(RuntimeError::ProcessExited {
                     resource: self
@@ -201,7 +206,7 @@ impl ResourceRuntime for HostRuntime {
                         .unwrap_or_else(|| id.to_string()),
                     exit_code,
                 }),
-                _ => Ok(()),
+                _ => self.processes.wait_listening(id, timeout).await,
             };
         }
         self.docker()?.wait_healthy(id, timeout).await

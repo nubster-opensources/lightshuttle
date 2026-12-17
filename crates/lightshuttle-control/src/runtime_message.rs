@@ -22,6 +22,9 @@ pub(crate) fn public_message(err: &RuntimeError) -> &'static str {
         }
         RuntimeError::Start(_)
         | RuntimeError::ProcessStart { .. }
+        | RuntimeError::ProcessPortReservation { .. }
+        | RuntimeError::ProcessPortUnavailable { .. }
+        | RuntimeError::ProcessNotListening { .. }
         | RuntimeError::ExecutableNotFound { .. }
         | RuntimeError::InvalidSpec(_) => {
             "the resource could not be started; see the lightshuttle up logs for details"
