@@ -73,8 +73,13 @@ name but belongs to another instance is left untouched and the start fails with
 - **Host ports.** In a fork, every fixed host port is replaced by port 0. For a
   container, Docker chooses a free port and the runtime reads it back once the
   container runs. For a `process`, the runtime reserves a free loopback port and
-  gives it to the program in the `PORT` environment variable, unless the
-  `env` of the resource already declares `PORT`. References such as
+  gives it to the program in the `PORT` environment variable. A `process` that
+  declares a port and also sets `PORT` in its `env` is refused in a fork, with
+  an error naming the resource, because that `PORT` would replace the reserved
+  one; the primary instance keeps it as declared. A fork never uses a host port
+  that the manifest declares for any resource, since the primary instance may be
+  using it: a reserved port that is one of them is drawn again, and a container
+  that the daemon binds to one is stopped and the start fails. References such as
   `${resources.api.port}` and `${resources.api.url}` render the real port, so a
   dependant sees the address that is actually listening. The primary instance
   keeps its fixed ports and reads nothing back.
@@ -86,7 +91,16 @@ name but belongs to another instance is left untouched and the start fails with
   published on is kept when it restarts, because its dependants already hold it.
   If that port was taken by another program in the meantime, the restart fails
   and the dependants that read it are failed too, rather than being left
-  pointing at a port nobody serves.
+  pointing at a port nobody serves. Between the stop and the restart the port
+  is free, and the dependants keep running during that time: this comes with
+  keeping the port, and a restart is short, but another program can take the
+  port in that window, which is what the check above catches.
+- **A resource that ends on its own.** When a process or a container of a fork
+  that published a port ends by itself, or fails to become ready, its port is
+  free again. Its running dependants are stopped and failed, naming the
+  dependency, instead of staying wired to a port that another instance may be
+  given. A process that does not listen on its reserved port is stopped too, so
+  it cannot keep holding a port of another instance.
 
 ## Limits that fail closed
 
