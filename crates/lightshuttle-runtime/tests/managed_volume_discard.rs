@@ -4,6 +4,7 @@
 //! Run with `cargo test -p lightshuttle-runtime --test managed_volume_discard
 //! -- --ignored` on a machine where `docker info` succeeds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::{Command, Stdio};
 
 use lightshuttle_manifest::Manifest;
@@ -36,7 +37,7 @@ async fn leave_a_managed_volume(runtime: &DockerRuntime, project: &str, port: u1
     );
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind = manifest.resources.get("db").expect("db exists");
-    let spec = from_resource(project, "db", kind)
+    let spec = from_resource(&InstanceScope::primary(project), "db", kind)
         .expect("spec resolves")
         .spec;
     runtime.start(&spec).await.expect("up");

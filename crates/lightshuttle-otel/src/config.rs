@@ -1,5 +1,6 @@
 //! OpenTelemetry collector configuration and container spec generation.
 
+use lightshuttle_runtime::InstanceScope;
 use lightshuttle_runtime::{ContainerSpec, ImageSource, PortBinding};
 
 /// Reserved resource name for the bundled collector inside the lifecycle plan.
@@ -117,7 +118,7 @@ impl CollectorConfig {
         // a dead collector off as healthy.
         let mut spec = ContainerSpec::new(
             format!("{project}_{SYNTHETIC_RESOURCE_NAME}"),
-            project.to_owned(),
+            InstanceScope::primary(project),
             SYNTHETIC_RESOURCE_NAME.to_owned(),
             ImageSource::Pull(self.image.clone()),
         );
@@ -169,7 +170,7 @@ mod tests {
         let spec = cfg.to_container_spec("demo");
 
         assert_eq!(spec.name, "demo_lightshuttle_otel");
-        assert_eq!(spec.project, "demo");
+        assert_eq!(spec.scope().effective_name(), "demo");
         assert_eq!(spec.resource, "lightshuttle_otel");
         assert_eq!(spec.ports.len(), 2);
         let host_ports: Vec<u16> = spec.ports.iter().map(|p| p.host_port).collect();

@@ -447,11 +447,12 @@ impl ResourceRuntime for DockerRuntime {
             }
         };
 
-        self.ensure_project_network(&spec.project).await?;
-        self.ensure_managed_volumes(&spec.project, &spec.resource, &spec.volumes)
+        let project = spec.scope().effective_name();
+        self.ensure_project_network(&project).await?;
+        self.ensure_managed_volumes(&project, &spec.resource, &spec.volumes)
             .await?;
 
-        let net = network_name(&spec.project)?;
+        let net = network_name(&project)?;
         let mut endpoints = HashMap::new();
         endpoints.insert(
             net,
@@ -465,13 +466,13 @@ impl ResourceRuntime for DockerRuntime {
         };
 
         let host_alias = HostReachability::container_host_alias_or_default(
-            self.host_reachability(&spec.project).await?,
+            self.host_reachability(&project).await?,
         );
         let host_config = build_host_config(&spec.ports, &spec.volumes, &host_alias);
         let exposed_ports = build_exposed_ports(&spec.ports);
         let env = build_env(&spec.env);
         let healthcheck = spec.healthcheck.as_ref().map(build_healthcheck);
-        let labels = build_labels(&spec.project, &spec.resource);
+        let labels = build_labels(&project, &spec.resource);
         let entrypoint = spec
             .entrypoint
             .as_deref()

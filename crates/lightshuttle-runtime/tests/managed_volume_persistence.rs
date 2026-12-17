@@ -5,6 +5,7 @@
 //! Run with `cargo test -p lightshuttle-runtime --test managed_volume_persistence
 //! -- --ignored` on a machine where `docker info` succeeds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ fn spec_of(project: &str, yaml_resource: &str) -> ResourceSpec {
     let yaml = format!("project:\n  name: {project}\nresources:\n  db:\n{yaml_resource}");
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind = manifest.resources.get("db").expect("db exists");
-    from_resource(project, "db", kind)
+    from_resource(&InstanceScope::primary(project), "db", kind)
         .expect("spec resolves")
         .spec
 }

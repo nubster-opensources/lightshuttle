@@ -22,6 +22,7 @@
 //! used to fail loudly instead, which turned macOS and Windows red in the
 //! ordinary test job for want of a daemon those runners never had.
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::Command;
 use std::time::Duration;
 
@@ -158,7 +159,7 @@ fn long_running_command() -> Vec<String> {
 fn a_process(project: &str) -> ProcessSpec {
     ProcessSpec::new(
         format!("{project}_worker"),
-        project.to_owned(),
+        InstanceScope::primary(project),
         "worker".to_owned(),
         long_running_command(),
     )
@@ -167,7 +168,7 @@ fn a_process(project: &str) -> ProcessSpec {
 fn a_container(project: &str) -> ContainerSpec {
     let mut spec = ContainerSpec::new(
         format!("{project}_app"),
-        project.to_owned(),
+        InstanceScope::primary(project),
         "app".to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     );

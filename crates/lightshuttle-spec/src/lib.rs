@@ -23,7 +23,7 @@
 //!
 //! # What resolution does
 //!
-//! The entry point is [`from_resource`]. Given a project name, a
+//! The entry point is [`from_resource`]. Given an instance scope, a
 //! resource name, and a [`lightshuttle_manifest::ResourceKind`], it
 //! returns a [`ResolvedResource`] that bundles:
 //!

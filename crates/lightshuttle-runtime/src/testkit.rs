@@ -402,7 +402,7 @@ impl MockRuntime {
     fn project_holds_a_container(&self, project: &str) -> bool {
         lock_ignoring_poison(&self.started_specs)
             .iter()
-            .any(|spec| spec.project == project)
+            .any(|spec| spec.scope().effective_name() == project)
     }
 }
 

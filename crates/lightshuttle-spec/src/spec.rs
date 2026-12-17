@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::consumer::HOST_GATEWAY_NAME;
-use crate::managed_volume::managed_volume_name;
+use crate::instance::InstanceScope;
 use crate::process_spec::ProcessSpec;
 use crate::resource_spec::ResourceSpec;
 use indexmap::IndexMap;
@@ -76,11 +76,12 @@ pub const SENSITIVE_OUTPUTS: &[&str] = &["password", "url"];
 ///
 /// ```rust,no_run
 /// use lightshuttle_manifest::{PostgresConfig, ResourceKind};
-/// use lightshuttle_spec::from_resource;
+/// use lightshuttle_spec::{InstanceScope, from_resource};
 ///
 /// // Resolve a postgres resource declared in a manifest.
 /// let kind = ResourceKind::Postgres(PostgresConfig::default());
-/// let resolved = from_resource("myproject", "db", &kind).unwrap();
+/// let scope = InstanceScope::primary("myproject");
+/// let resolved = from_resource(&scope, "db", &kind).unwrap();
 ///
 /// // The spec carries the container description.
 /// assert_eq!(resolved.spec.resource(), "db");
@@ -126,17 +127,14 @@ const HEALTHCHECK_DEFAULT_START_PERIOD: Duration = Duration::from_secs(5);
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ContainerSpec {
-    /// Container name, of the form `<project>_<resource>`.
+    /// Container name, of the form `<effective name>_<resource>`.
     ///
-    /// Used as the actual container name when starting the container
-    /// and as the DNS hostname reachable by other containers in the
-    /// same network.
+    /// Used as the actual container name when starting the container.
+    /// Other containers reach it through the resource name, its network
+    /// alias.
     pub name: String,
-    /// Project name as declared in the manifest.
-    ///
-    /// Attached as a container label so that `lightshuttle ps` and
-    /// `lightshuttle down` can filter by project.
-    pub project: String,
+    /// Instance of the stack this container belongs to.
+    scope: InstanceScope,
     /// Resource name as declared in the manifest.
     ///
     /// Attached as a container label so that the CLI can address a
@@ -197,10 +195,10 @@ impl ContainerSpec {
     /// resolving one from a manifest via [`from_resource`]. Callers set the
     /// remaining fields as needed.
     #[must_use]
-    pub fn new(name: String, project: String, resource: String, image: ImageSource) -> Self {
+    pub fn new(name: String, scope: InstanceScope, resource: String, image: ImageSource) -> Self {
         Self {
             name,
-            project,
+            scope,
             resource,
             image,
             env: HashMap::new(),
@@ -212,6 +210,15 @@ impl ContainerSpec {
             healthcheck: None,
             working_dir: None,
         }
+    }
+
+    /// Instance of the stack this container belongs to.
+    ///
+    /// Its effective name is attached as a container label so that
+    /// `lightshuttle ps` and `lightshuttle down` can filter by instance.
+    #[must_use]
+    pub fn scope(&self) -> &InstanceScope {
+        &self.scope
     }
 }
 
@@ -472,8 +479,11 @@ pub struct HealthcheckSpec {
 /// - **Healthcheck**: injects `pg_isready` / `redis-cli ping | grep -q PONG` when
 ///   the manifest omits a healthcheck for managed services.
 ///
-/// The container name is always `<project>_<resource_name>` and also
-/// serves as the DNS hostname inside the project network.
+/// The container name is always `<effective name>_<resource_name>`, where the
+/// effective name is the project for the primary instance and
+/// `<project>.<key>` for a fork. Dependants reach the resource through its
+/// name, the network alias. In a fork every host port is published as `0`,
+/// and every named volume is renamed through the scope.
 ///
 /// # Errors
 ///
@@ -484,10 +494,10 @@ pub struct HealthcheckSpec {
 ///
 /// ```rust,no_run
 /// use lightshuttle_manifest::{PostgresConfig, ResourceKind};
-/// use lightshuttle_spec::from_resource;
+/// use lightshuttle_spec::{InstanceScope, from_resource};
 ///
 /// let kind = ResourceKind::Postgres(PostgresConfig::default());
-/// let resolved = from_resource("acme", "db", &kind).unwrap();
+/// let resolved = from_resource(&InstanceScope::primary("acme"), "db", &kind).unwrap();
 ///
 /// // Container name follows the `<project>_<resource>` convention.
 /// assert_eq!(resolved.spec.name(), "acme_db");
@@ -497,12 +507,12 @@ pub struct HealthcheckSpec {
 /// assert!(resolved.outputs["url"].starts_with("postgres://"));
 /// ```
 pub fn from_resource(
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
 ) -> Result<ResolvedResource> {
     resolve(
-        project,
+        scope,
         resource_name,
         kind,
         resource_name,
@@ -524,13 +534,13 @@ pub fn from_resource(
 /// Returns the same [`SpecError`] as [`from_resource`] when the manifest
 /// declaration is structurally invalid.
 pub fn from_resource_on_host(
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
     service_host: &str,
 ) -> Result<ResolvedResource> {
     resolve(
-        project,
+        scope,
         resource_name,
         kind,
         service_host,
@@ -542,12 +552,12 @@ pub fn from_resource_on_host(
 /// `service_host` and the address outputs carry the port published on the
 /// host instead of the port inside the container.
 pub(crate) fn from_resource_for_native_process(
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
     service_host: &str,
 ) -> Result<ResolvedResource> {
-    resolve(project, resource_name, kind, service_host, PortView::Host)
+    resolve(scope, resource_name, kind, service_host, PortView::Host)
 }
 
 /// Which port of a managed resource its address outputs name.
@@ -581,25 +591,21 @@ impl PortView {
 /// only matters to managed resources: it picks which of their two ports the
 /// address outputs name.
 fn resolve(
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
     output_host: &str,
     port_view: PortView,
 ) -> Result<ResolvedResource> {
-    let name = format!("{project}_{resource_name}");
+    let name = scope.container_name(resource_name);
     match kind {
         ResourceKind::Postgres(c) => {
-            spec_postgres(name, project, resource_name, c, output_host, port_view)
+            spec_postgres(name, scope, resource_name, c, output_host, port_view)
         }
-        ResourceKind::Redis(c) => {
-            spec_redis(name, project, resource_name, c, output_host, port_view)
-        }
-        ResourceKind::Container(c) => spec_container(name, project, resource_name, c, output_host),
-        ResourceKind::Dockerfile(c) => {
-            spec_dockerfile(name, project, resource_name, c, output_host)
-        }
-        ResourceKind::Process(c) => Ok(spec_process(name, project, resource_name, c)),
+        ResourceKind::Redis(c) => spec_redis(name, scope, resource_name, c, output_host, port_view),
+        ResourceKind::Container(c) => spec_container(name, scope, resource_name, c, output_host),
+        ResourceKind::Dockerfile(c) => spec_dockerfile(name, scope, resource_name, c, output_host),
+        ResourceKind::Process(c) => Ok(spec_process(name, scope, resource_name, c)),
     }
 }
 
@@ -620,13 +626,13 @@ fn resolve(
 #[allow(clippy::needless_pass_by_value)]
 fn spec_process(
     name: String,
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     c: &ProcessConfig,
 ) -> ResolvedResource {
     let spec = ProcessSpec {
         name,
-        project: project.to_owned(),
+        scope: scope.clone(),
         resource: resource_name.to_owned(),
         command: c.command.clone(),
         working_dir: c.working_dir.as_ref().map(PathBuf::from),
@@ -668,10 +674,10 @@ fn spec_process(
 /// per kind. For a `container` it returns the (possibly still unresolved) image
 /// reference verbatim; for a `dockerfile` it returns the locally built tag.
 #[must_use]
-pub fn image_label(project: &str, resource_name: &str, kind: &ResourceKind) -> String {
+pub fn image_label(scope: &InstanceScope, resource_name: &str, kind: &ResourceKind) -> String {
     match kind {
         ResourceKind::Container(c) => c.image.clone(),
-        ResourceKind::Dockerfile(_) => format!("lightshuttle/{project}_{resource_name}:dev"),
+        ResourceKind::Dockerfile(_) => scope.image_tag(resource_name),
         ResourceKind::Postgres(c) => c.image.clone().unwrap_or_else(|| {
             format!(
                 "postgres:{}-alpine",
@@ -700,7 +706,7 @@ pub fn image_label(project: &str, resource_name: &str, kind: &ResourceKind) -> S
 #[allow(clippy::needless_pass_by_value)]
 fn spec_postgres(
     name: String,
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     c: &PostgresConfig,
     output_host: &str,
@@ -728,14 +734,15 @@ fn spec_postgres(
     let ports = vec![PortBinding {
         container_port: POSTGRES_CONTAINER_PORT,
         host_address: None,
-        host_port,
+        host_port: published_host_port(scope, host_port),
         scheme: resolve_scheme(None, POSTGRES_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(
+        scope,
         c.volume.as_ref(),
         "/var/lib/postgresql/data",
-        &managed_volume_name(project, resource_name),
+        &scope.managed_volume_name(resource_name),
     );
 
     let healthcheck = c
@@ -760,7 +767,7 @@ fn spec_postgres(
 
     let spec = ContainerSpec {
         name,
-        project: project.to_owned(),
+        scope: scope.clone(),
         resource: resource_name.to_owned(),
         image: ImageSource::Pull(image),
         env: env.clone(),
@@ -804,7 +811,7 @@ fn spec_postgres(
 #[allow(clippy::needless_pass_by_value)]
 fn spec_redis(
     name: String,
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     c: &RedisConfig,
     output_host: &str,
@@ -835,14 +842,15 @@ fn spec_redis(
     let ports = vec![PortBinding {
         container_port: REDIS_CONTAINER_PORT,
         host_address: None,
-        host_port,
+        host_port: published_host_port(scope, host_port),
         scheme: resolve_scheme(None, REDIS_CONTAINER_PORT, LinkPolicy::NeverLinked),
     }];
 
     let volumes = volume_to_binding(
+        scope,
         c.volume.as_ref(),
         "/data",
-        &managed_volume_name(project, resource_name),
+        &scope.managed_volume_name(resource_name),
     );
 
     let healthcheck = c
@@ -866,7 +874,7 @@ fn spec_redis(
     let password_out = c.password.clone().unwrap_or_default();
     let spec = ContainerSpec {
         name,
-        project: project.to_owned(),
+        scope: scope.clone(),
         resource: resource_name.to_owned(),
         image: ImageSource::Pull(image),
         env,
@@ -902,7 +910,7 @@ fn spec_redis(
 #[allow(clippy::needless_pass_by_value)]
 fn spec_container(
     name: String,
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     c: &ContainerConfig,
     output_host: &str,
@@ -915,12 +923,12 @@ fn spec_container(
     let ports = c
         .ports
         .iter()
-        .map(parse_port_mapping)
+        .map(|mapping| parse_port_mapping(mapping).map(|port| remap_port(scope, port)))
         .collect::<Result<Vec<_>>>()?;
     let volumes = c
         .volumes
         .iter()
-        .map(|s| parse_volume_string(s))
+        .map(|s| parse_volume_string(scope, s))
         .collect::<Result<Vec<_>>>()?;
     let entrypoint = c.entrypoint.as_ref().map(parse_command).map(as_literals);
     let command = c
@@ -938,7 +946,7 @@ fn spec_container(
         .join(",");
     let spec = ContainerSpec {
         name,
-        project: project.to_owned(),
+        scope: scope.clone(),
         resource: resource_name.to_owned(),
         image: ImageSource::Pull(c.image.clone()),
         env,
@@ -964,12 +972,12 @@ fn spec_container(
 #[allow(clippy::needless_pass_by_value)]
 fn spec_dockerfile(
     name: String,
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     c: &DockerfileConfig,
     output_host: &str,
 ) -> Result<ResolvedResource> {
-    let tag = format!("lightshuttle/{name}:dev");
+    let tag = scope.image_tag(resource_name);
 
     let mut env: HashMap<String, String> =
         c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -985,12 +993,12 @@ fn spec_dockerfile(
     let ports = c
         .ports
         .iter()
-        .map(parse_port_mapping)
+        .map(|mapping| parse_port_mapping(mapping).map(|port| remap_port(scope, port)))
         .collect::<Result<Vec<_>>>()?;
     let volumes = c
         .volumes
         .iter()
-        .map(|s| parse_volume_string(s))
+        .map(|s| parse_volume_string(scope, s))
         .collect::<Result<Vec<_>>>()?;
     let entrypoint = c.entrypoint.as_ref().map(parse_command).map(as_literals);
     let command = c
@@ -1008,7 +1016,7 @@ fn spec_dockerfile(
         .join(",");
     let spec = ContainerSpec {
         name,
-        project: project.to_owned(),
+        scope: scope.clone(),
         resource: resource_name.to_owned(),
         image: ImageSource::Build {
             context: c.context.clone(),
@@ -1037,7 +1045,24 @@ fn spec_dockerfile(
     })
 }
 
+/// Host port a declared binding publishes in `scope`: the declared one for
+/// the primary instance, `0` (a free port chosen by the daemon) for a fork.
+fn published_host_port(scope: &InstanceScope, declared: u16) -> u16 {
+    if scope.remaps_host_ports() {
+        0
+    } else {
+        declared
+    }
+}
+
+/// Applies the host port policy of `scope` to a parsed binding.
+fn remap_port(scope: &InstanceScope, mut binding: PortBinding) -> PortBinding {
+    binding.host_port = published_host_port(scope, binding.host_port);
+    binding
+}
+
 fn volume_to_binding(
+    scope: &InstanceScope,
     volume: Option<&Volume>,
     target: &str,
     managed_name: &str,
@@ -1049,7 +1074,7 @@ fn volume_to_binding(
         }],
         Some(Volume::Boolean(false)) => Vec::new(),
         Some(Volume::Named(name)) => vec![VolumeBinding {
-            source: VolumeSource::Named(name.clone()),
+            source: VolumeSource::Named(scope.named_volume_name(name)),
             target: target.to_owned(),
         }],
     }
@@ -1137,12 +1162,12 @@ fn parse_port_string(input: &str, declared: Option<PortScheme>) -> Result<PortBi
     })
 }
 
-fn parse_volume_string(input: &str) -> Result<VolumeBinding> {
+fn parse_volume_string(scope: &InstanceScope, input: &str) -> Result<VolumeBinding> {
     let mapping =
         VolumeMapping::parse(input).map_err(|source| SpecError::InvalidSpec(source.to_string()))?;
     let source = match mapping.source() {
         MappingSource::HostPath(path) => VolumeSource::HostPath(path.clone()),
-        MappingSource::Named(name) => VolumeSource::Named(name.clone()),
+        MappingSource::Named(name) => VolumeSource::Named(scope.named_volume_name(name)),
     };
     Ok(VolumeBinding {
         source,
@@ -1209,8 +1234,8 @@ pub(crate) fn generate_random_password() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Argument, VolumeSource, from_resource, generate_random_password, parse_command,
-        parse_duration, parse_port_string, parse_volume_string,
+        Argument, InstanceScope, VolumeSource, from_resource, generate_random_password,
+        parse_command, parse_duration, parse_port_string, parse_volume_string,
     };
     use lightshuttle_manifest::Command;
     use std::time::Duration;
@@ -1243,33 +1268,33 @@ mod tests {
 
     #[test]
     fn parse_volume_string_named() {
-        let b = parse_volume_string("data:/var/lib/data").unwrap();
+        let b = parse_volume_string(&InstanceScope::primary("p"), "data:/var/lib/data").unwrap();
         assert!(matches!(b.source, VolumeSource::Named(_)));
         assert_eq!(b.target, "/var/lib/data");
     }
 
     #[test]
     fn parse_volume_string_relative_host() {
-        let b = parse_volume_string("./src:/app").unwrap();
+        let b = parse_volume_string(&InstanceScope::primary("p"), "./src:/app").unwrap();
         assert!(matches!(b.source, VolumeSource::HostPath(_)));
         assert_eq!(b.target, "/app");
     }
 
     #[test]
     fn parse_volume_string_absolute_host() {
-        let b = parse_volume_string("/abs/path:/app").unwrap();
+        let b = parse_volume_string(&InstanceScope::primary("p"), "/abs/path:/app").unwrap();
         assert!(matches!(b.source, VolumeSource::HostPath(_)));
         assert_eq!(b.target, "/app");
     }
 
     #[test]
     fn parse_volume_string_no_colon_is_error() {
-        assert!(parse_volume_string("nodatahere").is_err());
+        assert!(parse_volume_string(&InstanceScope::primary("p"), "nodatahere").is_err());
     }
 
     #[test]
     fn parse_volume_string_braces_in_name_is_error() {
-        assert!(parse_volume_string("my{vol}:/data").is_err());
+        assert!(parse_volume_string(&InstanceScope::primary("p"), "my{vol}:/data").is_err());
     }
 
     #[test]
@@ -1347,8 +1372,12 @@ resources:
       command: ["echo hi"]
 "#;
         let manifest = lightshuttle_manifest::Manifest::parse(yaml).expect("manifest parses");
-        let resolved =
-            from_resource("app", "svc", &manifest.resources["svc"]).expect("resolution succeeds");
+        let resolved = from_resource(
+            &InstanceScope::primary("app"),
+            "svc",
+            &manifest.resources["svc"],
+        )
+        .expect("resolution succeeds");
         assert_eq!(
             resolved
                 .spec
@@ -1380,8 +1409,12 @@ resources:
       entrypoint: ["sh", "-c", "entrypoint.sh"]
 "#;
         let manifest = lightshuttle_manifest::Manifest::parse(yaml).expect("manifest parses");
-        let resolved =
-            from_resource("app", "svc", &manifest.resources["svc"]).expect("resolution succeeds");
+        let resolved = from_resource(
+            &InstanceScope::primary("app"),
+            "svc",
+            &manifest.resources["svc"],
+        )
+        .expect("resolution succeeds");
         assert_eq!(
             resolved
                 .spec
@@ -1416,8 +1449,12 @@ resources:
       context: .
 ";
         let manifest = lightshuttle_manifest::Manifest::parse(yaml).expect("manifest parses");
-        let resolved =
-            from_resource("app", "svc", &manifest.resources["svc"]).expect("resolution succeeds");
+        let resolved = from_resource(
+            &InstanceScope::primary("app"),
+            "svc",
+            &manifest.resources["svc"],
+        )
+        .expect("resolution succeeds");
         assert_eq!(
             resolved
                 .spec
@@ -1444,8 +1481,12 @@ resources:
 ";
         let manifest = lightshuttle_manifest::Manifest::parse(yaml).expect("manifest parses");
         for name in ["cache", "db"] {
-            let resolved =
-                from_resource("app", name, &manifest.resources[name]).expect("resolution succeeds");
+            let resolved = from_resource(
+                &InstanceScope::primary("app"),
+                name,
+                &manifest.resources[name],
+            )
+            .expect("resolution succeeds");
             assert_eq!(
                 resolved
                     .spec
@@ -1456,8 +1497,12 @@ resources:
                 "{name} must keep the image entrypoint"
             );
         }
-        let cache = from_resource("app", "cache", &manifest.resources["cache"])
-            .expect("resolution succeeds");
+        let cache = from_resource(
+            &InstanceScope::primary("app"),
+            "cache",
+            &manifest.resources["cache"],
+        )
+        .expect("resolution succeeds");
         assert_eq!(
             cache
                 .spec

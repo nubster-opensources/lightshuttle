@@ -142,7 +142,9 @@ impl ResourceRuntime for HostRuntime {
         match spec {
             ResourceSpec::Container(_) => self.docker()?.start(spec).await,
             ResourceSpec::Process(process) => {
-                let bind_address = self.process_bind_address(&process.project).await?;
+                let bind_address = self
+                    .process_bind_address(&process.scope().effective_name())
+                    .await?;
                 self.processes.start(process, bind_address).await
             }
         }

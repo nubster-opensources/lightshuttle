@@ -2,6 +2,7 @@
 //! duplicate container name and accept a fresh start once the previous
 //! container has been removed.
 
+use lightshuttle_runtime::InstanceScope;
 use std::time::Duration;
 
 use lightshuttle_runtime::testkit::MockRuntime;
@@ -11,7 +12,7 @@ use lightshuttle_spec::ResourceSpec;
 fn spec(name: &str) -> ContainerSpec {
     ContainerSpec::new(
         name.to_owned(),
-        "app".to_owned(),
+        InstanceScope::primary("app"),
         name.to_owned(),
         ImageSource::Pull("alpine".to_owned()),
     )

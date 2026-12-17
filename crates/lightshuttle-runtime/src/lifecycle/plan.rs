@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use lightshuttle_manifest::{Manifest, ResourceKind, StartMode};
 
 use crate::lifecycle::error::LifecycleError;
-use lightshuttle_spec::image_label;
+use lightshuttle_spec::{InstanceScope, image_label};
 
 /// A single resource to manage, kept in its pre-lowering manifest form.
 ///
@@ -30,9 +30,9 @@ pub struct PlanNode {
     /// Resource kind discriminant (`postgres`, `redis`, `container`,
     /// `dockerfile`), mirrored from the manifest.
     pub kind: String,
-    /// Project name as declared in the manifest, needed to lower the resource
-    /// and to derive the container name and project label.
-    pub project: String,
+    /// Instance of the stack the node belongs to, needed to lower the resource
+    /// and to derive the container name and the labels.
+    pub scope: InstanceScope,
     /// Display image reference, derived without lowering. May still hold an
     /// unresolved `${...}` expression for a `container` whose image is
     /// interpolated; it is shown as-is until the resource starts.
@@ -47,11 +47,11 @@ pub struct PlanNode {
 }
 
 impl PlanNode {
-    /// Container name, following the `<project>_<resource>` convention that
-    /// [`lightshuttle_spec::from_resource`] uses when it lowers the resource.
+    /// Container name, as [`lightshuttle_spec::from_resource`] names it when
+    /// it lowers the resource.
     #[must_use]
     pub fn container_name(&self) -> String {
-        format!("{}_{}", self.project, self.name)
+        self.scope.container_name(&self.name)
     }
 }
 
@@ -120,8 +120,23 @@ impl LifecyclePlan {
     /// invalid image reference, port or volume mapping) surface when the
     /// resource is started, not here.
     pub fn from_manifest(manifest: &Manifest) -> Result<Self, LifecycleError> {
-        let project = manifest.project.name.as_str();
+        Self::from_manifest_in(manifest, InstanceScope::primary(&manifest.project.name))
+    }
 
+    /// Build a plan from a parsed manifest, inside the instance `scope`.
+    ///
+    /// Every node names itself through `scope`, so a plan built in a fork
+    /// never carries a name of the primary instance. [`Self::from_manifest`]
+    /// is this function in the primary scope.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::from_manifest`].
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn from_manifest_in(
+        manifest: &Manifest,
+        scope: InstanceScope,
+    ) -> Result<Self, LifecycleError> {
         // Build edges and retain the raw resources. Lowering to a
         // `ContainerSpec` is deferred to start time (after interpolation), so
         // the plan never parses a field that may still hold a `${...}`
@@ -135,7 +150,7 @@ impl LifecyclePlan {
                 PlanEntry {
                     kind: kind.kind_name(),
                     resource: kind.clone(),
-                    image_label: image_label(project, name, kind),
+                    image_label: image_label(&scope, name, kind),
                 },
             );
         }
@@ -215,7 +230,7 @@ impl LifecyclePlan {
                 Some(PlanNode {
                     name,
                     kind: entry.kind.to_owned(),
-                    project: project.to_owned(),
+                    scope: scope.clone(),
                     image_label: entry.image_label,
                     start_mode: entry.resource.start_mode(),
                     resource: entry.resource,

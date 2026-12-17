@@ -256,7 +256,7 @@ resources:
         };
         assert_eq!(
             api.env.get(OTEL_ENDPOINT).map(String::as_str),
-            Some("http://demo_lightshuttle_otel:4317")
+            Some("http://lightshuttle_otel:4317")
         );
         assert_eq!(
             api.env.get(OTEL_SERVICE_NAME).map(String::as_str),

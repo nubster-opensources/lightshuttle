@@ -2,6 +2,7 @@
 //! required.
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_runtime::InstanceScope;
 use lightshuttle_runtime::{Argument, ImageSource, VolumeSource, from_resource};
 
 const MANIFEST: &str = r#"
@@ -31,7 +32,8 @@ resources:
 fn postgres_resolves_defaults() {
     let manifest = Manifest::parse(MANIFEST).expect("parses");
     let kind = manifest.resources.get("api_db").expect("api_db exists");
-    let resolved = from_resource("app", "api_db", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("app"), "api_db", kind).expect("spec built");
     let spec = resolved
         .spec
         .as_container()
@@ -66,7 +68,8 @@ fn postgres_resolves_defaults() {
 fn postgres_exposes_outputs() {
     let manifest = Manifest::parse(MANIFEST).expect("parses");
     let kind = manifest.resources.get("api_db").expect("api_db exists");
-    let resolved = from_resource("app", "api_db", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("app"), "api_db", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
     assert_eq!(outputs.get("host").map(String::as_str), Some("api_db"));
@@ -88,7 +91,8 @@ fn postgres_exposes_outputs() {
 fn redis_command_references_its_password_through_env() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     let kind = manifest.resources.get("cache").unwrap();
-    let resolved = from_resource("app", "cache", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("app"), "cache", kind).expect("spec built");
     let spec = resolved
         .spec
         .as_container()
@@ -125,7 +129,8 @@ fn redis_command_references_its_password_through_env() {
 fn redis_exposes_outputs() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     let kind = manifest.resources.get("cache").unwrap();
-    let resolved = from_resource("app", "cache", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("app"), "cache", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
     assert_eq!(outputs.get("host").map(String::as_str), Some("cache"));
@@ -141,7 +146,7 @@ fn redis_exposes_outputs() {
 fn container_keeps_explicit_image_and_ports() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     let kind = manifest.resources.get("api").unwrap();
-    let resolved = from_resource("app", "api", kind).expect("spec built");
+    let resolved = from_resource(&InstanceScope::primary("app"), "api", kind).expect("spec built");
     let spec = resolved
         .spec
         .as_container()
@@ -170,7 +175,7 @@ fn container_keeps_explicit_image_and_ports() {
 fn container_exposes_host_and_ports() {
     let manifest = Manifest::parse(MANIFEST).unwrap();
     let kind = manifest.resources.get("api").unwrap();
-    let resolved = from_resource("app", "api", kind).expect("spec built");
+    let resolved = from_resource(&InstanceScope::primary("app"), "api", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
     assert_eq!(outputs.get("host").map(String::as_str), Some("api"));
@@ -195,7 +200,8 @@ resources:
     )
     .unwrap();
     let kind = manifest.resources.get("frontend").unwrap();
-    let resolved = from_resource("app", "frontend", kind).expect("spec built");
+    let resolved =
+        from_resource(&InstanceScope::primary("app"), "frontend", kind).expect("spec built");
     let spec = resolved
         .spec
         .as_container()

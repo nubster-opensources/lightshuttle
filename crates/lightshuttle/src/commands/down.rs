@@ -253,6 +253,7 @@ fn render_failure(project: &str, passes: u32, failure: &SweepFailure) {
 
 #[cfg(test)]
 mod tests {
+    use lightshuttle_runtime::InstanceScope;
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
@@ -310,7 +311,7 @@ mod tests {
         let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
         let spec = ProcessSpec::new(
             "downonly_worker".to_owned(),
-            "downonly".to_owned(),
+            InstanceScope::primary("downonly"),
             "worker".to_owned(),
             long_running_command(),
         );
@@ -339,7 +340,7 @@ mod tests {
         let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
         let spec = ProcessSpec::new(
             "downmixed_worker".to_owned(),
-            "downmixed".to_owned(),
+            InstanceScope::primary("downmixed"),
             "worker".to_owned(),
             long_running_command(),
         );

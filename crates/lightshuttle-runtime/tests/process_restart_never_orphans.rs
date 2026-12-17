@@ -17,6 +17,7 @@
 //! after a fixed delay, because how long a group takes to go depends on the
 //! host.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -80,7 +81,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         NAME.to_owned(),
-        PROJECT.to_owned(),
+        InstanceScope::primary(PROJECT),
         "worker".to_owned(),
         long_running_command(),
     );

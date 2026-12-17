@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use lightshuttle_manifest::ResourceKind;
 
 use crate::error::{Result, SpecError};
+use crate::instance::InstanceScope;
 use crate::spec::{
     ResourceOutputs, from_resource, from_resource_for_native_process, from_resource_on_host,
 };
@@ -80,7 +81,7 @@ pub enum ConsumerKind {
 /// of its address properties is refused earlier, by manifest validation, and
 /// failing that by the interpolation of an unknown property.
 pub fn outputs_for_consumer(
-    project: &str,
+    scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
     consumer: ConsumerKind,
@@ -109,14 +110,13 @@ pub fn outputs_for_consumer(
         // the project network, so it gets the loopback address and the host
         // port. `host`, `port` and `url` all follow that choice.
         ResourceKind::Postgres(_) | ResourceKind::Redis(_) => match consumer {
-            ConsumerKind::Container => Ok(from_resource(project, resource_name, kind)?.outputs),
-            ConsumerKind::Process { .. } => Ok(from_resource_for_native_process(
-                project,
-                resource_name,
-                kind,
-                LOOPBACK_ADDRESS,
-            )?
-            .outputs),
+            ConsumerKind::Container => Ok(from_resource(scope, resource_name, kind)?.outputs),
+            ConsumerKind::Process { .. } => {
+                Ok(
+                    from_resource_for_native_process(scope, resource_name, kind, LOOPBACK_ADDRESS)?
+                        .outputs,
+                )
+            }
         },
 
         // A container's own `ports` output holds *container* ports, which a
@@ -125,10 +125,9 @@ pub fn outputs_for_consumer(
         // is refused rather than rendered as an address that resolves to
         // nothing.
         ResourceKind::Container(_) | ResourceKind::Dockerfile(_) => match consumer {
-            ConsumerKind::Container => Ok(from_resource(project, resource_name, kind)?.outputs),
+            ConsumerKind::Container => Ok(from_resource(scope, resource_name, kind)?.outputs),
             ConsumerKind::Process { .. } => {
-                let resolved =
-                    from_resource_on_host(project, resource_name, kind, LOOPBACK_ADDRESS)?;
+                let resolved = from_resource_on_host(scope, resource_name, kind, LOOPBACK_ADDRESS)?;
                 let host_ports: Vec<u16> = resolved
                     .spec
                     .as_container()

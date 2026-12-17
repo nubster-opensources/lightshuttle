@@ -61,6 +61,7 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
 
 #[cfg(test)]
 mod tests {
+    use lightshuttle_runtime::InstanceScope;
     use std::net::{IpAddr, Ipv4Addr};
 
     use lightshuttle_runtime::{ContainerStatus, ProcessSpec, ResourceId};
@@ -85,7 +86,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "survivor_worker".to_owned(),
-            "survivor".to_owned(),
+            InstanceScope::primary("survivor"),
             "worker".to_owned(),
             long_running_command(),
         );
@@ -147,7 +148,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "stubborn_worker".to_owned(),
-            "stubborn".to_owned(),
+            InstanceScope::primary("stubborn"),
             "worker".to_owned(),
             ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
                 .map(str::to_owned)
@@ -186,7 +187,7 @@ mod tests {
         let runtime = HostRuntime::connect(root.path()).expect("runtime connects");
         let spec = ProcessSpec::new(
             "hurried_worker".to_owned(),
-            "hurried".to_owned(),
+            InstanceScope::primary("hurried"),
             "worker".to_owned(),
             long_running_command(),
         );

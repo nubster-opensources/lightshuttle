@@ -14,7 +14,7 @@ pub fn managed_volume_name(project: &str, resource: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::managed_volume_name;
-    use crate::{VolumeSource, from_resource};
+    use crate::{InstanceScope, VolumeSource, from_resource};
     use lightshuttle_manifest::{Manifest, ResourceKind};
 
     const POSTGRES_TARGET: &str = "/var/lib/postgresql/data";
@@ -26,7 +26,8 @@ mod tests {
     }
 
     fn only_binding(kind: &ResourceKind) -> (VolumeSource, String) {
-        let resolved = from_resource("p", "db", kind).expect("spec resolves");
+        let resolved =
+            from_resource(&InstanceScope::primary("p"), "db", kind).expect("spec resolves");
         let spec = match resolved.spec {
             crate::ResourceSpec::Container(spec) => spec,
             crate::ResourceSpec::Process(_) => panic!("expected a container"),
@@ -101,7 +102,8 @@ mod tests {
     #[test]
     fn volume_false_binds_nothing() {
         let kind = manifest("    postgres:\n      version: '16'\n      volume: false\n");
-        let resolved = from_resource("p", "db", &kind).expect("spec resolves");
+        let resolved =
+            from_resource(&InstanceScope::primary("p"), "db", &kind).expect("spec resolves");
         let crate::ResourceSpec::Container(spec) = resolved.spec else {
             panic!("expected a container");
         };

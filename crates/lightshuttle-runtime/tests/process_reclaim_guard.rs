@@ -22,6 +22,7 @@
 //! Nothing here can harm a bystander. The only number these tests name is
 //! their own, and one that no process holds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -144,7 +145,7 @@ async fn a_process_started_here_is_reclaimed_rather_than_skipped() {
 
     let spec = ProcessSpec::new(
         "reclaimed_worker".to_owned(),
-        "reclaimed".to_owned(),
+        InstanceScope::primary("reclaimed"),
         "worker".to_owned(),
         long_running_command(),
     );

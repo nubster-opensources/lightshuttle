@@ -169,7 +169,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         start_one(
             name.to_owned(),
             node.resource.clone(),
-            node.project.clone(),
+            node.scope.clone(),
             Arc::clone(&self.runtime),
             handle.clone(),
             dep_status_rxs,

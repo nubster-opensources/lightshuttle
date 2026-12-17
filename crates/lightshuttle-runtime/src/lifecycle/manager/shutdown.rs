@@ -94,8 +94,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         // Containers that failed to stop may still hold endpoints, causing the
         // daemon to reject the request: log the failure and continue so callers
         // always see the primary stop errors, not a secondary network error.
-        if let Some(project) = self.plan.nodes().first().map(|n| n.project.as_str())
-            && let Err(e) = self.runtime.teardown_project_network(project).await
+        if let Some(project) = self
+            .plan
+            .nodes()
+            .first()
+            .map(|node| node.scope.effective_name())
+            && let Err(e) = self.runtime.teardown_project_network(&project).await
         {
             warn!(error = %e, "could not remove project network");
         }

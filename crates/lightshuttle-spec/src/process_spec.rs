@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use lightshuttle_manifest::PortScheme;
 
+use crate::instance::InstanceScope;
+
 /// Self-contained description of a native process to start, derived from a
 /// manifest `process` resource.
 ///
@@ -19,15 +21,15 @@ use lightshuttle_manifest::PortScheme;
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
-    /// Stable identity of the process, of the form `<project>_<resource>`.
+    /// Stable identity of the process, of the form `<effective name>_<resource>`.
     ///
     /// Deliberately not the process number: a number changes at every
     /// restart and is reused by the operating system, so it identifies a
     /// running instance, never the resource. This mirrors how a container
     /// keeps its name across a recreate.
     pub name: String,
-    /// Project name as declared in the manifest.
-    pub project: String,
+    /// Instance of the stack this process belongs to.
+    pub(crate) scope: InstanceScope,
     /// Resource name as declared in the manifest.
     pub resource: String,
     /// Program to run followed by its arguments, never passed to a shell.
@@ -55,10 +57,10 @@ impl ProcessSpec {
     /// Builds a [`ProcessSpec`] for `command`, with no working directory,
     /// environment, sensitive keys or port.
     #[must_use]
-    pub fn new(name: String, project: String, resource: String, command: Vec<String>) -> Self {
+    pub fn new(name: String, scope: InstanceScope, resource: String, command: Vec<String>) -> Self {
         Self {
             name,
-            project,
+            scope,
             resource,
             command,
             working_dir: None,
@@ -67,5 +69,11 @@ impl ProcessSpec {
             port: None,
             port_scheme: PortScheme::Http,
         }
+    }
+
+    /// Instance of the stack this process belongs to.
+    #[must_use]
+    pub fn scope(&self) -> &InstanceScope {
+        &self.scope
     }
 }

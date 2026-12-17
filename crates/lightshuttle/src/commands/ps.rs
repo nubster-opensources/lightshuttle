@@ -77,6 +77,7 @@ pub(crate) async fn collect_rows(
 
 #[cfg(test)]
 mod tests {
+    use lightshuttle_runtime::InstanceScope;
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
@@ -106,7 +107,7 @@ mod tests {
         let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
         let spec = ProcessSpec::new(
             "pslist_worker".to_owned(),
-            "pslist".to_owned(),
+            InstanceScope::primary("pslist"),
             "worker".to_owned(),
             long_running_command(),
         );

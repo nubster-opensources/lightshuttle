@@ -4,6 +4,7 @@
 //! machine where `docker info` succeeds. These tests are excluded from
 //! the standard CI run.
 
+use lightshuttle_runtime::InstanceScope;
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
@@ -28,7 +29,7 @@ static BUILD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn small_image_spec(name: &str) -> ContainerSpec {
     let mut spec = ContainerSpec::new(
         name.to_owned(),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         name.to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     );
@@ -83,7 +84,7 @@ async fn builds_and_runs_a_dockerfile_resource() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     let spec = ResourceSpec::Container(ContainerSpec::new(
         "lightshuttle_it_build_run".to_owned(),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         "build_run".to_owned(),
         ImageSource::Build {
             context: context.path().to_string_lossy().into_owned(),
@@ -153,7 +154,7 @@ async fn builds_buildkit_only_dockerfile() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     let spec = ResourceSpec::Container(ContainerSpec::new(
         "lightshuttle_it_buildkit".to_owned(),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         "buildkit".to_owned(),
         ImageSource::Build {
             context: context.path().to_string_lossy().into_owned(),
@@ -208,7 +209,7 @@ async fn builds_a_dockerfile_that_copies_symlinks() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     let spec = ResourceSpec::Container(ContainerSpec::new(
         "lightshuttle_it_build_symlinks".to_owned(),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         "build_symlinks".to_owned(),
         ImageSource::Build {
             context: context.path().to_string_lossy().into_owned(),
@@ -256,7 +257,7 @@ async fn docker_wait_exit_reports_code() {
 fn build_resource(name: &str, context: &std::path::Path, dockerfile: &str) -> ResourceSpec {
     ResourceSpec::Container(ContainerSpec::new(
         format!("lightshuttle_it_{name}"),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         name.to_owned(),
         ImageSource::Build {
             context: context.to_string_lossy().into_owned(),
@@ -381,7 +382,7 @@ async fn starts_a_locally_built_unpublished_image() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     let spec = ResourceSpec::Container(ContainerSpec::new(
         "lightshuttle_it_local_image".to_owned(),
-        "lightshuttle_it".to_owned(),
+        InstanceScope::primary("lightshuttle_it"),
         "local_image".to_owned(),
         ImageSource::Pull(tag.to_owned()),
     ));

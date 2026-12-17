@@ -2,6 +2,7 @@
 //! form declared it (#386).
 
 use lightshuttle_manifest::{PortScheme, ProcessConfig, ProcessPort, ResourceKind};
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{ConsumerKind, outputs_for_consumer};
 
 fn process_with(port: ProcessPort) -> ResourceKind {
@@ -31,7 +32,8 @@ fn the_port_reference_renders_the_number_in_every_form() {
             },
         ] {
             let outputs =
-                outputs_for_consumer("shop", "worker", &kind, consumer).expect("outputs render");
+                outputs_for_consumer(&InstanceScope::primary("shop"), "worker", &kind, consumer)
+                    .expect("outputs render");
             assert_eq!(outputs.get("port").map(String::as_str), Some("5000"));
         }
     }

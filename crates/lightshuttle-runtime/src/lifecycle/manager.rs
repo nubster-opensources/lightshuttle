@@ -62,8 +62,8 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
-    ConsumerKind, PublishedAddress, ResolvedResource, ResourceOutputs, from_resource,
-    outputs_for_consumer, published_addresses,
+    ConsumerKind, InstanceScope, PublishedAddress, ResolvedResource, ResourceOutputs,
+    from_resource, outputs_for_consumer, published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -85,8 +85,8 @@ use lightshuttle_spec::{
 struct ResolvedDependency {
     /// The dependency as it stands after its own interpolation ran.
     kind: ResourceKind,
-    /// Project the dependency belongs to.
-    project: String,
+    /// Instance the dependency belongs to.
+    scope: InstanceScope,
 }
 
 /// Per-resource shared state.
@@ -309,7 +309,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// started would give a process that the plan happens to start first the
     /// loopback, and no container could then reach it.
     async fn ensure_network_if_the_project_holds_a_container(&self) -> Result<(), LifecycleError> {
-        let Some(project) = self.plan.nodes().first().map(|node| node.project.as_str()) else {
+        let Some(project) = self
+            .plan
+            .nodes()
+            .first()
+            .map(|node| node.scope.effective_name())
+        else {
             return Ok(());
         };
         if self.plan.nodes().iter().all(|node| node.kind == "process") {
@@ -317,10 +322,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         }
 
         self.runtime
-            .ensure_project_network(project)
+            .ensure_project_network(&project)
             .await
             .map_err(|source| LifecycleError::Start {
-                resource: project.to_owned(),
+                resource: project,
                 source,
             })
     }
@@ -381,7 +386,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
 
             let node_handle = self.nodes[&node.name].clone();
             let resource = node.resource.clone();
-            let project = node.project.clone();
+            let scope = node.scope.clone();
             let name = node.name.clone();
             let start_mode = node.start_mode;
             let runtime = Arc::clone(&self.runtime);
@@ -393,7 +398,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 start_one(
                     name,
                     resource,
-                    project,
+                    scope,
                     runtime,
                     node_handle,
                     dep_status_rxs,
@@ -651,7 +656,7 @@ async fn await_dependency(
 async fn start_one<R: ResourceRuntime + 'static>(
     name: String,
     resource: ResourceKind,
-    project: String,
+    scope: InstanceScope,
     runtime: Arc<R>,
     handle: NodeHandle,
     dep_status_rxs: HashMap<String, watch::Receiver<NodeStatus>>,
@@ -704,22 +709,24 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // 3. Resolve interpolations on the raw resource, lower it, then inject
     //    the LSH_<DEP>_<PROP> env vars.
     let consumer = match &resource {
-        ResourceKind::Process(_) => match runtime.process_bind_address(&project).await {
-            Ok(process_address) => ConsumerKind::Process { process_address },
-            Err(source) => {
-                let _ = handle.status_tx.send(NodeStatus::Failed {
-                    reason: source.to_string(),
-                });
-                let _ = event_tx.send(LifecycleEvent::ResourceFailed {
-                    name: name.clone(),
-                    error: source.to_string(),
-                });
-                return Err(LifecycleError::Start {
-                    resource: name,
-                    source,
-                });
+        ResourceKind::Process(_) => {
+            match runtime.process_bind_address(&scope.effective_name()).await {
+                Ok(process_address) => ConsumerKind::Process { process_address },
+                Err(source) => {
+                    let _ = handle.status_tx.send(NodeStatus::Failed {
+                        reason: source.to_string(),
+                    });
+                    let _ = event_tx.send(LifecycleEvent::ResourceFailed {
+                        name: name.clone(),
+                        error: source.to_string(),
+                    });
+                    return Err(LifecycleError::Start {
+                        resource: name,
+                        source,
+                    });
+                }
             }
-        },
+        }
         _ => ConsumerKind::Container,
     };
     let bind_address = match &consumer {
@@ -734,7 +741,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
         resolved_kind,
     ) = match interpolate_lower_and_inject(
         &resource,
-        &project,
+        &scope,
         &name,
         &dep_resources,
         &extra_env,
@@ -818,7 +825,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
         Ok(()) => {
             let _ = handle.outputs_tx.send(Some(ResolvedDependency {
                 kind: resolved_kind,
-                project: project.clone(),
+                scope: scope.clone(),
             }));
             let _ = handle.status_tx.send(NodeStatus::Healthy);
             let _ = event_tx.send(LifecycleEvent::ResourceHealthy { name: name.clone() });
@@ -897,7 +904,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
 /// variable, or when lowering the resolved resource fails.
 fn interpolate_lower_and_inject(
     resource: &ResourceKind,
-    project: &str,
+    scope: &InstanceScope,
     name: &str,
     dep_resources: &HashMap<String, ResolvedDependency>,
     extra_env: &HashMap<String, String>,
@@ -912,9 +919,8 @@ fn interpolate_lower_and_inject(
 
     let mut dep_outputs: HashMap<String, ResourceOutputs> = HashMap::new();
     for (dep_name, dependency) in dep_resources {
-        let outputs =
-            outputs_for_consumer(&dependency.project, dep_name, &dependency.kind, consumer)
-                .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
+        let outputs = outputs_for_consumer(&dependency.scope, dep_name, &dependency.kind, consumer)
+            .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
         dep_outputs.insert(dep_name.clone(), outputs);
     }
 
@@ -935,7 +941,7 @@ fn interpolate_lower_and_inject(
     // and every consumer rendering the stored resource then read the same one.
     secrets
         .pin(
-            project,
+            &scope.effective_name(),
             name,
             &mut resolved_resource,
             has_persistent_data(resource),
@@ -943,8 +949,7 @@ fn interpolate_lower_and_inject(
         .map_err(|e| e.to_string())?;
 
     // Lower the fully resolved resource to its spec and outputs.
-    let mut resolved =
-        from_resource(project, name, &resolved_resource).map_err(|e| e.to_string())?;
+    let mut resolved = from_resource(scope, name, &resolved_resource).map_err(|e| e.to_string())?;
 
     // Inject LSH_<DEP>_<PROPERTY> variables from the same rendering the
     // interpolations used, so a reference and its automatic variable can never

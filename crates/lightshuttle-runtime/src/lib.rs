@@ -122,9 +122,9 @@ pub use crate::state_directory::ensure_state_directory;
 pub use crate::volume_discard::DiscardedVolumes;
 pub use lightshuttle_spec::{
     Argument, ConsumerKind, ContainerSpec, HOST_GATEWAY_NAME, HealthcheckSpec, ImageSource,
-    LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec, PublishedAddress, ResolvedResource,
-    ResourceOutputs, ResourceSpec, SpecError, VolumeBinding, VolumeSource, from_resource,
-    outputs_for_consumer,
+    InstanceKey, InstanceScope, LOOPBACK_ADDRESS, PortBinding, PortScheme, ProcessSpec,
+    PublishedAddress, ResolvedResource, ResourceOutputs, ResourceSpec, SpecError, VolumeBinding,
+    VolumeSource, from_resource, outputs_for_consumer,
 };
 
 mod build_context;

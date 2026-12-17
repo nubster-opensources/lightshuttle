@@ -287,3 +287,26 @@ fn newly_ready_dependents_compete_by_name_with_already_ready_resources() {
     let order: Vec<&str> = plan.nodes().iter().map(|n| n.name.as_str()).collect();
     assert_eq!(order, ["alpha", "db", "api", "zeta"]);
 }
+
+#[test]
+fn a_plan_built_in_a_fork_names_every_node_in_it() {
+    use lightshuttle_runtime::{InstanceKey, InstanceScope};
+    use std::path::PathBuf;
+
+    let manifest = Manifest::parse(TWO_TIER).unwrap();
+    let key = InstanceKey::parse("k").expect("valid key");
+    let scope = InstanceScope::keyed("app", key, PathBuf::from("/w"));
+    let plan = LifecyclePlan::from_manifest_in(&manifest, scope).expect("plan builds");
+
+    assert_eq!(plan.nodes().len(), 2);
+    for node in plan.nodes() {
+        assert_eq!(node.container_name(), format!("app.k_{}", node.name));
+        assert_eq!(node.scope.effective_name(), "app.k");
+    }
+
+    let primary = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    for node in primary.nodes() {
+        assert_eq!(node.container_name(), format!("app_{}", node.name));
+        assert!(node.scope.is_primary());
+    }
+}

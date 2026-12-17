@@ -18,6 +18,7 @@
 
 #![cfg(unix)]
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
 use std::time::Duration;
@@ -170,7 +171,7 @@ async fn a_started_process_prints_its_logs_and_stops_with_the_operating_system_p
 
     let spec = ProcessSpec::new(
         "proj_echo".to_owned(),
-        "proj".to_owned(),
+        InstanceScope::primary("proj"),
         "echo".to_owned(),
         vec![
             "sh".to_owned(),
@@ -255,7 +256,7 @@ async fn stopping_a_process_kills_its_whole_tree() {
 
     let spec = ProcessSpec::new(
         "proj_tree".to_owned(),
-        "proj".to_owned(),
+        InstanceScope::primary("proj"),
         "tree".to_owned(),
         vec![
             "sh".to_owned(),
@@ -329,7 +330,7 @@ async fn any_exit_including_a_zero_status_is_reported_with_its_exact_code() {
 
     let spec = ProcessSpec::new(
         "proj_quits".to_owned(),
-        "proj".to_owned(),
+        InstanceScope::primary("proj"),
         "quits".to_owned(),
         vec!["sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()],
     );

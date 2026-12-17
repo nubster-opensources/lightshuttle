@@ -192,11 +192,13 @@ impl ProcessRuntime {
         // record it cannot verify is a record it must not act on, so writing it
         // would only create something to be ignored.
         if let Some(started_at_epoch_seconds) = running.started_at_epoch_seconds() {
-            let recorded = self.registry(&spec.project).record(ProcessRecord {
-                resource: spec.resource.clone(),
-                pid: running.pid(),
-                started_at_epoch_seconds,
-            });
+            let recorded = self
+                .registry(&spec.scope().effective_name())
+                .record(ProcessRecord {
+                    resource: spec.resource.clone(),
+                    pid: running.pid(),
+                    started_at_epoch_seconds,
+                });
             if let Err(failure) = recorded {
                 // The start is reported as failed, so the process must not
                 // outlive it: dropped here, it would keep running outside both
@@ -210,7 +212,7 @@ impl ProcessRuntime {
         let displaced = lock_ignoring_poison(&self.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.project.clone(),
+                project: spec.scope().effective_name(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
             },
@@ -564,6 +566,7 @@ impl ProcessRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::InstanceScope;
     use std::net::Ipv4Addr;
 
     use super::*;
@@ -678,7 +681,7 @@ mod tests {
     async fn stopping_a_group_whose_leader_exited_unreaped_succeeds_without_grace() {
         let spec = ProcessSpec::new(
             format!("{PROJECT}_brief"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "brief".to_owned(),
             vec!["sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()],
         );
@@ -706,7 +709,7 @@ mod tests {
         for attempt in 0..20 {
             let spec = ProcessSpec::new(
                 format!("{PROJECT}_exiting_{attempt}"),
-                PROJECT.to_owned(),
+                InstanceScope::primary(PROJECT),
                 format!("exiting_{attempt}"),
                 vec![
                     "sh".to_owned(),
@@ -744,7 +747,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_worker"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "worker".to_owned(),
             long_running_command(),
         );
@@ -754,7 +757,7 @@ mod tests {
         lock_ignoring_poison(&runtime.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.project.clone(),
+                project: spec.scope().effective_name(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
             },
@@ -806,7 +809,7 @@ mod tests {
         );
         let spec = ProcessSpec::new(
             "shared-handle_probe".to_owned(),
-            "shared-handle".to_owned(),
+            InstanceScope::primary("shared-handle"),
             "probe".to_owned(),
             vec![
                 "powershell".to_owned(),
@@ -879,7 +882,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_abandoned"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "abandoned".to_owned(),
             long_running_command(),
         );
@@ -932,7 +935,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_stubborn"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "stubborn".to_owned(),
             ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
                 .map(str::to_owned)

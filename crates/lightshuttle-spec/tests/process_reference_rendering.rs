@@ -13,6 +13,7 @@
 
 use indexmap::IndexMap;
 use lightshuttle_manifest::{ContainerConfig, PortMapping, ProcessConfig, ResourceKind};
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{ConsumerKind, SpecError, outputs_for_consumer};
 
 const PROJECT: &str = "acme";
@@ -58,7 +59,7 @@ fn port_of(outputs: &IndexMap<String, String>) -> String {
 #[test]
 fn container_consumer_targeting_container_uses_the_resource_name() {
     let outputs = outputs_for_consumer(
-        PROJECT,
+        &InstanceScope::primary(PROJECT),
         "api",
         &published_container(),
         ConsumerKind::Container,
@@ -67,15 +68,15 @@ fn container_consumer_targeting_container_uses_the_resource_name() {
 
     assert_eq!(
         host_of(&outputs),
-        format!("{PROJECT}_api"),
-        "containers reach each other by container name through the project bridge DNS"
+        "api",
+        "containers reach each other by resource name, the network alias"
     );
 }
 
 #[test]
 fn container_consumer_targeting_process_uses_host_docker_internal() {
     let outputs = outputs_for_consumer(
-        PROJECT,
+        &InstanceScope::primary(PROJECT),
         "web",
         &listening_process(),
         ConsumerKind::Container,
@@ -92,8 +93,13 @@ fn container_consumer_targeting_process_uses_host_docker_internal() {
 
 #[test]
 fn process_consumer_targeting_container_uses_loopback_and_the_published_host_port() {
-    let outputs = outputs_for_consumer(PROJECT, "api", &published_container(), process_consumer())
-        .expect("a published container resolves for a process consumer");
+    let outputs = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "api",
+        &published_container(),
+        process_consumer(),
+    )
+    .expect("a published container resolves for a process consumer");
 
     assert_eq!(
         host_of(&outputs),
@@ -109,8 +115,13 @@ fn process_consumer_targeting_container_uses_loopback_and_the_published_host_por
 
 #[test]
 fn process_consumer_targeting_process_uses_the_process_bind_address_and_the_process_port() {
-    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), process_consumer())
-        .expect("a listening process resolves for a process consumer");
+    let outputs = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "web",
+        &listening_process(),
+        process_consumer(),
+    )
+    .expect("a listening process resolves for a process consumer");
 
     assert_eq!(
         host_of(&outputs),
@@ -129,10 +140,20 @@ fn process_consumer_targeting_process_uses_the_process_bind_address_and_the_proc
 fn the_same_target_renders_differently_for_each_consumer() {
     let target = published_container();
 
-    let for_container = outputs_for_consumer(PROJECT, "api", &target, ConsumerKind::Container)
-        .expect("resolves for a container consumer");
-    let for_process = outputs_for_consumer(PROJECT, "api", &target, process_consumer())
-        .expect("resolves for a process consumer");
+    let for_container = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "api",
+        &target,
+        ConsumerKind::Container,
+    )
+    .expect("resolves for a container consumer");
+    let for_process = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "api",
+        &target,
+        process_consumer(),
+    )
+    .expect("resolves for a process consumer");
 
     assert_ne!(
         host_of(&for_container),
@@ -152,8 +173,13 @@ fn the_same_target_renders_differently_for_each_consumer() {
 fn a_container_publishing_no_port_has_no_address_for_a_process() {
     let unpublished = ResourceKind::Container(ContainerConfig::new("example/api:1.0".to_owned()));
 
-    let error = outputs_for_consumer(PROJECT, "api", &unpublished, process_consumer())
-        .expect_err("a container publishing no port must not render an address for a process");
+    let error = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "api",
+        &unpublished,
+        process_consumer(),
+    )
+    .expect_err("a container publishing no port must not render an address for a process");
 
     assert!(
         matches!(error, SpecError::NoPublishedPort { ref resource } if resource == "api"),
@@ -169,10 +195,15 @@ fn a_container_publishing_no_port_has_no_address_for_a_process() {
 fn a_container_publishing_no_port_is_still_reachable_by_a_container() {
     let unpublished = ResourceKind::Container(ContainerConfig::new("example/api:1.0".to_owned()));
 
-    let outputs = outputs_for_consumer(PROJECT, "api", &unpublished, ConsumerKind::Container)
-        .expect("a container reaches an unpublished sibling through the bridge DNS");
+    let outputs = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "api",
+        &unpublished,
+        ConsumerKind::Container,
+    )
+    .expect("a container reaches an unpublished sibling through the bridge DNS");
 
-    assert_eq!(host_of(&outputs), format!("{PROJECT}_api"));
+    assert_eq!(host_of(&outputs), "api");
 }
 
 /// A process that declares no `port` is a legitimate resource, and it starts
@@ -185,8 +216,9 @@ fn a_process_declaring_no_port_renders_no_address_outputs() {
     let silent = ResourceKind::Process(ProcessConfig::new(vec!["npm".to_owned()]));
 
     for consumer in [ConsumerKind::Container, process_consumer()] {
-        let outputs = outputs_for_consumer(PROJECT, "web", &silent, consumer)
-            .expect("a process declaring no port must still resolve, without an address");
+        let outputs =
+            outputs_for_consumer(&InstanceScope::primary(PROJECT), "web", &silent, consumer)
+                .expect("a process declaring no port must still resolve, without an address");
 
         assert!(
             outputs.is_empty(),
@@ -203,8 +235,13 @@ fn a_process_declaring_no_port_renders_no_address_outputs() {
 /// manifest.
 #[test]
 fn a_process_exposes_no_url_output() {
-    let outputs = outputs_for_consumer(PROJECT, "web", &listening_process(), process_consumer())
-        .expect("a listening process resolves");
+    let outputs = outputs_for_consumer(
+        &InstanceScope::primary(PROJECT),
+        "web",
+        &listening_process(),
+        process_consumer(),
+    )
+    .expect("a listening process resolves");
 
     assert!(
         !outputs.contains_key("url"),
