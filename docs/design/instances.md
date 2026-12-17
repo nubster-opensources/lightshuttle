@@ -1,5 +1,8 @@
 # Instances: naming, ownership, state and platforms
 
+For a reader-oriented summary of what L1 isolates, see the
+[explanation page](../book/src/explanation/instances.md).
+
 This note settles the decisions that every ticket of v0.7.0 "Instances and Fork" depends on
 (#363 to #368). An instance is one running copy of a stack. The primary instance is the one
 `lightshuttle up` has always started; a fork is a further instance of the same manifest, started
