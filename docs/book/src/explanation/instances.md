@@ -112,9 +112,9 @@ instead of publishing an address that does not work.
 ## A known asymmetry in telemetry
 
 In the primary instance the injected collector publishes no port on the host. A
-`process` resource, which is not on the project network and so cannot resolve
-the collector's alias, has no address to send its traces to, and does not work
-with OpenTelemetry enabled there. In a fork the collector declares its gRPC
+`process` resource of the primary instance is given the address
+`127.0.0.1:<otlp_grpc_port>`, but nothing listens there, so its traces are not
+delivered. In a fork the collector declares its gRPC
 port, the daemon binds a free one, and the process reaches its own collector.
 This is tracked in
 [#444](https://github.com/nubster-opensources/lightshuttle/issues/444).

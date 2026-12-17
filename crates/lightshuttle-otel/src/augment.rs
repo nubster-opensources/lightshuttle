@@ -145,10 +145,12 @@ fn inject_into_resources(manifest: &mut Manifest, config: &CollectorConfig, scop
         host = config.hostname(),
         port = config.otlp_grpc_port,
     );
-    // The collector publishes its OTLP ports on the host loopback, under the
-    // same numbers, so a native process reaches it there. The constant is
-    // taken from the crate that owns the reference-rendering table rather than
-    // written again here, so the two cannot drift.
+    // Only a fork publishes its collector on the host loopback. The primary
+    // collector publishes nothing (#444), so a process of the primary is given
+    // a loopback address, under the well-known number, that nothing listens
+    // on. The constant is taken from the crate that owns the
+    // reference-rendering table rather than written again here, so the two
+    // cannot drift.
     //
     // A fork does not know that number: its collector is published on a port
     // the daemon chooses. It names the collector by reference instead, and the
