@@ -42,6 +42,23 @@ fn print_port_command() -> Vec<String> {
     ]
 }
 
+/// A runtime that gives a process that never listens 300 ms, not a minute.
+fn fast_runtime(root: &std::path::Path) -> ProcessRuntime {
+    ProcessRuntime::new(root).with_listen_budget(Duration::from_millis(300))
+}
+
+/// What the child sees in `PORT` when nothing sets it for it: whatever the
+/// environment of the test run exports, or nothing.
+fn ambient_port() -> String {
+    std::env::var("PORT").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "%PORT%".to_owned()
+        } else {
+            String::new()
+        }
+    })
+}
+
 fn spec(scope: InstanceScope, port: Option<u16>) -> ProcessSpec {
     let mut spec = ProcessSpec::new(
         format!("{}_web", scope.effective_name()),
@@ -82,7 +99,7 @@ async fn stop(runtime: &ProcessRuntime, id: &ResourceId) {
 #[tokio::test]
 async fn a_fork_process_receives_port_and_publishes_it() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
 
     let id = runtime
         .start(&spec(fork(), Some(DECLARED_PORT)), LOOPBACK)
@@ -106,7 +123,7 @@ async fn a_fork_process_receives_port_and_publishes_it() {
 #[tokio::test]
 async fn a_declared_port_variable_is_never_overwritten() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
     let mut declared = spec(fork(), Some(DECLARED_PORT));
     declared.env.insert("PORT".to_owned(), "7777".to_owned());
 
@@ -125,7 +142,7 @@ async fn a_declared_port_variable_is_never_overwritten() {
 #[tokio::test]
 async fn the_primary_injects_nothing() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
 
     let id = runtime
         .start(
@@ -138,10 +155,12 @@ async fn the_primary_injects_nothing() {
     let published = runtime.published_ports(&id).expect("ports are known");
     stop(&runtime, &id).await;
 
-    // An unset variable prints as nothing on Unix and as itself under `cmd`.
-    assert!(
-        printed.is_empty() || printed == "%PORT%",
-        "the primary must not receive PORT, got `{printed}`"
+    // The primary receives exactly what the environment of the run holds, as
+    // under v0.6.1: nothing is injected.
+    assert_eq!(
+        printed,
+        ambient_port(),
+        "the primary must not receive an injected PORT"
     );
     assert_eq!(published[0].host_port, DECLARED_PORT);
     assert_eq!(published[0].container_port, DECLARED_PORT);
@@ -150,7 +169,7 @@ async fn the_primary_injects_nothing() {
 #[tokio::test]
 async fn a_fork_process_without_a_port_gets_nothing() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
 
     let id = runtime
         .start(&spec(fork(), None), LOOPBACK)
@@ -160,14 +179,14 @@ async fn a_fork_process_without_a_port_gets_nothing() {
     let published = runtime.published_ports(&id).expect("ports are known");
     stop(&runtime, &id).await;
 
-    assert!(printed.is_empty() || printed == "%PORT%", "got `{printed}`");
+    assert_eq!(printed, ambient_port());
     assert!(published.is_empty());
 }
 
 #[tokio::test]
 async fn a_process_that_ignores_port_fails_with_a_hint() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
     let id = runtime
         .start(&spec(fork(), Some(DECLARED_PORT)), LOOPBACK)
         .await
@@ -193,7 +212,7 @@ async fn a_process_that_ignores_port_fails_with_a_hint() {
 #[tokio::test]
 async fn a_process_listening_on_its_reserved_port_is_healthy() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
     let id = runtime
         .start(&spec(fork(), Some(DECLARED_PORT)), LOOPBACK)
         .await
@@ -211,7 +230,7 @@ async fn a_process_listening_on_its_reserved_port_is_healthy() {
 #[tokio::test]
 async fn the_primary_is_never_probed() {
     let root = tempfile::tempdir().expect("state root");
-    let runtime = ProcessRuntime::new(root.path());
+    let runtime = fast_runtime(root.path());
     let id = runtime
         .start(
             &spec(InstanceScope::primary("reserve"), Some(DECLARED_PORT)),
@@ -226,4 +245,132 @@ async fn the_primary_is_never_probed() {
     stop(&runtime, &id).await;
 
     outcome.expect("the primary keeps the behaviour of v0.6.1: no probe");
+}
+
+#[cfg(unix)]
+fn exit_command() -> Vec<String> {
+    vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]
+}
+
+#[cfg(windows)]
+fn exit_command() -> Vec<String> {
+    vec!["cmd".to_owned(), "/C".to_owned(), "exit 1".to_owned()]
+}
+
+/// Not loopback and not ours: a connection attempt to it never completes.
+const UNREACHABLE_GATEWAY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+#[tokio::test]
+async fn a_process_on_loopback_is_healthy_when_the_bind_address_is_a_gateway() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let id = runtime
+        .start(&spec(fork(), Some(DECLARED_PORT)), UNREACHABLE_GATEWAY)
+        .await
+        .expect("the fork process starts");
+    let reserved = runtime.published_ports(&id).expect("ports are known")[0].host_port;
+    // Most dev servers honour PORT and bind 127.0.0.1, whatever the daemon says.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, reserved)).expect("port is free");
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.wait_listening(&id, Duration::from_secs(3)),
+    )
+    .await
+    .expect("the probe stays within its deadline");
+    drop(listener);
+    stop(&runtime, &id).await;
+
+    outcome.expect("a listener on the loopback is healthy");
+}
+
+#[tokio::test]
+async fn a_filtered_address_cannot_overrun_the_deadline() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let id = runtime
+        .start(&spec(fork(), Some(DECLARED_PORT)), UNREACHABLE_GATEWAY)
+        .await
+        .expect("the fork process starts");
+
+    let started = std::time::Instant::now();
+    let outcome = runtime
+        .wait_listening(&id, Duration::from_millis(300))
+        .await;
+    stop(&runtime, &id).await;
+
+    assert!(outcome.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "a connection attempt must not outlive the deadline: {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_fork_process_that_exits_carries_the_port_hint() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let mut exiting = spec(fork(), Some(DECLARED_PORT));
+    exiting.command = exit_command();
+    let id = runtime
+        .start(&exiting, LOOPBACK)
+        .await
+        .expect("the process starts");
+    let reserved = runtime.published_ports(&id).expect("ports are known")[0].host_port;
+
+    let outcome = runtime.wait_listening(&id, Duration::from_secs(2)).await;
+    stop(&runtime, &id).await;
+
+    let message = outcome
+        .expect_err("an exited process is not healthy")
+        .to_string();
+    assert!(
+        message.contains(&format!("PORT={reserved}")),
+        "the exit names PORT and the expected port: {message}"
+    );
+    assert!(message.contains("exited"), "{message}");
+}
+
+#[tokio::test]
+async fn a_lost_reserved_port_is_replaced_before_the_process_is_started() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is held");
+    let taken = held.local_addr().expect("address is known").port();
+    let mut reservations = vec![taken, reserve_free_port()].into_iter();
+
+    let id = runtime
+        .start_reserving(&spec(fork(), Some(DECLARED_PORT)), LOOPBACK, || {
+            Ok(reservations.next().expect("a port is left"))
+        })
+        .await
+        .expect("the second port is free");
+    let published = runtime.published_ports(&id).expect("ports are known");
+    stop(&runtime, &id).await;
+
+    assert_ne!(published[0].host_port, taken);
+}
+
+#[tokio::test]
+async fn three_lost_reserved_ports_give_up() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is held");
+    let taken = held.local_addr().expect("address is known").port();
+
+    let error = runtime
+        .start_reserving(&spec(fork(), Some(DECLARED_PORT)), LOOPBACK, || Ok(taken))
+        .await
+        .expect_err("every port is taken");
+
+    assert!(matches!(
+        error,
+        RuntimeError::ProcessPortUnavailable { attempts: 3, .. }
+    ));
+}
+
+fn reserve_free_port() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is bound");
+    listener.local_addr().expect("address is known").port()
 }

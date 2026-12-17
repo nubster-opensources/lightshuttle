@@ -8,7 +8,8 @@
 
 use std::future::Future;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::time::Duration;
 
 use lightshuttle_spec::ProcessSpec;
 
@@ -35,6 +36,39 @@ pub(crate) fn reserve_loopback_port() -> io::Result<u16> {
 /// Whether `port` can be bound on the loopback right now.
 pub(crate) fn is_loopback_port_free(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// How long one connection attempt of a probe may take.
+///
+/// A filtered address never answers a connection attempt; without this bound
+/// a single attempt would outlive any deadline of the probe.
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Whether something accepts connections on `port`, on the loopback or on
+/// `bind_address`.
+///
+/// Both are tried: the process is told the bind address, but a program that
+/// honours `PORT` and binds `127.0.0.1` (the default of most development
+/// servers) listens on the loopback even when the address handed to it is the
+/// project gateway.
+pub(crate) async fn is_listening(bind_address: IpAddr, port: u16) -> bool {
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let addresses = if bind_address == loopback {
+        vec![loopback]
+    } else {
+        vec![loopback, bind_address]
+    };
+    for address in addresses {
+        let attempt = tokio::time::timeout(
+            CONNECT_ATTEMPT_TIMEOUT,
+            tokio::net::TcpStream::connect((address, port)),
+        )
+        .await;
+        if matches!(attempt, Ok(Ok(_))) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `spec` must be given a reserved port: it declares one, and it

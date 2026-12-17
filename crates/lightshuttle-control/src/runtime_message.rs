@@ -36,7 +36,8 @@ pub(crate) fn public_message(err: &RuntimeError) -> &'static str {
         }
         RuntimeError::NotFound(_)
         | RuntimeError::ProcessNotSupervised { .. }
-        | RuntimeError::ProcessExited { .. } => {
+        | RuntimeError::ProcessExited { .. }
+        | RuntimeError::ProcessExitedOnReservedPort { .. } => {
             "the resource is not running; see the lightshuttle up logs for details"
         }
         RuntimeError::Timeout { .. } => {

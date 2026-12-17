@@ -12,8 +12,8 @@ use lightshuttle_spec::{InstanceScope, ProcessSpec};
 use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
 use crate::process::port_reservation::{
-    Attempt, fork_launch_spec, is_loopback_port_free, needs_reservation, reserve_loopback_port,
-    start_with_reservation,
+    Attempt, fork_launch_spec, is_listening, is_loopback_port_free, needs_reservation,
+    reserve_loopback_port, start_with_reservation,
 };
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
 use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId};
@@ -37,6 +37,8 @@ pub struct ProcessRuntime {
     /// answer for a process *this* supervisor owns, which the registry cannot:
     /// it holds numbers, not the buffer a process printed into.
     supervised: Mutex<HashMap<String, Supervised>>,
+    /// How long a fork process is waited for to listen on its reserved port.
+    listen_budget: Duration,
 }
 
 /// One process this supervisor started, with the manifest coordinates needed
@@ -62,6 +64,8 @@ struct Supervised {
     reserved_port: Option<u16>,
     /// Address the process was told to bind to.
     bind_address: IpAddr,
+    /// When the process was started: the listening deadline counts from here.
+    spawned_at: tokio::time::Instant,
 }
 
 /// A process the registry of a project holds, and whether its number still
@@ -110,34 +114,63 @@ const ABANDONED_START_GRACE: Duration = Duration::ZERO;
 /// How often [`ProcessRuntime::wait_exit`] looks at the process.
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// How long a process started on a reserved port is watched for ending at
-/// once, the sign that another program took the port first.
+/// How long a reserved port must keep answering before the process behind it
+/// is taken to be the one listening.
+///
+/// Another program that took the port first answers too, until the process
+/// that lost the race ends, which it does at once.
 const PORT_RACE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Default time a fork process is given to listen on its reserved port.
+///
+/// The floor of the health budget of a container, so a fork is no stricter
+/// with a slow starter than a container is.
+const DEFAULT_LISTEN_BUDGET: Duration = Duration::from_secs(60);
 
 /// How often the settle window and the listening probe look again.
 const PROBE_INTERVAL: Duration = Duration::from_millis(25);
 
-/// Spawns `launch` on the reserved `port` and watches it for a moment.
+/// Spawns `launch` on the reserved `port` and waits for it to listen.
 ///
-/// A process that ends within [`PORT_RACE_WINDOW`] while another program holds
-/// its port lost the race for it: it is reaped and the attempt reports it. A
-/// process that ends with the port free failed for another reason, which the
-/// health wait reports with the exit it observed.
+/// The attempt is a lost race when another program holds the port before the
+/// process is started, or when the process ends before it listens and the
+/// port is held by another program: it is reaped and the attempt reports it.
+/// A process that ends with the port free failed for another reason, which
+/// the health wait reports with the exit it observed. The wait stops once the
+/// port has kept answering for [`PORT_RACE_WINDOW`], or after `budget`.
 async fn start_on_reserved_port(
     launch: &ProcessSpec,
     bind_address: IpAddr,
     port: u16,
+    budget: Duration,
 ) -> Result<Attempt<RunningProcess>> {
-    let running = launcher::spawn(launch, bind_address)?;
-    let deadline = tokio::time::Instant::now() + PORT_RACE_WINDOW;
-    while running.exit().is_none() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(PROBE_INTERVAL).await;
-    }
-    if running.exit().is_some() && !is_loopback_port_free(port) {
-        let _ = running.stop(ABANDONED_START_GRACE).await;
+    if !is_loopback_port_free(port) {
         return Ok(Attempt::LostRace);
     }
-    Ok(Attempt::Started(running))
+    let running = launcher::spawn(launch, bind_address)?;
+    let started = tokio::time::Instant::now();
+    let mut answering_since: Option<tokio::time::Instant> = None;
+    loop {
+        if running.exit().is_some() {
+            if is_loopback_port_free(port) {
+                return Ok(Attempt::Started(running));
+            }
+            let _ = running.stop(ABANDONED_START_GRACE).await;
+            return Ok(Attempt::LostRace);
+        }
+        if is_listening(bind_address, port).await {
+            let since = *answering_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= PORT_RACE_WINDOW {
+                return Ok(Attempt::Started(running));
+            }
+        } else {
+            answering_since = None;
+        }
+        if started.elapsed() >= budget {
+            return Ok(Attempt::Started(running));
+        }
+        tokio::time::sleep(PROBE_INTERVAL).await;
+    }
 }
 
 /// Stops the group behind `process`, allowing `grace`.
@@ -199,7 +232,16 @@ impl ProcessRuntime {
         Self {
             state_root: state_root.to_path_buf(),
             supervised: Mutex::new(HashMap::new()),
+            listen_budget: DEFAULT_LISTEN_BUDGET,
         }
+    }
+
+    /// Sets how long a fork process is waited for to listen on its reserved
+    /// port, both while it starts and in [`Self::wait_listening`].
+    #[must_use]
+    pub fn with_listen_budget(mut self, budget: Duration) -> Self {
+        self.listen_budget = budget;
+        self
     }
 
     /// Directory under which this runtime keeps its per-project registries.
@@ -225,19 +267,42 @@ impl ProcessRuntime {
     /// Returns an error when the previous group cannot be stopped, the process
     /// cannot be started or the registry cannot be written.
     pub async fn start(&self, spec: &ProcessSpec, bind_address: IpAddr) -> Result<ResourceId> {
+        self.start_reserving(spec, bind_address, reserve_loopback_port)
+            .await
+    }
+
+    /// The body of [`Self::start`], over the way a port is reserved.
+    ///
+    /// Taken as a parameter so that a test can make a reserved port be lost
+    /// on demand, which no real reservation does reliably.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::start`].
+    #[doc(hidden)]
+    pub async fn start_reserving<Reserve>(
+        &self,
+        spec: &ProcessSpec,
+        bind_address: IpAddr,
+        reserve: Reserve,
+    ) -> Result<ResourceId>
+    where
+        Reserve: FnMut() -> std::io::Result<u16>,
+    {
         // Stopped before spawning, not after, so the new process does not
         // race the old one for the port it binds.
         self.stop(&ResourceId::new(spec.name.clone()), REPLACED_GROUP_GRACE)
             .await?;
 
+        let spawned_at = tokio::time::Instant::now();
         let (running, effective_port) = if needs_reservation(spec) {
             let resource = spec.resource.clone();
-            let (port, running) =
-                start_with_reservation(&resource, reserve_loopback_port, |port| {
-                    let launch = fork_launch_spec(spec, port);
-                    async move { start_on_reserved_port(&launch, bind_address, port).await }
-                })
-                .await?;
+            let (port, running) = start_with_reservation(&resource, reserve, |port| {
+                let launch = fork_launch_spec(spec, port);
+                let budget = self.listen_budget;
+                async move { start_on_reserved_port(&launch, bind_address, port, budget).await }
+            })
+            .await?;
             (running, Some(port))
         } else {
             (launcher::spawn(spec, bind_address)?, spec.port)
@@ -273,6 +338,7 @@ impl ProcessRuntime {
                 declared_port: spec.port,
                 reserved_port: needs_reservation(spec).then_some(effective_port).flatten(),
                 bind_address,
+                spawned_at,
             },
         );
 
@@ -663,7 +729,7 @@ impl ProcessRuntime {
     /// [`RuntimeError::ProcessNotListening`] when nothing listens on the
     /// reserved port within `timeout`.
     pub async fn wait_listening(&self, id: &ResourceId, timeout: Duration) -> Result<()> {
-        let (process, resource, port, address) = {
+        let (process, resource, port, address, spawned_at) = {
             let supervised = lock_ignoring_poison(&self.supervised);
             let entry =
                 supervised
@@ -679,24 +745,25 @@ impl ProcessRuntime {
                 entry.resource.clone(),
                 port,
                 entry.bind_address,
+                entry.spawned_at,
             )
         };
 
-        let deadline = tokio::time::Instant::now() + timeout;
+        // Counted from the start: the start already waited for the port, and
+        // a process that never listened must not be waited for twice as long.
+        let deadline = spawned_at + timeout;
         loop {
             if let Some(exit) = process.exit() {
-                return Err(RuntimeError::ProcessExited {
+                return Err(RuntimeError::ProcessExitedOnReservedPort {
                     resource,
                     exit_code: match exit {
                         ProcessExit::Code(code) => Some(code),
                         ProcessExit::Signal(_) => None,
                     },
+                    port,
                 });
             }
-            if tokio::net::TcpStream::connect((address, port))
-                .await
-                .is_ok()
-            {
+            if is_listening(address, port).await {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -704,6 +771,14 @@ impl ProcessRuntime {
             }
             tokio::time::sleep(PROBE_INTERVAL).await;
         }
+    }
+
+    /// The port reserved for the process behind `id`, when it belongs to an
+    /// instance that remaps host ports.
+    pub(crate) fn reserved_port_of(&self, id: &ResourceId) -> Option<u16> {
+        lock_ignoring_poison(&self.supervised)
+            .get(id.as_str())
+            .and_then(|entry| entry.reserved_port)
     }
 
     /// The live process behind `id`, when this supervisor started it.
@@ -923,6 +998,7 @@ mod tests {
                 declared_port: spec.port,
                 reserved_port: None,
                 bind_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                spawned_at: tokio::time::Instant::now(),
             },
         );
 

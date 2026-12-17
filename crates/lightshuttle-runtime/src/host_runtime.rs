@@ -199,13 +199,26 @@ impl ResourceRuntime for HostRuntime {
             // reserved port, so nothing is probed there and `timeout` bounds
             // nothing, as before.
             return match self.processes.inspect(id).await? {
-                ContainerStatus::Stopped { exit_code } => Err(RuntimeError::ProcessExited {
-                    resource: self
+                ContainerStatus::Stopped { exit_code } => {
+                    let resource = self
                         .processes
                         .resource_name_of(id)
-                        .unwrap_or_else(|| id.to_string()),
-                    exit_code,
-                }),
+                        .unwrap_or_else(|| id.to_string());
+                    // A fork process was given PORT: its exit names it, as the
+                    // usual cause is a program that ignored it. The primary
+                    // keeps its message.
+                    Err(match self.processes.reserved_port_of(id) {
+                        Some(port) => RuntimeError::ProcessExitedOnReservedPort {
+                            resource,
+                            exit_code,
+                            port,
+                        },
+                        None => RuntimeError::ProcessExited {
+                            resource,
+                            exit_code,
+                        },
+                    })
+                }
                 _ => self.processes.wait_listening(id, timeout).await,
             };
         }

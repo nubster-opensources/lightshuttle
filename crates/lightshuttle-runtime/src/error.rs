@@ -212,6 +212,25 @@ pub enum RuntimeError {
         exit_code: Option<i32>,
     },
 
+    /// A process of a fork ended while it was expected to stay up, on a port
+    /// that was reserved for it.
+    ///
+    /// The usual cause is a program that ignores `PORT` and fails to bind the
+    /// port it hard-codes, which another instance holds. Distinct from
+    /// [`Self::ProcessExited`] so that the primary instance keeps its message.
+    #[error(
+        "process `{resource}` {}; it was given PORT={port}, read the port from the PORT environment variable",
+        describe_unexpected_end(*exit_code)
+    )]
+    ProcessExitedOnReservedPort {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Exit status, or `None` when a signal ended the process.
+        exit_code: Option<i32>,
+        /// Port reserved for the process.
+        port: u16,
+    },
+
     /// No free loopback port could be reserved for a process of a fork.
     #[error("failed to reserve a port for process `{resource}`")]
     ProcessPortReservation {
