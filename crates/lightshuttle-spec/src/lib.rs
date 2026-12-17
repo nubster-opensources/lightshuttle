@@ -67,7 +67,8 @@ pub use crate::consumer::{
 pub use crate::error::{Result, SpecError};
 pub use crate::generated_secret::pin_generated_secrets;
 pub use crate::instance::{
-    LABEL_INSTANCE, LABEL_PROJECT, LABEL_RESOURCE, LABEL_STACK, LABEL_WORKTREE,
+    BranchRef, InstanceKey, InstanceKeyError, LABEL_INSTANCE, LABEL_PROJECT, LABEL_RESOURCE,
+    LABEL_STACK, LABEL_WORKTREE, MAX_INSTANCE_KEY_LENGTH, normalize_worktree_path,
 };
 pub use crate::managed_volume::{MANAGED_VOLUME_PREFIX, managed_volume_name};
 pub use crate::process_spec::ProcessSpec;
