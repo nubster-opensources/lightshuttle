@@ -74,6 +74,23 @@ async fn fake_daemon_answering(status: u16) -> SocketAddr {
     fake_daemon_routing(Arc::new(move |_, _| (status, message_body("scripted")))).await
 }
 
+/// The inspect answer of a container owned by the primary `demo` instance.
+fn owned_inspect_body() -> String {
+    format!(
+        r#"{{"Id":"abc123","Name":"/lightshuttle_otel","Config":{{"Labels":{{"{LABEL_PROJECT}":"demo"}}}}}}"#
+    )
+}
+
+/// Starts a daemon whose container is owned by `demo` and whose removal
+/// answers `status`, so `remove` reaches the delete stage.
+async fn fake_daemon_failing_delete(status: u16) -> SocketAddr {
+    fake_daemon_routing(Arc::new(move |method, _| match method {
+        "GET" => (200, owned_inspect_body()),
+        _ => (status, message_body("scripted")),
+    }))
+    .await
+}
+
 /// A `DockerRuntime` whose client talks to `address`.
 fn runtime_against(address: SocketAddr) -> DockerRuntime {
     let client = bollard::Docker::connect_with_http(
@@ -87,7 +104,7 @@ fn runtime_against(address: SocketAddr) -> DockerRuntime {
 
 #[tokio::test]
 async fn remove_succeeds_when_the_daemon_answers_409() {
-    let runtime = runtime_against(fake_daemon_answering(409).await);
+    let runtime = runtime_against(fake_daemon_failing_delete(409).await);
     let outcome = runtime.remove("lightshuttle_otel", &scope()).await;
     assert!(
         outcome.is_ok(),
@@ -97,14 +114,14 @@ async fn remove_succeeds_when_the_daemon_answers_409() {
 
 #[tokio::test]
 async fn remove_succeeds_when_the_daemon_answers_404() {
-    let runtime = runtime_against(fake_daemon_answering(404).await);
+    let runtime = runtime_against(fake_daemon_failing_delete(404).await);
     let outcome = runtime.remove("lightshuttle_otel", &scope()).await;
     assert!(outcome.is_ok(), "404 means already gone: {outcome:?}");
 }
 
 #[tokio::test]
 async fn remove_still_fails_when_the_daemon_answers_500() {
-    let runtime = runtime_against(fake_daemon_answering(500).await);
+    let runtime = runtime_against(fake_daemon_failing_delete(500).await);
     match runtime.remove("lightshuttle_otel", &scope()).await {
         Err(RuntimeError::Remove { name, .. }) => assert_eq!(name, "lightshuttle_otel"),
         other => panic!("expected RuntimeError::Remove, got {other:?}"),
@@ -116,6 +133,7 @@ async fn sweep_is_clean_when_a_concurrent_teardown_wins_the_removal() {
     let listings = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&listings);
     let handler: Handler = Arc::new(move |method, path| match method {
+        "GET" if path.contains("/containers/abc123/json") => (200, owned_inspect_body()),
         "GET" if path.contains("/containers/json") => {
             if counter.fetch_add(1, Ordering::SeqCst) == 0 {
                 let body = format!(

@@ -542,32 +542,36 @@ impl ResourceRuntime for DockerRuntime {
     /// being removed is `Ok`; one owned by another instance is refused and
     /// left untouched.
     async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<()> {
-        match self.client.inspect_container(name, None).await {
-            Ok(existing) => {
-                let labels = existing
-                    .config
-                    .and_then(|config| config.labels)
-                    .unwrap_or_default();
-                if !scope.owns(&labels) {
-                    return Err(RuntimeError::NotOwned {
-                        name: name.to_owned(),
-                        owner: labels
-                            .get(LABEL_PROJECT)
-                            .cloned()
-                            .unwrap_or_else(|| UNLABELLED_OWNER.to_owned()),
-                    });
-                }
-            }
-            Err(e) if is_already_removed(&e) => return Ok(()),
+        let existing = match self.client.inspect_container(name, None).await {
+            Ok(existing) => existing,
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(()),
             Err(source) => {
                 return Err(RuntimeError::Remove {
                     name: name.to_owned(),
                     source,
                 });
             }
+        };
+        let labels = existing
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        if !scope.owns(&labels) {
+            return Err(RuntimeError::NotOwned {
+                name: name.to_owned(),
+                owner: labels
+                    .get(LABEL_PROJECT)
+                    .cloned()
+                    .unwrap_or_else(|| UNLABELLED_OWNER.to_owned()),
+            });
         }
+        // Delete by the id that was inspected: a container recreated under the
+        // same name in the meantime has another id and is left alone.
+        let target = existing.id.as_deref().unwrap_or(name);
         let options = remove_options();
-        match self.client.remove_container(name, Some(options)).await {
+        match self.client.remove_container(target, Some(options)).await {
             Ok(()) => Ok(()),
             Err(e) if is_already_removed(&e) => Ok(()),
             Err(e) => Err(RuntimeError::Remove {

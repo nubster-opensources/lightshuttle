@@ -1,8 +1,8 @@
 //! `ResourceRuntime::remove` never deletes a container another instance owns.
 //!
 //! The runtime talks to a scripted daemon double: a loopback HTTP server that
-//! answers the two requests `remove` makes (inspect by name, delete by name)
-//! from an in-memory table of containers and their labels. Nothing here needs
+//! answers the two requests `remove` makes (inspect by name, delete by id)
+//! from an in-memory table of containers, ids and labels. Nothing here needs
 //! Docker, and the table shows what is still there after each call.
 
 use std::collections::HashMap;
@@ -14,7 +14,20 @@ use lightshuttle_spec::{InstanceKey, LABEL_PROJECT};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-type Containers = Arc<Mutex<HashMap<String, HashMap<String, String>>>>;
+#[derive(Clone)]
+struct Entry {
+    id: String,
+    labels: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct State {
+    containers: HashMap<String, Entry>,
+    /// Replaces the container of this name right after it has been inspected.
+    swap_after_inspect: Option<(String, Entry)>,
+}
+
+type Containers = Arc<Mutex<State>>;
 
 /// A daemon double holding named containers with labels.
 struct FakeDaemon {
@@ -55,13 +68,37 @@ impl FakeDaemon {
         self.containers
             .lock()
             .expect("the table is not poisoned")
-            .insert(name.to_owned(), labels);
+            .containers
+            .insert(
+                name.to_owned(),
+                Entry {
+                    id: format!("id-of-{name}"),
+                    labels,
+                },
+            );
+    }
+
+    /// Once `name` has been inspected, another instance removes it and
+    /// recreates it (new id) with `project` as its owner.
+    fn recreate_after_inspect(&self, name: &str, project: &str) {
+        let labels = HashMap::from([(LABEL_PROJECT.to_owned(), project.to_owned())]);
+        self.containers
+            .lock()
+            .expect("the table is not poisoned")
+            .swap_after_inspect = Some((
+            name.to_owned(),
+            Entry {
+                id: format!("recreated-{name}"),
+                labels,
+            },
+        ));
     }
 
     fn holds(&self, name: &str) -> bool {
         self.containers
             .lock()
             .expect("the table is not poisoned")
+            .containers
             .contains_key(name)
     }
 }
@@ -95,11 +132,22 @@ async fn serve(mut stream: TcpStream, containers: Containers) {
             .to_owned();
 
         let (status, body) = {
-            let mut table = containers.lock().expect("the table is not poisoned");
-            match (method, table.get(&name).cloned()) {
-                ("GET", Some(labels)) => (200, inspect_body(&name, &labels)),
-                ("DELETE", Some(_)) => {
-                    table.remove(&name);
+            let mut state = containers.lock().expect("the table is not poisoned");
+            let found = state
+                .containers
+                .iter()
+                .find(|(table_name, entry)| **table_name == name || entry.id == name)
+                .map(|(table_name, entry)| (table_name.clone(), entry.clone()));
+            match (method, found) {
+                ("GET", Some((table_name, entry))) => {
+                    let body = inspect_body(&table_name, &entry);
+                    if let Some((swapped, replacement)) = state.swap_after_inspect.take() {
+                        state.containers.insert(swapped, replacement);
+                    }
+                    (200, body)
+                }
+                ("DELETE", Some((table_name, _))) => {
+                    state.containers.remove(&table_name);
                     (204, String::new())
                 }
                 _ => (404, r#"{"message":"No such container"}"#.to_owned()),
@@ -119,11 +167,11 @@ fn find_head_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn inspect_body(name: &str, labels: &HashMap<String, String>) -> String {
+fn inspect_body(name: &str, entry: &Entry) -> String {
     serde_json::json!({
-        "Id": format!("id-of-{name}"),
+        "Id": entry.id,
         "Name": format!("/{name}"),
-        "Config": { "Labels": labels },
+        "Config": { "Labels": entry.labels },
     })
     .to_string()
 }
@@ -258,5 +306,23 @@ async fn the_refusal_names_the_container_and_its_owner() {
     assert_eq!(
         error.to_string(),
         "container `shop_db` belongs to `shop`; stop that instance or pick another key with `--instance`"
+    );
+}
+
+#[tokio::test]
+async fn remove_deletes_the_inspected_container_not_a_recreated_one() {
+    let daemon = FakeDaemon::start().await;
+    daemon.add("shop_db", &[(LABEL_PROJECT, "shop")]);
+    daemon.recreate_after_inspect("shop_db", "other");
+
+    daemon
+        .runtime
+        .remove("shop_db", &InstanceScope::primary("shop"))
+        .await
+        .expect("the inspected container is gone: the delete by its id finds nothing");
+
+    assert!(
+        daemon.holds("shop_db"),
+        "the container recreated by another instance must survive"
     );
 }
