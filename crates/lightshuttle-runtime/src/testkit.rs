@@ -96,6 +96,7 @@ pub struct MockRuntime {
     torn_down_networks: Arc<Mutex<Vec<String>>>,
     published: Arc<Mutex<HashMap<String, Vec<PublishedPort>>>>,
     published_ports_calls: Arc<Mutex<usize>>,
+    held_host_ports: Arc<Mutex<Vec<u16>>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -154,6 +155,7 @@ impl MockRuntime {
             torn_down_networks: Arc::new(Mutex::new(Vec::new())),
             published: Arc::new(Mutex::new(HashMap::new())),
             published_ports_calls: Arc::new(Mutex::new(0)),
+            held_host_ports: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -311,6 +313,16 @@ impl MockRuntime {
         lock_ignoring_poison(&self.published).insert(name.to_owned(), Vec::new());
     }
 
+    /// Makes `host_port` belong to another program: a later start that asks
+    /// for exactly that host port fails, as a daemon refuses a port that is
+    /// already allocated, and a process asked to reuse it fails the same way.
+    ///
+    /// A binding declared on `0` is never refused, since the daemon picks a
+    /// free port for it.
+    pub fn hold_host_port(&self, host_port: u16) {
+        lock_ignoring_poison(&self.held_host_ports).push(host_port);
+    }
+
     /// How many times [`ResourceRuntime::published_ports`] was called.
     #[must_use]
     pub fn published_ports_calls(&self) -> usize {
@@ -395,6 +407,21 @@ impl MockRuntime {
         lock_ignoring_poison(&self.started_processes).clone()
     }
 
+    fn is_held(&self, host_port: u16) -> bool {
+        lock_ignoring_poison(&self.held_host_ports).contains(&host_port)
+    }
+
+    /// Starts `spec` unless it asks to reuse a port another program holds.
+    fn start_process_checked(&self, spec: &ProcessSpec) -> Result<ResourceId, RuntimeError> {
+        if let Some(port) = spec.pinned_port.filter(|port| self.is_held(*port)) {
+            return Err(RuntimeError::ProcessPinnedPortUnavailable {
+                resource: spec.resource.clone(),
+                port,
+            });
+        }
+        Ok(self.start_process(spec))
+    }
+
     /// Records `spec` as started and reports it running.
     ///
     /// A mock process needs no grace before being healthy: there is nothing to
@@ -461,8 +488,18 @@ impl ResourceRuntime for MockRuntime {
             // so the lifecycle manager can be driven without a daemon, and a
             // manager that can no longer be driven over a mixed project would
             // leave exactly the routing this lot adds untested.
-            ResourceSpec::Process(process) => return Ok(self.start_process(process)),
+            ResourceSpec::Process(process) => return self.start_process_checked(process),
         };
+        if let Some(held) = spec
+            .ports
+            .iter()
+            .map(|port| port.host_port)
+            .find(|port| *port != 0 && self.is_held(*port))
+        {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "port {held} is already allocated"
+            )));
+        }
         if lock_ignoring_poison(&self.fail_on).as_deref() == Some(spec.name.as_str()) {
             return Err(RuntimeError::InvalidSpec(format!(
                 "mock failure for `{}`",
@@ -651,15 +688,17 @@ impl ResourceRuntime for MockRuntime {
         // published `0`: a free one, never the declared one.
         let reserved: Option<Vec<PublishedPort>> = lock_ignoring_poison(&self.started_processes)
             .iter()
-            .find(|spec| spec.name == name)
+            .rfind(|spec| spec.name == name)
             .map(|spec| {
                 spec.port
                     .map(|port| PublishedPort {
                         container_port: port,
-                        host_port: if spec.scope().remaps_host_ports() {
-                            MOCK_FREE_PORT_BASE + port % 1000
-                        } else {
-                            port
+                        host_port: match spec.pinned_port {
+                            Some(pinned) => pinned,
+                            None if spec.scope().remaps_host_ports() => {
+                                MOCK_FREE_PORT_BASE + port % 1000
+                            }
+                            None => port,
                         },
                     })
                     .into_iter()
@@ -670,7 +709,7 @@ impl ResourceRuntime for MockRuntime {
         }
         let declared = lock_ignoring_poison(&self.started_specs)
             .iter()
-            .find(|spec| spec.name == name)
+            .rfind(|spec| spec.name == name)
             .map(|spec| {
                 spec.ports
                     .iter()

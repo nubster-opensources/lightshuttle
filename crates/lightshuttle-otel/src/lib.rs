@@ -61,7 +61,7 @@
 //! OpenTelemetry is enabled by default. To opt out, set `observability.otel.enabled: false`
 //! in the manifest.
 
-pub use crate::augment::{augment_manifest, is_enabled};
+pub use crate::augment::{augment_manifest, augment_manifest_for_scope, is_enabled};
 pub use crate::config::{CollectorConfig, SYNTHETIC_RESOURCE_NAME};
 pub use crate::env::inject_otel_env;
 pub use crate::tracer::{TracerGuard, init_orchestrator_tracer};

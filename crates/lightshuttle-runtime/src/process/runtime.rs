@@ -13,7 +13,7 @@ use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
 use crate::process::port_reservation::{
     Attempt, fork_launch_spec, is_listening, is_loopback_port_free, needs_reservation,
-    reserve_loopback_port, start_with_reservation,
+    reserve_loopback_port, start_on_pinned_port, start_with_reservation,
 };
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
 use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId};
@@ -148,10 +148,14 @@ async fn start_on_reserved_port(
         return Ok(Attempt::LostRace);
     }
     let running = launcher::spawn(launch, bind_address)?;
+    // The wait below can last a minute, and nothing holds the process yet: a
+    // start abandoned meanwhile would leave it running with no way to stop it.
+    let guard = running.abandon_unless_disarmed();
     let started = tokio::time::Instant::now();
     let mut answering_since: Option<tokio::time::Instant> = None;
     loop {
         if running.exit().is_some() {
+            guard.disarm();
             if is_loopback_port_free(port) {
                 return Ok(Attempt::Started(running));
             }
@@ -161,12 +165,14 @@ async fn start_on_reserved_port(
         if is_listening(bind_address, port).await {
             let since = *answering_since.get_or_insert_with(tokio::time::Instant::now);
             if since.elapsed() >= PORT_RACE_WINDOW {
+                guard.disarm();
                 return Ok(Attempt::Started(running));
             }
         } else {
             answering_since = None;
         }
         if started.elapsed() >= budget {
+            guard.disarm();
             return Ok(Attempt::Started(running));
         }
         tokio::time::sleep(PROBE_INTERVAL).await;
@@ -297,12 +303,17 @@ impl ProcessRuntime {
         let spawned_at = tokio::time::Instant::now();
         let (running, effective_port) = if needs_reservation(spec) {
             let resource = spec.resource.clone();
-            let (port, running) = start_with_reservation(&resource, reserve, |port| {
+            let attempt = |port| {
                 let launch = fork_launch_spec(spec, port);
                 let budget = self.listen_budget;
                 async move { start_on_reserved_port(&launch, bind_address, port, budget).await }
-            })
-            .await?;
+            };
+            // A restart asks for the port its dependants hold, and for no
+            // other: they were never told of another one.
+            let (port, running) = match spec.pinned_port {
+                Some(pinned) => start_on_pinned_port(&resource, pinned, attempt).await?,
+                None => start_with_reservation(&resource, reserve, attempt).await?,
+            };
             (running, Some(port))
         } else {
             (launcher::spawn(spec, bind_address)?, spec.port)

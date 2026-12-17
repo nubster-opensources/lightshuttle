@@ -51,6 +51,16 @@ pub struct ProcessSpec {
     /// Read only when `port` is set: a process listening on nothing has no
     /// address to present.
     pub port_scheme: PortScheme,
+    /// Port a restart asks the runtime to reuse, in an instance that remaps
+    /// host ports.
+    ///
+    /// A fork reserves a fresh port for each start of a process, and its
+    /// dependants hold the port of the previous run. A restart sets the port
+    /// the previous run was published on here, so that the runtime reserves
+    /// exactly that one and fails the start when it was taken meanwhile,
+    /// instead of publishing a different port to nobody. `None` for a first
+    /// start, and always for the primary instance, which reserves nothing.
+    pub pinned_port: Option<u16>,
 }
 
 impl ProcessSpec {
@@ -68,6 +78,7 @@ impl ProcessSpec {
             secret_env_keys: BTreeSet::new(),
             port: None,
             port_scheme: PortScheme::Http,
+            pinned_port: None,
         }
     }
 

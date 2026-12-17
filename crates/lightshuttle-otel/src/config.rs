@@ -14,6 +14,9 @@ pub const SYNTHETIC_RESOURCE_NAME: &str = "lightshuttle_otel";
 /// Default OTLP gRPC port (collector receiver).
 const DEFAULT_OTLP_GRPC_PORT: u16 = 4317;
 
+/// Port the collector listens on for OTLP gRPC inside its container.
+pub(crate) const OTLP_GRPC_CONTAINER_PORT: u16 = DEFAULT_OTLP_GRPC_PORT;
+
 /// Default OTLP HTTP port (collector receiver).
 const DEFAULT_OTLP_HTTP_PORT: u16 = 4318;
 

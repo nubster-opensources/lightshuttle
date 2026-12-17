@@ -151,6 +151,35 @@ where
     })
 }
 
+/// Starts a process on `port`, the one its previous run was published on, and
+/// on no other.
+///
+/// The dependants of a restarted process hold that port, so a start that
+/// could not have it fails instead of reserving another. Returns the port with
+/// what `attempt` produced.
+///
+/// # Errors
+///
+/// Returns [`RuntimeError::ProcessPinnedPortUnavailable`] when another program
+/// holds `port`, and the error of `attempt` otherwise.
+pub(crate) async fn start_on_pinned_port<T, Start, Pending>(
+    resource: &str,
+    port: u16,
+    attempt: Start,
+) -> Result<(u16, T)>
+where
+    Start: FnOnce(u16) -> Pending,
+    Pending: Future<Output = Result<Attempt<T>>>,
+{
+    match attempt(port).await? {
+        Attempt::Started(started) => Ok((port, started)),
+        Attempt::LostRace => Err(RuntimeError::ProcessPinnedPortUnavailable {
+            resource: resource.to_owned(),
+            port,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

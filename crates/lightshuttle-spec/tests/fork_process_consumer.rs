@@ -8,8 +8,8 @@
 
 use lightshuttle_manifest::{Manifest, ResourceKind};
 use lightshuttle_spec::{
-    ConsumerKind, InstanceKey, InstanceScope, PortBinding, PortScheme, SpecError,
-    outputs_for_consumer, outputs_for_consumer_with_published,
+    ConsumerKind, InstanceKey, InstanceScope, PortBinding, PortScheme, SpecError, from_resource,
+    lower_spec, outputs_for_consumer, outputs_for_consumer_with_published,
 };
 
 fn fork() -> InstanceScope {
@@ -265,4 +265,70 @@ resources:
         .expect("a process without a port is not an error");
 
     assert!(outputs.is_empty());
+}
+
+const PROCESS_ON_5173: &str = r#"
+project:
+  name: shop
+resources:
+  web:
+    process:
+      command: ["node", "web.js"]
+      port: 5173
+"#;
+
+/// `from_resource` renders the declared port of a process into its outputs. In
+/// a fork that port belongs to the primary instance, so the rendering must
+/// refuse rather than hand it to a caller that forgot to read the port back.
+#[test]
+fn from_resource_fails_closed_for_a_fork_process() {
+    let kind = resource(PROCESS_ON_5173, "web");
+
+    let error = from_resource(&fork(), "web", &kind)
+        .expect_err("a fork process has no declared port to render");
+
+    assert!(
+        matches!(error, SpecError::NoPublishedPort { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn from_resource_keeps_the_declared_port_of_a_primary_process() {
+    let kind = resource(PROCESS_ON_5173, "web");
+
+    let resolved =
+        from_resource(&InstanceScope::primary("shop"), "web", &kind).expect("the primary lowers");
+
+    assert_eq!(resolved.outputs["port"], "5173");
+}
+
+#[test]
+fn a_fork_process_without_a_port_has_nothing_to_refuse() {
+    let kind = resource(
+        r#"
+project:
+  name: shop
+resources:
+  web:
+    process:
+      command: ["node", "web.js"]
+"#,
+        "web",
+    );
+
+    let resolved = from_resource(&fork(), "web", &kind).expect("no port, no address");
+
+    assert!(resolved.outputs.is_empty());
+}
+
+#[test]
+fn a_fork_process_still_lowers_to_a_spec_for_its_own_start() {
+    let kind = resource(PROCESS_ON_5173, "web");
+
+    let spec = lower_spec(&fork(), "web", &kind).expect("the spec lowers");
+
+    let process = spec.as_process().expect("a process spec");
+    assert_eq!(process.port, Some(5173));
+    assert_eq!(process.pinned_port, None);
 }

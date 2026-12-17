@@ -251,6 +251,21 @@ pub enum RuntimeError {
         attempts: u32,
     },
 
+    /// The port a process of a fork was published on before its restart was
+    /// taken by another program.
+    ///
+    /// The dependants of the process still hold that port, so a different one
+    /// is never substituted: the restart fails and the dependants are stopped.
+    #[error(
+        "port {port}, reserved for process `{resource}` before its restart, is held by another program"
+    )]
+    ProcessPinnedPortUnavailable {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// The port the previous run was published on.
+        port: u16,
+    },
+
     /// A process of a fork is running but does not listen on the port that was
     /// reserved for it.
     ///

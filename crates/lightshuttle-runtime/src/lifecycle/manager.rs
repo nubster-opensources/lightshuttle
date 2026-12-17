@@ -62,9 +62,8 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
-    ConsumerKind, InstanceScope, PortBinding, ProcessSpec, PublishedAddress, ResolvedResource,
-    ResourceOutputs, ResourceSpec, from_resource, outputs_for_consumer_with_published,
-    published_addresses,
+    ConsumerKind, InstanceScope, PortBinding, ProcessSpec, PublishedAddress, ResourceOutputs,
+    ResourceSpec, lower_spec, outputs_for_consumer_with_published, published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -115,6 +114,11 @@ struct NodeHandle {
     exit_code: Arc<Mutex<Option<i32>>>,
     /// The task waiting for the current run to end on its own, if any.
     exit_watcher: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+    /// The ports the last run of a fork was published on, as read back. The
+    /// dependants of the resource hold these ports, so a restart asks for
+    /// exactly them. Empty for the primary instance, which reads nothing back,
+    /// and once the run is forgotten.
+    held_ports: Arc<Mutex<Vec<PortBinding>>>,
 }
 
 impl NodeHandle {
@@ -146,6 +150,7 @@ impl NodeHandle {
         *lock_ignoring_poison(&self.started_at) = None;
         lock_ignoring_poison(&self.addresses).clear();
         *lock_ignoring_poison(&self.exit_code) = None;
+        lock_ignoring_poison(&self.held_ports).clear();
         let _ = self.outputs_tx.send(None);
     }
 }
@@ -237,6 +242,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     operation_lock: Arc::new(tokio::sync::Mutex::new(())),
                     exit_code: Arc::new(Mutex::new(None)),
                     exit_watcher: Arc::new(Mutex::new(None)),
+                    held_ports: Arc::new(Mutex::new(Vec::new())),
                 },
             );
         }
@@ -408,6 +414,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     extra_env,
                     generated_secrets,
                     start_mode,
+                    Vec::new(),
                 )
                 .await
             });
@@ -666,6 +673,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     extra_env: Arc<HashMap<String, String>>,
     generated_secrets: Arc<dyn GeneratedSecretStore>,
     start_mode: StartMode,
+    pinned_ports: Vec<PortBinding>,
 ) -> Result<(), LifecycleError> {
     // 1. Wait for every dependency to be ready and to have published its
     //    outputs, failing as soon as one fails or stops. Rendering happens
@@ -732,13 +740,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
         ConsumerKind::Process { process_address } => Some(*process_address),
         ConsumerKind::Container => None,
     };
-    let (
-        ResolvedResource {
-            spec: mut resolved_spec,
-            outputs: _,
-        },
-        resolved_kind,
-    ) = match interpolate_lower_and_inject(
+    let (mut resolved_spec, resolved_kind) = match interpolate_lower_and_inject(
         &resource,
         &scope,
         &name,
@@ -758,6 +760,11 @@ async fn start_one<R: ResourceRuntime + 'static>(
             });
         }
     };
+
+    // A restart of a fork asks for the ports the previous run was published
+    // on: its dependants hold them, and a different one would reach none of
+    // them. The primary pins nothing.
+    pin_ports(&mut resolved_spec, &pinned_ports);
 
     // 4. Remove any container left over from a previous run so the
     //    create call below never collides with a stale name.
@@ -812,7 +819,13 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // the addresses below are published before it, and a binding is there as
     // soon as the container runs.
     let published = if scope.remaps_host_ports() {
-        match read_back_host_ports(runtime.as_ref(), &id, &name, &mut resolved_spec).await {
+        let read = read_back_host_ports(runtime.as_ref(), &id, &name, &mut resolved_spec)
+            .await
+            .and_then(|published| {
+                ensure_ports_kept(&name, &pinned_ports, &published)?;
+                Ok(published)
+            });
+        match read {
             Ok(published) => published,
             Err(source) => {
                 let _ = handle.status_tx.send(NodeStatus::Failed {
@@ -831,6 +844,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     } else {
         Vec::new()
     };
+    lock_ignoring_poison(&handle.held_ports).clone_from(&published);
     *lock_ignoring_poison(&handle.addresses) = published_addresses(&resolved_spec, bind_address);
     let _ = handle.status_tx.send(NodeStatus::Running);
     let _ = event_tx.send(LifecycleEvent::ResourceStarted {
@@ -910,6 +924,65 @@ async fn start_one<R: ResourceRuntime + 'static>(
             })
         }
     }
+}
+
+/// Asks `spec` for the host ports a previous run of it was published on.
+///
+/// A container binding takes the host port of the pinned binding with the same
+/// container port, in place of the `0` a fork starts with. A process takes the
+/// pinned binding of its declared port as the port the runtime must reserve.
+/// A binding with nothing pinned for it is left as it is: on a first start
+/// there is nothing pinned at all.
+fn pin_ports(spec: &mut ResourceSpec, pinned: &[PortBinding]) {
+    if pinned.is_empty() {
+        return;
+    }
+    match spec {
+        ResourceSpec::Container(container) => {
+            for binding in &mut container.ports {
+                if let Some(held) = pinned
+                    .iter()
+                    .find(|held| held.container_port == binding.container_port)
+                {
+                    binding.host_port = held.host_port;
+                }
+            }
+        }
+        ResourceSpec::Process(process) => {
+            process.pinned_port = process.port.and_then(|declared| {
+                pinned
+                    .iter()
+                    .find(|held| held.container_port == declared)
+                    .map(|held| held.host_port)
+            });
+        }
+    }
+}
+
+/// Fails when a restarted resource came back on other ports than the ones its
+/// dependants hold.
+///
+/// The runtime is asked for exactly those ports and fails the start when it
+/// cannot have them, so a mismatch here means the answer of the runtime cannot
+/// be trusted: the restart fails rather than publish a port nobody reads.
+fn ensure_ports_kept(
+    resource: &str,
+    pinned: &[PortBinding],
+    published: &[PortBinding],
+) -> Result<(), RuntimeError> {
+    for held in pinned {
+        let kept = published.iter().any(|binding| {
+            binding.container_port == held.container_port && binding.host_port == held.host_port
+        });
+        if !kept {
+            return Err(RuntimeError::InvalidSpec(format!(
+                "`{resource}` came back without port {} published on {}, the port its \
+                 dependants hold",
+                held.container_port, held.host_port
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Reads the host ports a fork really got, and writes them into `spec`, in
@@ -1019,7 +1092,7 @@ fn interpolate_lower_and_inject(
     extra_env: &HashMap<String, String>,
     consumer: ConsumerKind,
     secrets: &dyn GeneratedSecretStore,
-) -> std::result::Result<(ResolvedResource, ResourceKind), String> {
+) -> std::result::Result<(ResourceSpec, ResourceKind), String> {
     // `consumer` says which side is asking. This is the whole reason the
     // rendering happens here, in the consumer, rather than once in each
     // producer: the same reference on the same dependency renders to two
@@ -1063,8 +1136,10 @@ fn interpolate_lower_and_inject(
         )
         .map_err(|e| e.to_string())?;
 
-    // Lower the fully resolved resource to its spec and outputs.
-    let mut resolved = from_resource(scope, name, &resolved_resource).map_err(|e| e.to_string())?;
+    // Lower the fully resolved resource to the spec it starts from. Its own
+    // outputs are not read: a dependant renders them for itself, from what the
+    // resource published.
+    let mut lowered = lower_spec(scope, name, &resolved_resource).map_err(|e| e.to_string())?;
 
     // Inject LSH_<DEP>_<PROPERTY> variables from the same rendering the
     // interpolations used, so a reference and its automatic variable can never
@@ -1074,13 +1149,12 @@ fn interpolate_lower_and_inject(
         for (prop, value) in outputs {
             let prop_upper = prop.to_uppercase().replace('-', "_");
             let key = format!("LSH_{dep_upper}_{prop_upper}");
-            resolved
-                .spec
+            lowered
                 .env_mut()
                 .entry(key)
                 .or_insert_with(|| value.clone());
         }
     }
 
-    Ok((resolved, resolved_resource))
+    Ok((lowered, resolved_resource))
 }

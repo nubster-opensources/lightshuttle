@@ -656,3 +656,180 @@ async fn the_primary_process_dependant_keeps_the_declared_port_and_reads_nothing
         .expect("api started");
     assert_eq!(api.env["WEB_PORT"], "3000");
 }
+
+/// What a fork's resources do when one of them is restarted.
+///
+/// The dependants of a restarted resource keep running and keep the port they
+/// read when they started, so the resource must come back on that very port.
+mod restart {
+    use std::sync::Arc;
+
+    use lightshuttle_runtime::{LifecycleHandle, ManagerHandle, ResourceStatus};
+
+    use super::*;
+
+    async fn started_fork(
+        yaml: &str,
+        runtime: MockRuntime,
+    ) -> (
+        Arc<LifecycleManager<MockRuntime>>,
+        ManagerHandle<MockRuntime>,
+    ) {
+        let (manager, _events) = LifecycleManager::new(fork_plan(yaml), runtime);
+        let manager = Arc::new(manager);
+        manager.start_all().await.expect("start_all succeeds");
+        let handle = ManagerHandle::new(Arc::clone(&manager));
+        (manager, handle)
+    }
+
+    #[tokio::test]
+    async fn a_restarted_fork_container_keeps_its_host_port() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+        let observer = runtime.clone();
+        let (manager, _handle) = started_fork(FORK_WITH_DEPENDANTS, runtime).await;
+
+        manager.restart_one("db").await.expect("the restart works");
+
+        let specs = observer.started_specs();
+        let starts: Vec<_> = specs.iter().filter(|spec| spec.resource == "db").collect();
+        assert_eq!(starts.len(), 2, "the container was recreated");
+        assert_eq!(
+            starts[0].ports[0].host_port, 0,
+            "the first start asks for any"
+        );
+        assert_eq!(
+            starts[1].ports[0].host_port, PUBLISHED_BY_THE_DAEMON,
+            "the recreated container asks for the port its dependants hold"
+        );
+
+        manager
+            .restart_one("worker")
+            .await
+            .expect("the dependant restarts");
+        let processes = observer.started_processes();
+        let worker = processes
+            .iter()
+            .rfind(|spec| spec.resource == "worker")
+            .expect("worker started");
+        assert_eq!(worker.env["DB_PORT"], PUBLISHED_BY_THE_DAEMON.to_string());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_fork_process_keeps_its_reserved_port() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_web", 3000, RESERVED_FOR_WEB);
+        let observer = runtime.clone();
+        let (manager, _handle) = started_fork(FORK_PROCESS_TO_PROCESS, runtime).await;
+
+        manager.restart_one("web").await.expect("the restart works");
+
+        let processes = observer.started_processes();
+        let starts: Vec<_> = processes
+            .iter()
+            .filter(|spec| spec.resource == "web")
+            .collect();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(
+            starts[0].pinned_port, None,
+            "the first start reserves a port"
+        );
+        assert_eq!(
+            starts[1].pinned_port,
+            Some(RESERVED_FOR_WEB),
+            "the restart reserves exactly the port its dependants hold"
+        );
+
+        manager
+            .restart_one("api")
+            .await
+            .expect("the dependant restarts");
+        let api = observer
+            .started_processes()
+            .into_iter()
+            .rfind(|spec| spec.resource == "api")
+            .expect("api started");
+        assert_eq!(api.env["WEB_PORT"], RESERVED_FOR_WEB.to_string());
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_loses_its_port_stops_the_dependants() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+        let observer = runtime.clone();
+        let (manager, handle) = started_fork(FORK_WITH_DEPENDANTS, runtime).await;
+        observer.hold_host_port(PUBLISHED_BY_THE_DAEMON);
+
+        let error = manager
+            .restart_one("db")
+            .await
+            .expect_err("the port is gone, so is the restart");
+
+        assert!(error.to_string().contains("db"), "{error}");
+        for dependant in ["worker", "api"] {
+            let view = handle.get(dependant).await.expect("dependant is known");
+            assert_eq!(
+                view.status,
+                ResourceStatus::Failed,
+                "`{dependant}` must not stay wired to a port another instance may get"
+            );
+            let reason = view.last_error.unwrap_or_default();
+            assert!(
+                reason.contains("dependency `db` failed"),
+                "`{dependant}` names the dependency that failed: {reason}"
+            );
+        }
+        let stopped = observer.stopped_resources();
+        assert!(stopped.contains(&"shop.k_worker".to_owned()), "{stopped:?}");
+        assert!(stopped.contains(&"shop.k_api".to_owned()), "{stopped:?}");
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_loses_a_process_port_stops_the_dependants() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_web", 3000, RESERVED_FOR_WEB);
+        let observer = runtime.clone();
+        let (manager, handle) = started_fork(FORK_PROCESS_TO_PROCESS, runtime).await;
+        observer.hold_host_port(RESERVED_FOR_WEB);
+
+        manager
+            .restart_one("web")
+            .await
+            .expect_err("the reserved port is gone, so is the restart");
+
+        let view = handle.get("api").await.expect("api is known");
+        assert_eq!(view.status, ResourceStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn the_primary_restart_is_unchanged() {
+        let manifest = Manifest::parse(FORK_WITH_DEPENDANTS).expect("manifest parses");
+        let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+        let runtime = MockRuntime::new();
+        let observer = runtime.clone();
+        let (manager, _events) = LifecycleManager::new(plan, runtime);
+        manager.start_all().await.expect("start_all succeeds");
+
+        manager.restart_one("db").await.expect("the restart works");
+
+        let specs = observer.started_specs();
+        for start in specs.iter().filter(|spec| spec.resource == "db") {
+            assert_eq!(
+                start.ports[0].host_port, 5432,
+                "the primary publishes what it declared, before and after"
+            );
+        }
+        assert_eq!(
+            observer.published_ports_calls(),
+            0,
+            "the primary reads nothing back"
+        );
+        assert!(
+            observer
+                .started_processes()
+                .iter()
+                .all(|spec| spec.pinned_port.is_none()),
+            "the primary pins nothing"
+        );
+    }
+}

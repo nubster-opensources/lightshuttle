@@ -374,3 +374,172 @@ fn reserve_free_port() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is bound");
     listener.local_addr().expect("address is known").port()
 }
+
+#[tokio::test]
+async fn a_pinned_port_is_reserved_exactly() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let pinned = reserve_free_port();
+    let mut restarted = spec(fork(), Some(DECLARED_PORT));
+    restarted.pinned_port = Some(pinned);
+
+    let id = runtime
+        .start(&restarted, LOOPBACK)
+        .await
+        .expect("the pinned port is free");
+    let published = runtime.published_ports(&id).expect("ports are known");
+    let printed = printed_port(&runtime, &id).await;
+    stop(&runtime, &id).await;
+
+    assert_eq!(published[0].host_port, pinned);
+    assert_eq!(published[0].container_port, DECLARED_PORT);
+    assert_eq!(printed, pinned.to_string(), "PORT carries the pinned port");
+}
+
+/// The dependants of the process hold its previous port. Another one would
+/// leave them talking to whichever program holds the old one.
+#[tokio::test]
+async fn a_pinned_port_taken_by_another_program_fails_closed() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is held");
+    let taken = held.local_addr().expect("address is known").port();
+    let mut restarted = spec(fork(), Some(DECLARED_PORT));
+    restarted.pinned_port = Some(taken);
+
+    let error = runtime
+        .start(&restarted, LOOPBACK)
+        .await
+        .expect_err("the port is gone, so is the start");
+
+    match error {
+        RuntimeError::ProcessPinnedPortUnavailable { port, .. } => assert_eq!(port, taken),
+        other => panic!("expected ProcessPinnedPortUnavailable, got {other:?}"),
+    }
+    assert!(
+        runtime
+            .published_ports(&ResourceId::new(restarted.name.clone()))
+            .is_err(),
+        "nothing is supervised after a refused start"
+    );
+}
+
+#[tokio::test]
+async fn the_primary_ignores_a_pinned_port() {
+    let root = tempfile::tempdir().expect("state root");
+    let runtime = fast_runtime(root.path());
+    let mut primary = spec(InstanceScope::primary("reserve"), Some(DECLARED_PORT));
+    primary.pinned_port = Some(reserve_free_port());
+
+    let id = runtime
+        .start(&primary, LOOPBACK)
+        .await
+        .expect("the primary starts");
+    let published = runtime.published_ports(&id).expect("ports are known");
+    stop(&runtime, &id).await;
+
+    assert_eq!(published[0].host_port, DECLARED_PORT);
+}
+
+/// Writes its own number to the file named by `PIDFILE`, then stays alive
+/// without ever listening.
+#[cfg(unix)]
+fn write_pid_command() -> Vec<String> {
+    vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "echo $$ > \"$PIDFILE\"; sleep 30".to_owned(),
+    ]
+}
+
+#[cfg(windows)]
+fn write_pid_command() -> Vec<String> {
+    vec![
+        "powershell".to_owned(),
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-Command".to_owned(),
+        "[IO.File]::WriteAllText($env:PIDFILE, [string]$PID); Start-Sleep -Seconds 30".to_owned(),
+    ]
+}
+
+async fn recorded_number(file: &std::path::Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file)
+            && let Ok(number) = text.trim().parse::<u32>()
+        {
+            return number;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the process never wrote its number"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn is_running(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system
+        .process(pid)
+        .is_some_and(|process| !matches!(process.status(), ProcessStatus::Zombie))
+}
+
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+}
+
+/// `start` waits up to a minute for a fork process to listen. An interruption
+/// during that wait, Ctrl+C or an abandoned future, must not leave the process
+/// behind: nothing has registered it yet, so nothing could ever stop it.
+#[tokio::test]
+async fn a_cancelled_fork_process_start_leaves_no_process() {
+    let root = tempfile::tempdir().expect("state root");
+    let pid_file = root.path().join("pid");
+    let runtime = ProcessRuntime::new(root.path());
+    let mut cancelled = spec(fork(), Some(DECLARED_PORT));
+    cancelled.command = write_pid_command();
+    cancelled
+        .env
+        .insert("PIDFILE".to_owned(), pid_file.display().to_string());
+
+    let pid = tokio::select! {
+        outcome = runtime.start(&cancelled, LOOPBACK) => {
+            panic!("a process that never listens must keep the start waiting: {outcome:?}")
+        }
+        pid = recorded_number(&pid_file) => pid,
+    };
+    // The start future was dropped by the select above.
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while is_running(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let survived = is_running(pid);
+    kill_tree(pid);
+
+    assert!(
+        !survived,
+        "the process {pid} outlived the cancelled start that spawned it"
+    );
+}

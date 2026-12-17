@@ -520,6 +520,41 @@ pub fn from_resource(
     )
 }
 
+/// Lowers a resource to the spec the runtime starts, without the outputs a
+/// dependant reads.
+///
+/// This is what a consumer calls to start a resource of its own. The outputs
+/// of [`from_resource`] are a rendering for others, and in a fork a process
+/// has none to give before its port is reserved; asking for the spec alone
+/// keeps a start from depending on them.
+///
+/// # Errors
+///
+/// Returns the same [`SpecError`] as [`from_resource`] when the manifest
+/// declaration is structurally invalid.
+pub fn lower_spec(
+    scope: &InstanceScope,
+    resource_name: &str,
+    kind: &ResourceKind,
+) -> Result<ResourceSpec> {
+    let lowered = match kind {
+        ResourceKind::Process(config) => spec_process(
+            scope.container_name(resource_name),
+            scope,
+            resource_name,
+            config,
+        ),
+        _ => resolve(
+            scope,
+            resource_name,
+            kind,
+            resource_name,
+            PortView::Container,
+        )?,
+    };
+    Ok(lowered.spec)
+}
+
 /// Resolves a resource as [`from_resource`] does, with `host` (and every
 /// output built from it, such as `url`) set to `service_host` instead of
 /// the resource name.
@@ -638,8 +673,34 @@ fn resolve(
         ResourceKind::Redis(c) => spec_redis(name, scope, resource_name, c, output_host, port_view),
         ResourceKind::Container(c) => spec_container(name, scope, resource_name, c, output_host),
         ResourceKind::Dockerfile(c) => spec_dockerfile(name, scope, resource_name, c, output_host),
-        ResourceKind::Process(c) => Ok(spec_process(name, scope, resource_name, c)),
+        ResourceKind::Process(c) => {
+            refuse_declared_port_in_fork(scope, resource_name, c)?;
+            Ok(spec_process(name, scope, resource_name, c))
+        }
     }
+}
+
+/// Refuses to render the outputs of a process that declares a port, in an
+/// instance that remaps host ports.
+///
+/// The declared port belongs to the primary instance: the port a fork process
+/// listens on is reserved before its start and published by the runtime, never
+/// derived from the declaration. The outputs built here can only name the
+/// declared one, so a caller that reached them from a fork would hand every
+/// consumer the address of the primary's process. The rendering a fork
+/// consumer needs is [`crate::outputs_for_consumer_with_published`], and the
+/// spec to start is [`lower_spec`].
+fn refuse_declared_port_in_fork(
+    scope: &InstanceScope,
+    resource_name: &str,
+    config: &ProcessConfig,
+) -> Result<()> {
+    if scope.remaps_host_ports() && config.port.is_some() {
+        return Err(SpecError::NoPublishedPort {
+            resource: resource_name.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Lowers a `process` declaration to its [`ProcessSpec`] and the outputs a
@@ -683,6 +744,7 @@ fn spec_process(
             c.port.as_ref().map_or(0, ProcessPort::number),
             LinkPolicy::Web,
         ),
+        pinned_port: None,
     };
 
     let outputs = crate::consumer::process_outputs(

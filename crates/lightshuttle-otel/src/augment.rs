@@ -11,10 +11,10 @@
 
 use indexmap::IndexMap;
 use lightshuttle_manifest::model::{ContainerConfig, ResourceKind};
-use lightshuttle_manifest::{Manifest, ObservabilityConfig};
-use lightshuttle_runtime::LOOPBACK_ADDRESS;
+use lightshuttle_manifest::{Manifest, ObservabilityConfig, PortMapping};
+use lightshuttle_runtime::{InstanceScope, LOOPBACK_ADDRESS};
 
-use crate::config::{CollectorConfig, SYNTHETIC_RESOURCE_NAME};
+use crate::config::{CollectorConfig, OTLP_GRPC_CONTAINER_PORT, SYNTHETIC_RESOURCE_NAME};
 
 const OTEL_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OTEL_SERVICE_NAME: &str = "OTEL_SERVICE_NAME";
@@ -98,6 +98,36 @@ pub fn is_enabled(manifest: &Manifest) -> bool {
 /// # }
 /// ```
 pub fn augment_manifest(manifest: &mut Manifest, config: &CollectorConfig) {
+    let scope = InstanceScope::primary(&manifest.project.name);
+    augment_manifest_for_scope(manifest, config, &scope);
+}
+
+/// Augment a manifest with the bundled collector, for the instance `scope`.
+///
+/// [`augment_manifest`] is this function in the primary instance, and renders
+/// exactly what it always did. A fork differs in what a native `process`
+/// resource is told:
+///
+/// - The collector of the primary publishes its OTLP port on the host
+///   loopback under the well-known number. A process of a fork that was
+///   handed that address would send its traces to the primary's collector, and
+///   an OTLP exporter drops what it cannot deliver without a word. The
+///   endpoint of a fork process is a reference to the collector of its own
+///   instance, `${resources.lightshuttle_otel.*}`, which resolves to the host
+///   port the daemon really bound, or fails the start when none was.
+/// - The collector of a fork declares its gRPC port, so that the daemon binds
+///   a free one on the host loopback and the reference has a port to name. The
+///   host ports of the collector of the primary are not touched.
+///
+/// A container of a fork keeps the network alias of the collector: it is the
+/// same in every instance, and each instance has its own network.
+///
+/// A variable already declared by the user is never overwritten.
+pub fn augment_manifest_for_scope(
+    manifest: &mut Manifest,
+    config: &CollectorConfig,
+    scope: &InstanceScope,
+) {
     if manifest.resources.contains_key(SYNTHETIC_RESOURCE_NAME) {
         tracing::warn!(
             reserved = SYNTHETIC_RESOURCE_NAME,
@@ -105,11 +135,11 @@ pub fn augment_manifest(manifest: &mut Manifest, config: &CollectorConfig) {
         );
         return;
     }
-    inject_into_resources(manifest, config);
-    prepend_collector_resource(manifest, config);
+    inject_into_resources(manifest, config, scope);
+    prepend_collector_resource(manifest, config, scope);
 }
 
-fn inject_into_resources(manifest: &mut Manifest, config: &CollectorConfig) {
+fn inject_into_resources(manifest: &mut Manifest, config: &CollectorConfig, scope: &InstanceScope) {
     let endpoint = format!(
         "http://{host}:{port}",
         host = config.hostname(),
@@ -119,11 +149,21 @@ fn inject_into_resources(manifest: &mut Manifest, config: &CollectorConfig) {
     // same numbers, so a native process reaches it there. The constant is
     // taken from the crate that owns the reference-rendering table rather than
     // written again here, so the two cannot drift.
-    let process_endpoint = format!(
-        "http://{host}:{port}",
-        host = LOOPBACK_ADDRESS,
-        port = config.otlp_grpc_port,
-    );
+    //
+    // A fork does not know that number: its collector is published on a port
+    // the daemon chooses. It names the collector by reference instead, and the
+    // rendering of a process consumer fills in the loopback address and the
+    // port read back.
+    let process_endpoint = if scope.remaps_host_ports() {
+        let collector = SYNTHETIC_RESOURCE_NAME;
+        format!("http://${{resources.{collector}.host}}:${{resources.{collector}.port}}")
+    } else {
+        format!(
+            "http://{host}:{port}",
+            host = LOOPBACK_ADDRESS,
+            port = config.otlp_grpc_port,
+        )
+    };
 
     for (resource_name, kind) in &mut manifest.resources {
         match kind {
@@ -169,8 +209,21 @@ fn push_dep(deps: &mut Vec<String>, name: String) {
     }
 }
 
-fn prepend_collector_resource(manifest: &mut Manifest, config: &CollectorConfig) {
-    let collector = ContainerConfig::new(config.image.clone());
+fn prepend_collector_resource(
+    manifest: &mut Manifest,
+    config: &CollectorConfig,
+    scope: &InstanceScope,
+) {
+    let mut collector = ContainerConfig::new(config.image.clone());
+    if scope.remaps_host_ports() {
+        // On the loopback only, like every published port of a project. The
+        // host side is replaced by a port the daemon chooses.
+        collector.ports = vec![PortMapping::Mapping(format!(
+            "{LOOPBACK_ADDRESS}:{host}:{container}",
+            host = config.otlp_grpc_port,
+            container = OTLP_GRPC_CONTAINER_PORT,
+        ))];
+    }
 
     // Reinsert every existing resource so the collector lands first.
     let existing: Vec<(String, ResourceKind)> = manifest
