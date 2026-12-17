@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use lightshuttle_runtime::{
     ContainerStatus, InstanceInventory, InstanceScope, LogChunkStream, ManagedContainer,
-    ResourceId, ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy, sweep_instance,
-    sweep_instance_observed,
+    PublishedPort, ResourceId, ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy,
+    sweep_instance, sweep_instance_observed,
 };
 use lightshuttle_spec::{InstanceKey, LABEL_PROJECT, LABEL_RESOURCE, ResourceSpec};
 use tokio::time::Instant;
@@ -405,6 +405,10 @@ impl ResourceRuntime for ScriptedRuntime {
         } else {
             Ok(())
         }
+    }
+
+    async fn published_ports(&self, _id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        unimplemented!("not used by this test")
     }
 
     async fn process_bind_address(&self, _scope: &InstanceScope) -> Result<IpAddr> {

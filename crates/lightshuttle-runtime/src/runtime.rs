@@ -66,6 +66,18 @@ pub enum ContainerStatus {
     },
 }
 
+/// One port a resource publishes on the host, as the daemon bound it.
+///
+/// Read back after the start because a fork asks the daemon for a free port
+/// (host port `0`): the real one exists only once the container runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedPort {
+    /// Port the service listens on inside its container.
+    pub container_port: u16,
+    /// Port bound on the host loopback.
+    pub host_port: u16,
+}
+
 /// Which stream a log chunk came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogStream {
@@ -200,6 +212,22 @@ pub trait ResourceRuntime: Send + Sync {
         &self,
         scope: &InstanceScope,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
+
+    /// The TCP ports `id` publishes on the host loopback, as bound.
+    ///
+    /// For a container this is read from the daemon, after the start: a fork
+    /// publishes on a port the daemon chose, which nothing else knows. A
+    /// native process reports the port it was told to listen on. Only the
+    /// lifecycle manager of a fork calls this; the primary instance publishes
+    /// the ports it declared and reads nothing back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the resource cannot be inspected.
+    fn published_ports(
+        &self,
+        id: &ResourceId,
+    ) -> impl std::future::Future<Output = Result<Vec<PublishedPort>>> + Send;
 
     /// Address a native process of the instance `scope` describes must bind
     /// to, so that the containers of that instance can reach it.

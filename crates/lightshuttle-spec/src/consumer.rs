@@ -7,7 +7,8 @@ use lightshuttle_manifest::ResourceKind;
 use crate::error::{Result, SpecError};
 use crate::instance::InstanceScope;
 use crate::spec::{
-    ResourceOutputs, from_resource, from_resource_for_native_process, from_resource_on_host,
+    PortBinding, ResourceOutputs, from_resource, from_resource_for_native_process,
+    from_resource_on_host,
 };
 
 /// Hostname through which a container reaches the machine hosting it, and
@@ -86,6 +87,32 @@ pub fn outputs_for_consumer(
     kind: &ResourceKind,
     consumer: ConsumerKind,
 ) -> Result<ResourceOutputs> {
+    outputs_for_consumer_with_published(scope, resource_name, kind, consumer, &[])
+}
+
+/// Outputs of `resource_name` as `consumer` would see them, with the host
+/// ports the daemon really bound.
+///
+/// `published` holds the bindings of the dependency after its start, each with
+/// the host port read back. It matters to a native process reaching a managed
+/// resource or a container, and only in an instance that remaps host ports
+/// (a fork): there the declared host port belongs to the primary instance, so
+/// it is never rendered. A binding missing from `published`, or published on
+/// `0`, is an error rather than a fallback. In the primary instance the
+/// declared ports are the real ones and `published` is not read.
+///
+/// # Errors
+///
+/// The errors of [`outputs_for_consumer`], and [`crate::SpecError::NoPublishedPort`]
+/// when a process asks a fork's resource for a host port that was not
+/// published.
+pub fn outputs_for_consumer_with_published(
+    scope: &InstanceScope,
+    resource_name: &str,
+    kind: &ResourceKind,
+    consumer: ConsumerKind,
+    published: &[PortBinding],
+) -> Result<ResourceOutputs> {
     // Matched on the kind first, and exhaustively, so that a fifth resource
     // kind makes the compiler list this table among the places that must
     // decide what address it exposes.
@@ -112,10 +139,28 @@ pub fn outputs_for_consumer(
         ResourceKind::Postgres(_) | ResourceKind::Redis(_) => match consumer {
             ConsumerKind::Container => Ok(from_resource(scope, resource_name, kind)?.outputs),
             ConsumerKind::Process { .. } => {
-                Ok(
-                    from_resource_for_native_process(scope, resource_name, kind, LOOPBACK_ADDRESS)?
-                        .outputs,
-                )
+                let published_port = if scope.remaps_host_ports() {
+                    let container_port = from_resource(scope, resource_name, kind)?
+                        .spec
+                        .as_container()
+                        .and_then(|spec| spec.ports.first().map(|port| port.container_port))
+                        .ok_or_else(|| no_published_port(resource_name))?;
+                    Some(published_host_port(
+                        resource_name,
+                        container_port,
+                        published,
+                    )?)
+                } else {
+                    None
+                };
+                Ok(from_resource_for_native_process(
+                    scope,
+                    resource_name,
+                    kind,
+                    LOOPBACK_ADDRESS,
+                    published_port,
+                )?
+                .outputs)
             }
         },
 
@@ -128,11 +173,17 @@ pub fn outputs_for_consumer(
             ConsumerKind::Container => Ok(from_resource(scope, resource_name, kind)?.outputs),
             ConsumerKind::Process { .. } => {
                 let resolved = from_resource_on_host(scope, resource_name, kind, LOOPBACK_ADDRESS)?;
-                let host_ports: Vec<u16> = resolved
-                    .spec
-                    .as_container()
-                    .map(|spec| spec.ports.iter().map(|port| port.host_port).collect())
-                    .unwrap_or_default();
+                let host_ports: Vec<u16> = match resolved.spec.as_container() {
+                    Some(spec) if scope.remaps_host_ports() => spec
+                        .ports
+                        .iter()
+                        .map(|port| {
+                            published_host_port(resource_name, port.container_port, published)
+                        })
+                        .collect::<Result<_>>()?,
+                    Some(spec) => spec.ports.iter().map(|port| port.host_port).collect(),
+                    None => Vec::new(),
+                };
                 let Some(first) = host_ports.first() else {
                     return Err(SpecError::NoPublishedPort {
                         resource: resource_name.to_owned(),
@@ -151,6 +202,26 @@ pub fn outputs_for_consumer(
                 Ok(outputs)
             }
         },
+    }
+}
+
+/// Host port the daemon bound for `container_port`, as read back after the
+/// start. Never `0`, never the declared port.
+fn published_host_port(
+    resource_name: &str,
+    container_port: u16,
+    published: &[PortBinding],
+) -> Result<u16> {
+    published
+        .iter()
+        .find(|binding| binding.container_port == container_port && binding.host_port != 0)
+        .map(|binding| binding.host_port)
+        .ok_or_else(|| no_published_port(resource_name))
+}
+
+fn no_published_port(resource_name: &str) -> SpecError {
+    SpecError::NoPublishedPort {
+        resource: resource_name.to_owned(),
     }
 }
 

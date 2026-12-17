@@ -118,7 +118,8 @@ pub use crate::process::{
     SupervisorLockError, SupervisorStatus,
 };
 pub use crate::runtime::{
-    ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
+    ContainerStatus, LogChunk, LogChunkStream, LogStream, PublishedPort, ResourceId,
+    ResourceRuntime,
 };
 pub use crate::state_directory::ensure_state_directory;
 pub use crate::volume_discard::DiscardedVolumes;
@@ -140,6 +141,7 @@ mod instance_sweep;
 mod lifecycle;
 mod managed_volume;
 mod process;
+mod published_ports;
 mod removal_outcome;
 mod runtime;
 mod state_directory;

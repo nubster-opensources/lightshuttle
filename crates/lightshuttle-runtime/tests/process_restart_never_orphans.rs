@@ -128,7 +128,7 @@ async fn starting_a_supervised_name_again_stops_the_previous_group() {
 /// The number the registry holds for the single resource of this test.
 fn recorded_pid(runtime: &ProcessRuntime) -> u32 {
     runtime
-        .recorded_processes(PROJECT)
+        .recorded_processes(&InstanceScope::primary(PROJECT))
         .expect("the registry reads back")
         .first()
         .map(|process| process.pid)

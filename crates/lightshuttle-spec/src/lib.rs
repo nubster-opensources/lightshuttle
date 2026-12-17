@@ -63,6 +63,7 @@ mod spec;
 
 pub use crate::consumer::{
     ConsumerKind, HOST_GATEWAY_NAME, LOOPBACK_ADDRESS, outputs_for_consumer,
+    outputs_for_consumer_with_published,
 };
 pub use crate::error::{Result, SpecError};
 pub use crate::generated_secret::pin_generated_secrets;

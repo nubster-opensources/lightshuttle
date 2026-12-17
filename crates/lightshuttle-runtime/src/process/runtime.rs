@@ -12,7 +12,7 @@ use lightshuttle_spec::{InstanceScope, ProcessSpec};
 use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
-use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId};
+use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId};
 use crate::sync::lock_ignoring_poison;
 
 /// The native processes this supervisor started, and the registry that
@@ -44,9 +44,11 @@ pub struct ProcessRuntime {
 /// `web` and `my` plus `app_web`, and picking either would be wrong half the
 /// time.
 struct Supervised {
-    project: String,
+    scope: InstanceScope,
     resource: String,
     process: Arc<RunningProcess>,
+    /// Port the process was told to listen on, when it declared one.
+    port: Option<u16>,
 }
 
 /// A process the registry of a project holds, and whether its number still
@@ -192,13 +194,11 @@ impl ProcessRuntime {
         // record it cannot verify is a record it must not act on, so writing it
         // would only create something to be ignored.
         if let Some(started_at_epoch_seconds) = running.started_at_epoch_seconds() {
-            let recorded = self
-                .registry(&spec.scope().effective_name())
-                .record(ProcessRecord {
-                    resource: spec.resource.clone(),
-                    pid: running.pid(),
-                    started_at_epoch_seconds,
-                });
+            let recorded = self.registry(spec.scope()).record(ProcessRecord {
+                resource: spec.resource.clone(),
+                pid: running.pid(),
+                started_at_epoch_seconds,
+            });
             if let Err(failure) = recorded {
                 // The start is reported as failed, so the process must not
                 // outlive it: dropped here, it would keep running outside both
@@ -212,9 +212,10 @@ impl ProcessRuntime {
         let displaced = lock_ignoring_poison(&self.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.scope().effective_name(),
+                scope: spec.scope().clone(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
+                port: spec.port,
             },
         );
 
@@ -247,12 +248,12 @@ impl ProcessRuntime {
             .map(|supervised| {
                 (
                     Arc::clone(&supervised.process),
-                    supervised.project.clone(),
+                    supervised.scope.clone(),
                     supervised.resource.clone(),
                 )
             });
 
-        let Some((process, project, resource)) = held else {
+        let Some((process, scope, resource)) = held else {
             // Not ours to stop through this path. A group left behind by a
             // supervisor that has since died is reclaimed through
             // `reclaim_instance`, from the registry, which is the only place
@@ -278,7 +279,7 @@ impl ProcessRuntime {
             // The record is dropped whether or not the group went quietly:
             // leaving it would make the next `down` try again on a number that
             // either no longer exists or was never ours.
-            self.registry(&project).forget(&resource)?;
+            self.registry(&scope).forget(&resource)?;
         }
         outcome
     }
@@ -396,8 +397,7 @@ impl ProcessRuntime {
         scope: &InstanceScope,
         grace: Duration,
     ) -> Result<Vec<String>> {
-        self.reclaim_with(&scope.effective_name(), grace, launcher::stop_group)
-            .await
+        self.reclaim_with(scope, grace, launcher::stop_group).await
     }
 
     /// The body of [`Self::reclaim_instance`], over the way a group this
@@ -408,7 +408,7 @@ impl ProcessRuntime {
     /// endangering a bystander.
     async fn reclaim_with<Stop, Stopping>(
         &self,
-        project: &str,
+        scope: &InstanceScope,
         grace: Duration,
         stop_foreign: Stop,
     ) -> Result<Vec<String>>
@@ -416,7 +416,7 @@ impl ProcessRuntime {
         Stop: Fn(u32, Duration) -> Stopping,
         Stopping: std::future::Future<Output = Result<()>>,
     {
-        let registry = self.registry(project);
+        let registry = self.registry(scope);
         let mut skipped = Vec::new();
         // Every record is tried and every group is stopped, whatever happened
         // to the ones before: returning on the first failure would leave the
@@ -431,8 +431,7 @@ impl ProcessRuntime {
             // every later check reads as alive, so the grace window is spent
             // in full and the forced kill then reports whatever the platform
             // makes of a group holding nothing but zombies.
-            let outcome = if let Some(supervised) = self.take_supervised(project, &record.resource)
-            {
+            let outcome = if let Some(supervised) = self.take_supervised(scope, &record.resource) {
                 stop_process(supervised.process, grace).await
             } else if still_the_recorded_process(&record) {
                 // Nothing of ours holds this one: the inter-terminal case the
@@ -470,7 +469,7 @@ impl ProcessRuntime {
             let mut supervised = lock_ignoring_poison(&self.supervised);
             let keys: Vec<String> = supervised
                 .iter()
-                .filter(|(_, entry)| entry.project == project)
+                .filter(|(_, entry)| entry.scope.effective_name() == scope.effective_name())
                 .map(|(key, _)| key.clone())
                 .collect();
             keys.iter()
@@ -501,9 +500,9 @@ impl ProcessRuntime {
     /// # Errors
     ///
     /// Returns an error when the registry cannot be read.
-    pub fn recorded_processes(&self, project: &str) -> Result<Vec<RecordedProcess>> {
+    pub fn recorded_processes(&self, scope: &InstanceScope) -> Result<Vec<RecordedProcess>> {
         Ok(self
-            .registry(project)
+            .registry(scope)
             .records()?
             .into_iter()
             .map(|record| RecordedProcess {
@@ -533,11 +532,13 @@ impl ProcessRuntime {
     /// process was started under, and `<project>_<resource>` is not a decodable
     /// form, so rebuilding a key from a registry record would be a guess that
     /// is wrong whenever a resource name contains an underscore.
-    fn take_supervised(&self, project: &str, resource: &str) -> Option<Supervised> {
+    fn take_supervised(&self, scope: &InstanceScope, resource: &str) -> Option<Supervised> {
         let mut supervised = lock_ignoring_poison(&self.supervised);
         let key = supervised
             .iter()
-            .find(|(_, entry)| entry.project == project && entry.resource == resource)
+            .find(|(_, entry)| {
+                entry.scope.effective_name() == scope.effective_name() && entry.resource == resource
+            })
             .map(|(key, _)| key.clone())?;
         supervised.remove(&key)
     }
@@ -553,9 +554,37 @@ impl ProcessRuntime {
             .map(|supervised| supervised.resource.clone())
     }
 
-    /// Registry of `project`, rooted under this runtime's state root.
-    fn registry(&self, project: &str) -> ProcessRegistry {
-        ProcessRegistry::for_project(&self.state_root, project)
+    /// Registry of the instance `scope` describes, rooted under this runtime's
+    /// state root.
+    ///
+    /// Takes the scope rather than a name: the directory of a fork is not the
+    /// directory a primary instance of the same effective name would get.
+    fn registry(&self, scope: &InstanceScope) -> ProcessRegistry {
+        ProcessRegistry::for_instance(&self.state_root, scope)
+    }
+
+    /// The port the process behind `id` was told to listen on, as a published
+    /// port, or nothing when it declared none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime.
+    pub fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        let supervised = lock_ignoring_poison(&self.supervised);
+        let entry =
+            supervised
+                .get(id.as_str())
+                .ok_or_else(|| RuntimeError::ProcessNotSupervised {
+                    name: id.as_str().to_owned(),
+                })?;
+        Ok(entry
+            .port
+            .map(|port| PublishedPort {
+                container_port: port,
+                host_port: port,
+            })
+            .into_iter()
+            .collect())
     }
 
     /// The live process behind `id`, when this supervisor started it.
@@ -618,19 +647,23 @@ mod tests {
     ) -> (usize, Result<Vec<String>>) {
         let attempts = std::sync::atomic::AtomicUsize::new(0);
         let outcome = runtime
-            .reclaim_with("reclaim-failure", Duration::ZERO, |pid, _| {
-                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async move {
-                    if attempt == 0 {
-                        Err(RuntimeError::ProcessStop {
-                            pid,
-                            reason: "refused on purpose".to_owned(),
-                        })
-                    } else {
-                        Ok(())
+            .reclaim_with(
+                &InstanceScope::primary("reclaim-failure"),
+                Duration::ZERO,
+                |pid, _| {
+                    let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if attempt == 0 {
+                            Err(RuntimeError::ProcessStop {
+                                pid,
+                                reason: "refused on purpose".to_owned(),
+                            })
+                        } else {
+                            Ok(())
+                        }
                     }
-                }
-            })
+                },
+            )
             .await;
         (attempts.load(std::sync::atomic::Ordering::SeqCst), outcome)
     }
@@ -639,7 +672,9 @@ mod tests {
     async fn reclaim_stops_every_recorded_process_after_a_failure() {
         let root = tempfile::tempdir().expect("temp state root is created");
         let runtime = ProcessRuntime::new(root.path());
-        record_twice_for_this_process(&runtime.registry("reclaim-failure"));
+        record_twice_for_this_process(
+            &runtime.registry(&InstanceScope::primary("reclaim-failure")),
+        );
 
         let (attempts, outcome) = reclaim_failing_on_the_first_stop(&runtime).await;
 
@@ -658,7 +693,7 @@ mod tests {
     async fn reclaim_keeps_only_the_records_it_failed_to_stop() {
         let root = tempfile::tempdir().expect("temp state root is created");
         let runtime = ProcessRuntime::new(root.path());
-        let registry = runtime.registry("reclaim-failure");
+        let registry = runtime.registry(&InstanceScope::primary("reclaim-failure"));
         record_twice_for_this_process(&registry);
 
         let _ = reclaim_failing_on_the_first_stop(&runtime).await;
@@ -762,9 +797,10 @@ mod tests {
         lock_ignoring_poison(&runtime.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.scope().effective_name(),
+                scope: spec.scope().clone(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
+                port: spec.port,
             },
         );
 
@@ -906,7 +942,7 @@ mod tests {
             );
             assert_eq!(
                 runtime
-                    .recorded_processes(PROJECT)
+                    .recorded_processes(&InstanceScope::primary(PROJECT))
                     .expect("the registry is readable")
                     .len(),
                 1,
@@ -924,7 +960,7 @@ mod tests {
         );
         assert!(
             runtime
-                .recorded_processes(PROJECT)
+                .recorded_processes(&InstanceScope::primary(PROJECT))
                 .expect("the registry is readable")
                 .is_empty(),
             "the record is forgotten once stopped"

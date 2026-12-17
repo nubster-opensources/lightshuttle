@@ -551,13 +551,24 @@ pub fn from_resource_on_host(
 /// Resolves a managed resource for a native process on the host: `host` is
 /// `service_host` and the address outputs carry the port published on the
 /// host instead of the port inside the container.
+///
+/// `published_port` is the host port the daemon really bound, read back after
+/// the start. It replaces the declared one when given: the declared port of a
+/// fork belongs to the primary instance.
 pub(crate) fn from_resource_for_native_process(
     scope: &InstanceScope,
     resource_name: &str,
     kind: &ResourceKind,
     service_host: &str,
+    published_port: Option<u16>,
 ) -> Result<ResolvedResource> {
-    resolve(scope, resource_name, kind, service_host, PortView::Host)
+    resolve(
+        scope,
+        resource_name,
+        kind,
+        service_host,
+        PortView::Host { published_port },
+    )
 }
 
 /// Which port of a managed resource its address outputs name.
@@ -567,14 +578,18 @@ enum PortView {
     /// container, or a deployment target, reaches it on.
     Container,
     /// The port published on the host: what a native process reaches it on.
-    Host,
+    Host {
+        /// The port the daemon bound, when it was read back. `None` falls back
+        /// to the declared one, which is right for the primary instance only.
+        published_port: Option<u16>,
+    },
 }
 
 impl PortView {
-    fn pick(self, container_port: u16, host_port: u16) -> u16 {
+    fn pick(self, container_port: u16, declared_host_port: u16) -> u16 {
         match self {
             Self::Container => container_port,
-            Self::Host => host_port,
+            Self::Host { published_port } => published_port.unwrap_or(declared_host_port),
         }
     }
 }

@@ -29,7 +29,7 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
 ) -> Result<Vec<String>> {
     let survivors: Vec<String> = runtime
         .processes()
-        .recorded_processes(project)
+        .recorded_processes(&InstanceScope::primary(project))
         .context("failed to read the process registry of the project")?
         .into_iter()
         .filter(|process| process.is_live)
@@ -117,7 +117,7 @@ mod tests {
         assert!(
             runtime
                 .processes()
-                .recorded_processes("survivor")
+                .recorded_processes(&InstanceScope::primary("survivor"))
                 .expect("registry is readable")
                 .is_empty(),
             "the registry must be empty once the survivor is stopped"
@@ -174,7 +174,7 @@ mod tests {
         assert!(
             runtime
                 .processes()
-                .recorded_processes("stubborn")
+                .recorded_processes(&InstanceScope::primary("stubborn"))
                 .expect("registry is readable")
                 .is_empty(),
             "the registry must be empty once the survivor is killed"

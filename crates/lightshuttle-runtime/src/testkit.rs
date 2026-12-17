@@ -56,9 +56,14 @@ use futures::stream::{Stream, StreamExt};
 use crate::docker::DockerRuntime;
 use crate::error::RuntimeError;
 use crate::host_runtime::HostRuntime;
-use crate::runtime::{ContainerStatus, LogChunk, LogChunkStream, ResourceId, ResourceRuntime};
+use crate::runtime::{
+    ContainerStatus, LogChunk, LogChunkStream, PublishedPort, ResourceId, ResourceRuntime,
+};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{ContainerSpec, InstanceScope, ProcessSpec, ResourceSpec};
+
+/// First of the host ports the mock hands out for a binding declared on `0`.
+const MOCK_FREE_PORT_BASE: u16 = 49_152;
 
 /// In-memory [`ResourceRuntime`] for tests.
 ///
@@ -89,6 +94,8 @@ pub struct MockRuntime {
     create_suspensions: Arc<Mutex<HashMap<String, Duration>>>,
     stop_graces: Arc<Mutex<Vec<(String, Duration)>>>,
     torn_down_networks: Arc<Mutex<Vec<String>>>,
+    published: Arc<Mutex<HashMap<String, Vec<PublishedPort>>>>,
+    published_ports_calls: Arc<Mutex<usize>>,
 }
 
 /// Which kind of container daemon a [`MockRuntime`] stands in for.
@@ -145,6 +152,8 @@ impl MockRuntime {
             create_suspensions: Arc::new(Mutex::new(HashMap::new())),
             stop_graces: Arc::new(Mutex::new(Vec::new())),
             torn_down_networks: Arc::new(Mutex::new(Vec::new())),
+            published: Arc::new(Mutex::new(HashMap::new())),
+            published_ports_calls: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -274,6 +283,38 @@ impl MockRuntime {
     /// `name` is the container name, the same value [`Self::fail_on`] takes.
     pub fn suspend_after_create_of(&self, name: &str, delay: Duration) {
         lock_ignoring_poison(&self.create_suspensions).insert(name.to_owned(), delay);
+    }
+
+    /// Makes the container named `name` report `host_port` as the host port
+    /// bound for `container_port`, as a daemon does for a port published on `0`.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    /// Once any port is scripted for a name, only the scripted ones are
+    /// reported for it. A name with none scripted reports every port its spec
+    /// declares, on the declared host port or, for `0`, on a free one the mock
+    /// picks.
+    pub fn publish_port_of(&self, name: &str, container_port: u16, host_port: u16) {
+        lock_ignoring_poison(&self.published)
+            .entry(name.to_owned())
+            .or_default()
+            .push(PublishedPort {
+                container_port,
+                host_port,
+            });
+    }
+
+    /// Makes the container named `name` report no published port at all, as a
+    /// daemon does when the binding it was asked for did not happen.
+    ///
+    /// `name` is the container name, the same value [`Self::fail_on`] takes.
+    pub fn publish_nothing_for(&self, name: &str) {
+        lock_ignoring_poison(&self.published).insert(name.to_owned(), Vec::new());
+    }
+
+    /// How many times [`ResourceRuntime::published_ports`] was called.
+    #[must_use]
+    pub fn published_ports_calls(&self) -> usize {
+        *lock_ignoring_poison(&self.published_ports_calls)
     }
 
     /// Projects whose bridge network this runtime was asked to tear down.
@@ -595,6 +636,35 @@ impl ResourceRuntime for MockRuntime {
     async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<(), RuntimeError> {
         lock_ignoring_poison(&self.torn_down_networks).push(scope.effective_name());
         Ok(())
+    }
+
+    async fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>, RuntimeError> {
+        *lock_ignoring_poison(&self.published_ports_calls) += 1;
+        let name = lock_ignoring_poison(&self.state)
+            .get(id.as_str())
+            .map(|container| container.name.clone())
+            .ok_or_else(|| RuntimeError::NotFound(id.to_string()))?;
+        if let Some(scripted) = lock_ignoring_poison(&self.published).get(&name) {
+            return Ok(scripted.clone());
+        }
+        let declared = lock_ignoring_poison(&self.started_specs)
+            .iter()
+            .find(|spec| spec.name == name)
+            .map(|spec| {
+                spec.ports
+                    .iter()
+                    .map(|port| PublishedPort {
+                        container_port: port.container_port,
+                        host_port: if port.host_port == 0 {
+                            MOCK_FREE_PORT_BASE + port.container_port % 1000
+                        } else {
+                            port.host_port
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(declared)
     }
 
     async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr, RuntimeError> {

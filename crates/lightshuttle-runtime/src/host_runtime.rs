@@ -13,7 +13,7 @@ use crate::docker::{DockerRuntime, ManagedContainer};
 use crate::error::{Result, RuntimeError};
 use crate::instance_sweep::InstanceInventory;
 use crate::process::ProcessRuntime;
-use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId, ResourceRuntime};
+use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId, ResourceRuntime};
 use crate::volume_discard::{DiscardedVolumes, discard_volumes};
 
 /// A whole developer machine: the container daemon plus the native processes
@@ -238,6 +238,13 @@ impl ResourceRuntime for HostRuntime {
             return Ok(());
         }
         self.docker()?.teardown_instance_network(scope).await
+    }
+
+    async fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        if self.processes.supervises(id) {
+            return self.processes.published_ports(id);
+        }
+        self.docker()?.published_ports(id).await
     }
 
     async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr> {

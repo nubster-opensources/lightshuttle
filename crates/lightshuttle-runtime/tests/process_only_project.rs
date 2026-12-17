@@ -82,7 +82,7 @@ impl KillOnDrop {
     fn for_project(runtime: &HostRuntime, project: &str) -> Self {
         let pid = runtime
             .processes()
-            .recorded_processes(project)
+            .recorded_processes(&InstanceScope::primary(project))
             .expect("the registry reads back")
             .first()
             .map(|process| process.pid)

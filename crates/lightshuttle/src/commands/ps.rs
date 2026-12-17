@@ -55,7 +55,7 @@ pub(crate) async fn collect_rows(
     rows.extend(
         runtime
             .processes()
-            .recorded_processes(project)?
+            .recorded_processes(&InstanceScope::primary(project))?
             .into_iter()
             .map(|recorded| ManagedContainer {
                 // The process number, which is the identity the operating

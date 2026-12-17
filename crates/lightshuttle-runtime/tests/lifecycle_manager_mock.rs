@@ -341,3 +341,216 @@ resources:
     assert!(api_spec.env.contains_key("LSH_API_DB_URL"));
     assert!(api_spec.env.contains_key("LSH_API_DB_PASSWORD"));
 }
+
+/// A fork of `shop` whose database is declared on the primary's port 5432, and
+/// two dependants that read it: a native process and a container.
+const FORK_WITH_DEPENDANTS: &str = r#"
+project:
+  name: shop
+resources:
+  db:
+    postgres:
+      version: '16'
+      password: secret
+      port: 5432
+  worker:
+    process:
+      command: ["node", "worker.js"]
+      port: 5173
+      depends_on: [db]
+      env:
+        DB_PORT: "${resources.db.port}"
+        DB_HOST: "${resources.db.host}"
+        DB_URL: "${resources.db.url}"
+  api:
+    container:
+      image: alpine
+      depends_on: [db]
+      env:
+        DB_PORT: "${resources.db.port}"
+        DB_HOST: "${resources.db.host}"
+"#;
+
+const PUBLISHED_BY_THE_DAEMON: u16 = 49153;
+
+fn fork_plan(yaml: &str) -> LifecyclePlan {
+    use lightshuttle_runtime::{InstanceKey, InstanceScope};
+
+    let manifest = Manifest::parse(yaml).expect("manifest parses");
+    let key = InstanceKey::parse("k").expect("valid key");
+    let scope = InstanceScope::keyed("shop", key, std::path::PathBuf::from("/w"));
+    LifecyclePlan::from_manifest_in(&manifest, scope).expect("plan builds")
+}
+
+async fn wait_for_dependants(observer: &MockRuntime) {
+    let started = async {
+        loop {
+            if !observer.started_processes().is_empty() && observer.started_specs().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .expect("every dependant started");
+}
+
+#[tokio::test]
+async fn a_fork_process_reads_the_real_published_port_of_its_database() {
+    let runtime = MockRuntime::new();
+    runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_dependants(&observer).await;
+
+    let processes = observer.started_processes();
+    let worker = processes
+        .iter()
+        .find(|spec| spec.resource == "worker")
+        .expect("worker started");
+    assert_eq!(worker.env["DB_PORT"], "49153");
+    assert_eq!(worker.env["LSH_DB_PORT"], "49153");
+    assert_eq!(worker.env["DB_HOST"], "127.0.0.1");
+    assert!(
+        worker.env["DB_URL"].contains("127.0.0.1:49153"),
+        "the url must carry the published port, got {}",
+        worker.env["DB_URL"]
+    );
+    assert!(
+        worker.env["LSH_DB_URL"].contains("127.0.0.1:49153"),
+        "the injected url must carry the published port, got {}",
+        worker.env["LSH_DB_URL"]
+    );
+}
+
+/// The safety property: the declared port is the primary's, and a fork process
+/// that received it would talk to the primary's database.
+#[tokio::test]
+async fn a_fork_process_never_sees_the_declared_port_anywhere_in_its_environment() {
+    let runtime = MockRuntime::new();
+    runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_dependants(&observer).await;
+
+    let processes = observer.started_processes();
+    let worker = processes
+        .iter()
+        .find(|spec| spec.resource == "worker")
+        .expect("worker started");
+    for (key, value) in &worker.env {
+        assert!(
+            !value.contains("5432"),
+            "`{key}` must not carry the declared port, got `{value}`"
+        );
+        assert!(
+            !value.contains(":0/") && value != "0",
+            "`{key}` must not carry a zero port, got `{value}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fork_container_keeps_reaching_its_database_on_the_container_port() {
+    let runtime = MockRuntime::new();
+    runtime.publish_port_of("shop.k_db", 5432, PUBLISHED_BY_THE_DAEMON);
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_dependants(&observer).await;
+
+    let specs = observer.started_specs();
+    let api = specs
+        .iter()
+        .find(|spec| spec.resource == "api")
+        .expect("api started");
+    assert_eq!(api.env["DB_HOST"], "db");
+    assert_eq!(api.env["DB_PORT"], "5432");
+}
+
+#[tokio::test]
+async fn the_primary_never_reads_ports_back() {
+    let manifest = Manifest::parse(FORK_WITH_DEPENDANTS).expect("manifest parses");
+    let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
+    let runtime = MockRuntime::new();
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(plan, runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    wait_for_dependants(&observer).await;
+
+    assert_eq!(observer.published_ports_calls(), 0);
+    let processes = observer.started_processes();
+    let worker = processes
+        .iter()
+        .find(|spec| spec.resource == "worker")
+        .expect("worker started");
+    assert_eq!(worker.env["DB_PORT"], "5432");
+}
+
+#[tokio::test]
+async fn a_missing_mapping_is_an_error_naming_the_resource_and_the_port() {
+    let runtime = MockRuntime::new();
+    runtime.publish_nothing_for("shop.k_db");
+    let (manager, _events) = LifecycleManager::new(fork_plan(FORK_WITH_DEPENDANTS), runtime);
+
+    let error = manager
+        .start_all()
+        .await
+        .expect_err("a port that was not published fails the start");
+
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        message.push_str(" : ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    assert!(message.contains("db"), "names the resource: {message}");
+    assert!(message.contains("5432"), "names the port: {message}");
+}
+
+#[tokio::test]
+async fn a_fork_process_reads_the_real_published_port_of_a_container() {
+    let yaml = r#"
+project:
+  name: shop
+resources:
+  web:
+    container:
+      image: alpine
+      ports: ["8080:80"]
+  worker:
+    process:
+      command: ["node", "worker.js"]
+      port: 5173
+      depends_on: [web]
+      env:
+        WEB_PORT: "${resources.web.port}"
+"#;
+    let runtime = MockRuntime::new();
+    runtime.publish_port_of("shop.k_web", 80, 50001);
+    let observer = runtime.clone();
+    let (manager, _events) = LifecycleManager::new(fork_plan(yaml), runtime);
+
+    manager.start_all().await.expect("start_all succeeds");
+    let started = async {
+        while observer.started_processes().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .expect("worker started");
+
+    let processes = observer.started_processes();
+    let worker = &processes[0];
+    assert_eq!(worker.env["WEB_PORT"], "50001");
+    assert_eq!(worker.env["LSH_WEB_PORT"], "50001");
+}

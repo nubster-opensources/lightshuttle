@@ -62,8 +62,8 @@ use crate::lifecycle::status::{LifecycleEvent, NodeStatus};
 use crate::runtime::{ContainerStatus, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
 use lightshuttle_spec::{
-    ConsumerKind, InstanceScope, PublishedAddress, ResolvedResource, ResourceOutputs,
-    from_resource, outputs_for_consumer, published_addresses,
+    ConsumerKind, InstanceScope, PortBinding, PublishedAddress, ResolvedResource, ResourceOutputs,
+    ResourceSpec, from_resource, outputs_for_consumer_with_published, published_addresses,
 };
 
 /// What a dependency publishes once it is ready, for its dependents to render
@@ -87,6 +87,11 @@ struct ResolvedDependency {
     kind: ResourceKind,
     /// Instance the dependency belongs to.
     scope: InstanceScope,
+    /// The ports the dependency published, with the host port the daemon
+    /// really bound. Empty for the primary instance, which publishes the ports
+    /// it declared and reads nothing back; filled for a fork, whose declared
+    /// host ports belong to the primary and must never reach a consumer.
+    published: Vec<PortBinding>,
 }
 
 /// Per-resource shared state.
@@ -728,7 +733,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     };
     let (
         ResolvedResource {
-            spec: resolved_spec,
+            spec: mut resolved_spec,
             outputs: _,
         },
         resolved_kind,
@@ -796,6 +801,35 @@ async fn start_one<R: ResourceRuntime + 'static>(
         let mut guard = lock_ignoring_poison(&handle.started_at);
         *guard = Some(SystemTime::now());
     }
+
+    // A fork asked the daemon for free host ports, so the real ones exist only
+    // now. They are read back before anything is published or handed to a
+    // dependant, and replace the zeros of the spec: an address built from a
+    // zero, or from the declared port of the primary, would point nowhere or at
+    // the wrong instance. The primary publishes what it declared and reads
+    // nothing. Read right after the start rather than after the health wait:
+    // the addresses below are published before it, and a binding is there as
+    // soon as the container runs.
+    let published = if scope.remaps_host_ports() {
+        match read_back_host_ports(runtime.as_ref(), &id, &name, &mut resolved_spec).await {
+            Ok(published) => published,
+            Err(source) => {
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: source.to_string(),
+                });
+                let _ = event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: name.clone(),
+                    error: source.to_string(),
+                });
+                return Err(LifecycleError::Start {
+                    resource: name,
+                    source,
+                });
+            }
+        }
+    } else {
+        Vec::new()
+    };
     *lock_ignoring_poison(&handle.addresses) = published_addresses(&resolved_spec, bind_address);
     let _ = handle.status_tx.send(NodeStatus::Running);
     let _ = event_tx.send(LifecycleEvent::ResourceStarted {
@@ -819,6 +853,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
             let _ = handle.outputs_tx.send(Some(ResolvedDependency {
                 kind: resolved_kind,
                 scope: scope.clone(),
+                published,
             }));
             let _ = handle.status_tx.send(NodeStatus::Healthy);
             let _ = event_tx.send(LifecycleEvent::ResourceHealthy { name: name.clone() });
@@ -876,6 +911,45 @@ async fn start_one<R: ResourceRuntime + 'static>(
     }
 }
 
+/// Reads the host ports the daemon bound for a fork's container and writes
+/// them into `spec`, in place of the zeros it was started with.
+///
+/// Returns the resulting bindings, which a consumer renders its references
+/// from. A spec that is not a container, or declares no port, has nothing to
+/// read and returns no binding.
+///
+/// # Errors
+///
+/// Returns the runtime's error when the ports cannot be read, and
+/// [`RuntimeError::MissingPublishedPort`] naming `resource` and the container
+/// port when the daemon reports no usable host port for a declared one: a zero
+/// would be propagated into every address built from it.
+async fn read_back_host_ports<R: ResourceRuntime>(
+    runtime: &R,
+    id: &ResourceId,
+    resource: &str,
+    spec: &mut ResourceSpec,
+) -> Result<Vec<PortBinding>, RuntimeError> {
+    let ResourceSpec::Container(container) = spec else {
+        return Ok(Vec::new());
+    };
+    if container.ports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let published = runtime.published_ports(id).await?;
+    for binding in &mut container.ports {
+        let real = published
+            .iter()
+            .find(|port| port.container_port == binding.container_port && port.host_port != 0)
+            .ok_or_else(|| RuntimeError::MissingPublishedPort {
+                resource: resource.to_owned(),
+                container_port: binding.container_port,
+            })?;
+        binding.host_port = real.host_port;
+    }
+    Ok(container.ports.clone())
+}
+
 /// Resolve every interpolatable field of `resource` against `dep_outputs`
 /// and the ambient environment, lower the resolved resource to its
 /// [`ContainerSpec`] and outputs, then inject the `LSH_<DEP>_<PROPERTY>`
@@ -912,8 +986,14 @@ fn interpolate_lower_and_inject(
 
     let mut dep_outputs: HashMap<String, ResourceOutputs> = HashMap::new();
     for (dep_name, dependency) in dep_resources {
-        let outputs = outputs_for_consumer(&dependency.scope, dep_name, &dependency.kind, consumer)
-            .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
+        let outputs = outputs_for_consumer_with_published(
+            &dependency.scope,
+            dep_name,
+            &dependency.kind,
+            consumer,
+            &dependency.published,
+        )
+        .map_err(|error| format!("`{name}` cannot reach `{dep_name}`: {error}"))?;
         dep_outputs.insert(dep_name.clone(), outputs);
     }
 

@@ -120,6 +120,16 @@ pub enum RuntimeError {
         source: bollard::errors::Error,
     },
 
+    /// A fork published no host port for a container port it declares, so a
+    /// dependant has no real address to reach it on.
+    #[error("`{resource}` published no host port for container port {container_port}")]
+    MissingPublishedPort {
+        /// Resource that was started.
+        resource: String,
+        /// Container port for which no host port was found.
+        container_port: u16,
+    },
+
     /// The container does not exist on the daemon.
     #[error("container `{0}` not found")]
     NotFound(String),

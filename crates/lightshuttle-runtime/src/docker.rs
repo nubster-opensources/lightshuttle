@@ -67,7 +67,8 @@ use crate::instance_sweep::InstanceInventory;
 use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
 use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
-    ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
+    ContainerStatus, LogChunk, LogChunkStream, LogStream, PublishedPort, ResourceId,
+    ResourceRuntime,
 };
 use lightshuttle_spec::{
     Argument, HealthcheckSpec, ImageSource, InstanceScope, LABEL_INSTANCE, PortBinding,
@@ -427,6 +428,28 @@ impl ResourceRuntime for DockerRuntime {
 
     async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr> {
         self.bind_address_for(scope).await
+    }
+
+    async fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        let info = self
+            .client
+            .inspect_container(id.as_str(), None)
+            .await
+            .map_err(|e| match e {
+                bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                } => RuntimeError::NotFound(id.to_string()),
+                other => RuntimeError::Inspect {
+                    id: id.to_string(),
+                    source: other,
+                },
+            })?;
+        Ok(info
+            .network_settings
+            .as_ref()
+            .and_then(|settings| settings.ports.as_ref())
+            .map(crate::published_ports::published_tcp_ports)
+            .unwrap_or_default())
     }
 
     async fn start(&self, spec: &ResourceSpec) -> Result<ResourceId> {
