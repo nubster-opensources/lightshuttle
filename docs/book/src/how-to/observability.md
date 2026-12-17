@@ -52,12 +52,12 @@ adds three standard OpenTelemetry variables:
 
 | Variable | Value |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://<project>_lightshuttle_otel:4317` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://lightshuttle_otel:4317` |
 | `OTEL_SERVICE_NAME` | the resource name |
 | `OTEL_RESOURCE_ATTRIBUTES` | `service.name=<resource>,deployment.environment=local` |
 
 A native `process` gets the same three variables, with one difference: it
-does not sit on the project network, so the project DNS name is not
+does not sit on the project network, so the collector's network name is not
 resolvable from it. Its `OTEL_EXPORTER_OTLP_ENDPOINT` is
 `http://127.0.0.1:4317`, the loopback address on which the collector
 publishes its OTLP port.

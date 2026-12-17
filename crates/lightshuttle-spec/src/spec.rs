@@ -491,6 +491,8 @@ pub struct HealthcheckSpec {
 ///
 /// // Container name follows the `<project>_<resource>` convention.
 /// assert_eq!(resolved.spec.name(), "acme_db");
+/// // Dependants reach it by its resource name, the network alias.
+/// assert_eq!(resolved.outputs["host"], "db");
 /// // A connection URL is always present for postgres.
 /// assert!(resolved.outputs["url"].starts_with("postgres://"));
 /// ```
@@ -499,17 +501,22 @@ pub fn from_resource(
     resource_name: &str,
     kind: &ResourceKind,
 ) -> Result<ResolvedResource> {
-    let name = format!("{project}_{resource_name}");
-    resolve(project, resource_name, kind, &name, PortView::Container)
+    resolve(
+        project,
+        resource_name,
+        kind,
+        resource_name,
+        PortView::Container,
+    )
 }
 
 /// Resolves a resource as [`from_resource`] does, with `host` (and every
 /// output built from it, such as `url`) set to `service_host` instead of
-/// the runtime container name.
+/// the resource name.
 ///
 /// The export pipeline calls this instead of [`from_resource`] because the
-/// hostname a deployment target reaches a service through is never the
-/// Docker container name: Compose indexes services by their manifest name,
+/// hostname a deployment target reaches a service through is not always the
+/// resource name: Compose indexes services by their manifest name,
 /// Kubernetes and Helm by a generated DNS name.
 ///
 /// # Errors
@@ -568,7 +575,8 @@ impl PortView {
 /// `output_host` is the value surfaced in the `host` output (and folded into
 /// any output derived from it, such as `url`). The container name (used for
 /// [`ContainerSpec::name`], the actual runtime container) is always
-/// `<project>_<resource_name>` regardless of `output_host`: only the
+/// `<project>_<resource_name>` regardless of `output_host`, which no longer
+/// serves as a host name (the network alias does): only the
 /// dependent-facing outputs change with the deployment target. `port_view`
 /// only matters to managed resources: it picks which of their two ports the
 /// address outputs name.

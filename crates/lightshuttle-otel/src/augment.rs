@@ -110,10 +110,9 @@ pub fn augment_manifest(manifest: &mut Manifest, config: &CollectorConfig) {
 }
 
 fn inject_into_resources(manifest: &mut Manifest, config: &CollectorConfig) {
-    let project = manifest.project.name.as_str();
     let endpoint = format!(
         "http://{host}:{port}",
-        host = config.hostname(project),
+        host = config.hostname(),
         port = config.otlp_grpc_port,
     );
     // The collector publishes its OTLP ports on the host loopback, under the

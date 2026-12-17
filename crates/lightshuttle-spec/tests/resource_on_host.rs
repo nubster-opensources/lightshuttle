@@ -133,10 +133,11 @@ fn redis_outputs_other_than_host_and_url_are_unchanged() {
 }
 
 #[test]
-fn from_resource_is_unchanged_host_stays_the_runtime_container_name() {
+fn from_resource_host_is_the_resource_alias() {
     let yaml = postgres_stack("s3cret");
     let runtime = resolve(&yaml, "db");
-    assert_eq!(runtime.outputs["host"], "shop_db");
+    assert_eq!(runtime.outputs["host"], "db");
+    assert_eq!(runtime.spec.name(), "shop_db");
 }
 
 #[test]

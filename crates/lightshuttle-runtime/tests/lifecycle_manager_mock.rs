@@ -294,7 +294,7 @@ resources:
         "DATABASE_URL should be resolved to a real url, got `{url}`"
     );
     assert!(
-        url.contains("@app_api_db:5432/api_db"),
+        url.contains("@api_db:5432/api_db"),
         "DATABASE_URL should point at the db host/db, got `{url}`"
     );
 }
@@ -328,7 +328,7 @@ resources:
 
     assert_eq!(
         api_spec.env.get("LSH_API_DB_HOST").map(String::as_str),
-        Some("app_api_db")
+        Some("api_db")
     );
     assert_eq!(
         api_spec.env.get("LSH_API_DB_PORT").map(String::as_str),

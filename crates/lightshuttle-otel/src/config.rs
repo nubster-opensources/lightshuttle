@@ -67,9 +67,9 @@ impl CollectorConfig {
         }
     }
 
-    /// Compute the in-network hostname the collector will advertise.
+    /// The in-network hostname the collector advertises: its network alias,
+    /// the same for every instance of a project.
     ///
-    /// Follows the LightShuttle `<project>_<resource>` container naming convention.
     /// This hostname is used when injecting `OTEL_EXPORTER_OTLP_ENDPOINT` into dependents.
     ///
     /// # Example
@@ -78,11 +78,11 @@ impl CollectorConfig {
     /// use lightshuttle_otel::CollectorConfig;
     ///
     /// let config = CollectorConfig::defaults();
-    /// assert_eq!(config.hostname("demo"), "demo_lightshuttle_otel");
+    /// assert_eq!(config.hostname(), "lightshuttle_otel");
     /// ```
     #[must_use]
-    pub fn hostname(&self, project: &str) -> String {
-        format!("{project}_{SYNTHETIC_RESOURCE_NAME}")
+    pub fn hostname(&self) -> &'static str {
+        SYNTHETIC_RESOURCE_NAME
     }
 
     /// Materialize into a [`ContainerSpec`] runnable by [`lightshuttle_runtime`].
@@ -158,9 +158,9 @@ mod tests {
     }
 
     #[test]
-    fn hostname_is_project_prefixed() {
+    fn hostname_is_the_collector_alias() {
         let cfg = CollectorConfig::defaults();
-        assert_eq!(cfg.hostname("demo"), "demo_lightshuttle_otel");
+        assert_eq!(cfg.hostname(), "lightshuttle_otel");
     }
 
     #[test]

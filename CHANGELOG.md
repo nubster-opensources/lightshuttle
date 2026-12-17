@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Added
 - _Items in flight will be listed here until the next release._
 
+### Fixed
+- The `host` output of a container resource is its resource name, as documented, instead of the container name (`db` instead of `<project>_db`), and so is the host of every `url` built from it. The OpenTelemetry collector endpoint injected into containers is `http://lightshuttle_otel:4317`. Connections behave the same, since every container already carries its resource name as a network alias; a script that compares the literal host string has to follow. The container name is unchanged.
+
 ## [0.6.1] - 2026-12-16
 
 ### Changed

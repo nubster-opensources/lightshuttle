@@ -69,13 +69,13 @@ fn postgres_exposes_outputs() {
     let resolved = from_resource("app", "api_db", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
-    assert_eq!(outputs.get("host").map(String::as_str), Some("app_api_db"));
+    assert_eq!(outputs.get("host").map(String::as_str), Some("api_db"));
     assert_eq!(outputs.get("port").map(String::as_str), Some("5432"));
     assert_eq!(outputs.get("user").map(String::as_str), Some("postgres"));
     assert_eq!(outputs.get("database").map(String::as_str), Some("api_db"));
     let url = outputs.get("url").expect("url exposed");
     assert!(url.starts_with("postgres://postgres:"));
-    assert!(url.ends_with("@app_api_db:5432/api_db"));
+    assert!(url.ends_with("@api_db:5432/api_db"));
 }
 
 /// The redis password must never sit as plain text inside the container
@@ -128,12 +128,12 @@ fn redis_exposes_outputs() {
     let resolved = from_resource("app", "cache", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
-    assert_eq!(outputs.get("host").map(String::as_str), Some("app_cache"));
+    assert_eq!(outputs.get("host").map(String::as_str), Some("cache"));
     assert_eq!(outputs.get("port").map(String::as_str), Some("6379"));
     assert_eq!(outputs.get("password").map(String::as_str), Some("s3cret"));
     assert_eq!(
         outputs.get("url").map(String::as_str),
-        Some("redis://:s3cret@app_cache:6379")
+        Some("redis://:s3cret@cache:6379")
     );
 }
 
@@ -173,7 +173,7 @@ fn container_exposes_host_and_ports() {
     let resolved = from_resource("app", "api", kind).expect("spec built");
     let outputs = &resolved.outputs;
 
-    assert_eq!(outputs.get("host").map(String::as_str), Some("app_api"));
+    assert_eq!(outputs.get("host").map(String::as_str), Some("api"));
     // Ports are comma-separated container-side numbers.
     let ports = outputs.get("ports").expect("ports exposed");
     assert!(ports.split(',').any(|p| p == "8080"));
