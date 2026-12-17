@@ -115,7 +115,10 @@ async fn postgres_data_survives_down_and_up() {
         .stop(&id, Duration::from_secs(5))
         .await
         .expect("stop");
-    runtime.remove(&container).await.expect("down");
+    runtime
+        .remove(&container, &InstanceScope::primary(&project))
+        .await
+        .expect("down");
 
     runtime
         .start(&spec_of(&project, yaml))
@@ -163,7 +166,10 @@ async fn up_and_down_cycles_leave_no_dangling_volume() {
             .stop(&id, Duration::from_secs(5))
             .await
             .expect("stop");
-        runtime.remove(&container).await.expect("down");
+        runtime
+            .remove(&container, &InstanceScope::primary(&project))
+            .await
+            .expect("down");
     }
     for name in &anonymous {
         assert!(
@@ -195,7 +201,10 @@ async fn redis_data_survives_down_and_up() {
         .stop(&id, Duration::from_secs(5))
         .await
         .expect("stop");
-    runtime.remove(&container).await.expect("down");
+    runtime
+        .remove(&container, &InstanceScope::primary(&project))
+        .await
+        .expect("down");
 
     runtime
         .start(&spec_of(&project, yaml))

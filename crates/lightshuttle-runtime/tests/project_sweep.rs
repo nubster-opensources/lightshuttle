@@ -18,7 +18,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use lightshuttle_runtime::{
-    ContainerStatus, LogChunkStream, ManagedContainer, ProjectInventory, ResourceId,
+    ContainerStatus, InstanceScope, LogChunkStream, ManagedContainer, ProjectInventory, ResourceId,
     ResourceRuntime, Result, RuntimeError, SweepFailure, SweepPolicy, sweep_project,
     sweep_project_observed,
 };
@@ -143,7 +143,7 @@ impl ScriptedRuntime {
         self
     }
 
-    /// Configures `teardown_project_network` to fail unconditionally,
+    /// Configures `teardown_instance_network` to fail unconditionally,
     /// modelling a network the daemon refuses to remove for a reason
     /// unrelated to dangling containers.
     fn always_fail_network_teardown(self) -> Self {
@@ -151,7 +151,7 @@ impl ScriptedRuntime {
         self
     }
 
-    /// Configures `teardown_project_network` to fail its first `times` calls
+    /// Configures `teardown_instance_network` to fail its first `times` calls
     /// then behave normally, modelling a daemon that is briefly busy
     /// releasing the last endpoint.
     fn fail_network_teardown_times(self, times: u32) -> Self {
@@ -201,7 +201,7 @@ impl ScriptedRuntime {
         self.lock().list_calls
     }
 
-    /// Number of times `teardown_project_network` was called.
+    /// Number of times `teardown_instance_network` was called.
     fn network_teardown_calls(&self) -> u32 {
         self.lock().network_teardown_calls
     }
@@ -254,7 +254,7 @@ impl ResourceRuntime for ScriptedRuntime {
         std::future::pending().await
     }
 
-    async fn remove(&self, name: &str) -> Result<()> {
+    async fn remove(&self, name: &str, _scope: &InstanceScope) -> Result<()> {
         let mut state = self.lock();
         let Some(position) = state
             .containers
@@ -293,13 +293,13 @@ impl ResourceRuntime for ScriptedRuntime {
         Err(scripted_error("logs is not used by sweep_project"))
     }
 
-    async fn ensure_project_network(&self, _project: &str) -> Result<()> {
+    async fn ensure_instance_network(&self, _scope: &InstanceScope) -> Result<()> {
         Err(scripted_error(
-            "ensure_project_network is not used by sweep_project",
+            "ensure_instance_network is not used by sweep_project",
         ))
     }
 
-    async fn teardown_project_network(&self, _project: &str) -> Result<()> {
+    async fn teardown_instance_network(&self, _scope: &InstanceScope) -> Result<()> {
         let mut state = self.lock();
         state.network_teardown_calls += 1;
         if state.always_fail_network_teardown {
@@ -320,7 +320,7 @@ impl ResourceRuntime for ScriptedRuntime {
         }
     }
 
-    async fn process_bind_address(&self, _project: &str) -> Result<IpAddr> {
+    async fn process_bind_address(&self, _scope: &InstanceScope) -> Result<IpAddr> {
         unimplemented!("not used by this test")
     }
 }

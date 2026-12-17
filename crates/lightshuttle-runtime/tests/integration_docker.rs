@@ -110,24 +110,25 @@ async fn builds_and_runs_a_dockerfile_resource() {
 #[ignore = "requires a running Docker daemon"]
 async fn project_network_lifecycle_is_idempotent() {
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
+    let network_scope = InstanceScope::primary("it-net-test");
 
     runtime
-        .ensure_project_network("it-net-test")
+        .ensure_instance_network(&network_scope)
         .await
         .expect("network created on first call");
 
     runtime
-        .ensure_project_network("it-net-test")
+        .ensure_instance_network(&network_scope)
         .await
         .expect("ensure is idempotent");
 
     runtime
-        .teardown_project_network("it-net-test")
+        .teardown_instance_network(&network_scope)
         .await
         .expect("network removed");
 
     runtime
-        .teardown_project_network("it-net-test")
+        .teardown_instance_network(&network_scope)
         .await
         .expect("teardown is idempotent");
 }
@@ -251,7 +252,13 @@ async fn docker_wait_exit_reports_code() {
         .expect("the exit is reported");
 
     assert_eq!(code, Some(3));
-    runtime.remove("lightshuttle_it_wait_exit").await.ok();
+    runtime
+        .remove(
+            "lightshuttle_it_wait_exit",
+            &InstanceScope::primary("lightshuttle_it"),
+        )
+        .await
+        .ok();
 }
 
 fn build_resource(name: &str, context: &std::path::Path, dockerfile: &str) -> ResourceSpec {

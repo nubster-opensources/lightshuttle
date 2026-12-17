@@ -42,7 +42,7 @@ async fn leave_a_managed_volume(runtime: &DockerRuntime, project: &str, port: u1
         .spec;
     runtime.start(&spec).await.expect("up");
     runtime
-        .remove(&format!("{project}_db"))
+        .remove(&format!("{project}_db"), &InstanceScope::primary(project))
         .await
         .expect("down");
 }

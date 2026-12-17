@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use std::sync::OnceLock;
 
-use lightshuttle_spec::ResourceSpec;
+use lightshuttle_spec::{InstanceScope, ResourceSpec};
 
 use crate::docker::{DockerRuntime, ManagedContainer};
 use crate::error::{Result, RuntimeError};
@@ -142,9 +142,7 @@ impl ResourceRuntime for HostRuntime {
         match spec {
             ResourceSpec::Container(_) => self.docker()?.start(spec).await,
             ResourceSpec::Process(process) => {
-                let bind_address = self
-                    .process_bind_address(&process.scope().effective_name())
-                    .await?;
+                let bind_address = self.process_bind_address(process.scope()).await?;
                 self.processes.start(process, bind_address).await
             }
         }
@@ -157,7 +155,7 @@ impl ResourceRuntime for HostRuntime {
         self.docker()?.stop(id, grace).await
     }
 
-    async fn remove(&self, name: &str) -> Result<()> {
+    async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<()> {
         // A process leaves nothing behind to remove: no image, no writable
         // layer, no daemon record. Stopping it already dropped its registry
         // entry, so removal is the identity here rather than an error.
@@ -169,7 +167,7 @@ impl ResourceRuntime for HostRuntime {
         // removal. A container started right after would fail by itself, and
         // loudly, on the same missing daemon.
         let result = match self.docker() {
-            Ok(docker) => docker.remove(name).await,
+            Ok(docker) => docker.remove(name, scope).await,
             Err(error) => Err(error),
         };
         match result {
@@ -221,14 +219,14 @@ impl ResourceRuntime for HostRuntime {
         self.docker()?.logs(id, follow).await
     }
 
-    async fn ensure_project_network(&self, project: &str) -> Result<()> {
+    async fn ensure_instance_network(&self, scope: &InstanceScope) -> Result<()> {
         // Reaching this means a caller decided the project holds a container,
         // which is the only reason to want a network. The daemon is therefore a
         // real need here, and its absence is a real error.
-        self.docker()?.ensure_project_network(project).await
+        self.docker()?.ensure_instance_network(scope).await
     }
 
-    async fn teardown_project_network(&self, project: &str) -> Result<()> {
+    async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<()> {
         // Only a network this supervisor could have created is torn down. If
         // the daemon was never reached in this process's lifetime, no container
         // was ever started from here and no network was ever created, so there
@@ -237,10 +235,10 @@ impl ResourceRuntime for HostRuntime {
         if self.docker.get().is_none() {
             return Ok(());
         }
-        self.docker()?.teardown_project_network(project).await
+        self.docker()?.teardown_instance_network(scope).await
     }
 
-    async fn process_bind_address(&self, project: &str) -> Result<IpAddr> {
+    async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr> {
         // Asked for every process start, including in a project that holds no
         // container and therefore may run on a machine with no daemon at all.
         // An unreachable daemon means no container is asking, so the loopback
@@ -255,7 +253,7 @@ impl ResourceRuntime for HostRuntime {
         // both when connecting fails and when the connection is lazy and only
         // the first request fails. Any other error stays an error.
         let result = match self.docker() {
-            Ok(docker) => docker.process_bind_address(project).await,
+            Ok(docker) => docker.process_bind_address(scope).await,
             Err(error) => Err(error),
         };
         match result {

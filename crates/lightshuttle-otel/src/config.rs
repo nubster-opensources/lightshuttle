@@ -100,14 +100,15 @@ impl CollectorConfig {
     ///
     /// ```
     /// use lightshuttle_otel::CollectorConfig;
+    /// use lightshuttle_runtime::InstanceScope;
     ///
     /// let config = CollectorConfig::defaults();
-    /// let spec = config.to_container_spec("myapp");
+    /// let spec = config.to_container_spec(&InstanceScope::primary("myapp"));
     /// assert_eq!(spec.name, "myapp_lightshuttle_otel");
     /// assert_eq!(spec.ports.len(), 2);
     /// ```
     #[must_use]
-    pub fn to_container_spec(&self, project: &str) -> ContainerSpec {
+    pub fn to_container_spec(&self, scope: &InstanceScope) -> ContainerSpec {
         // No Docker healthcheck. The previous `... || exit 0` probe
         // always reported healthy and masked a crashed collector. The
         // collector image runs `--config=builtin:default-config`,
@@ -117,8 +118,8 @@ impl CollectorConfig {
         // observes a stopped container and fails rather than passing
         // a dead collector off as healthy.
         let mut spec = ContainerSpec::new(
-            format!("{project}_{SYNTHETIC_RESOURCE_NAME}"),
-            InstanceScope::primary(project),
+            scope.container_name(SYNTHETIC_RESOURCE_NAME),
+            scope.clone(),
             SYNTHETIC_RESOURCE_NAME.to_owned(),
             ImageSource::Pull(self.image.clone()),
         );
@@ -167,7 +168,7 @@ mod tests {
     #[test]
     fn to_container_spec_publishes_both_otlp_ports() {
         let cfg = CollectorConfig::defaults();
-        let spec = cfg.to_container_spec("demo");
+        let spec = cfg.to_container_spec(&InstanceScope::primary("demo"));
 
         assert_eq!(spec.name, "demo_lightshuttle_otel");
         assert_eq!(spec.scope().effective_name(), "demo");
@@ -176,5 +177,16 @@ mod tests {
         let host_ports: Vec<u16> = spec.ports.iter().map(|p| p.host_port).collect();
         assert!(host_ports.contains(&4317));
         assert!(host_ports.contains(&4318));
+    }
+
+    #[test]
+    fn a_fork_collector_is_named_and_scoped_by_its_instance() {
+        let key = lightshuttle_runtime::InstanceKey::parse("k").expect("a valid key");
+        let scope = InstanceScope::keyed("demo", key, std::path::PathBuf::from("/work/tree"));
+
+        let spec = CollectorConfig::defaults().to_container_spec(&scope);
+
+        assert_eq!(spec.name, "demo.k_lightshuttle_otel");
+        assert_eq!(spec.scope().effective_name(), "demo.k");
     }
 }

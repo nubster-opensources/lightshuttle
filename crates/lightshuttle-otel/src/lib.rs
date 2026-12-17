@@ -36,6 +36,7 @@
 //! ```rust,no_run
 //! use lightshuttle_otel::{CollectorConfig, augment_manifest, init_orchestrator_tracer};
 //! use lightshuttle_manifest::Manifest;
+//! use lightshuttle_runtime::InstanceScope;
 //!
 //! # fn run() -> anyhow::Result<()> {
 //! let manifest_yaml = "project:\n  name: demo\nresources:\n  db:\n    postgres:\n      version: \"16\"\n";
@@ -43,7 +44,7 @@
 //! let collector = CollectorConfig::defaults();
 //! augment_manifest(&mut manifest, &collector);
 //!
-//! let container_spec = collector.to_container_spec(manifest.project.name.as_str());
+//! let container_spec = collector.to_container_spec(&InstanceScope::primary(manifest.project.name.as_str()));
 //! // Start container_spec with lightshuttle_runtime...
 //!
 //! let _guard = init_orchestrator_tracer(

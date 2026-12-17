@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 use crate::docker::ManagedContainer;
 use crate::error::{Result, RuntimeError};
 use crate::runtime::ResourceRuntime;
+use lightshuttle_spec::InstanceScope;
 
 /// Default upper bound on the number of sweep passes.
 const DEFAULT_MAX_PASSES: NonZeroU32 = NonZeroU32::MIN.saturating_add(4);
@@ -199,6 +200,9 @@ where
     R: ResourceRuntime + ProjectInventory,
     F: FnMut(&SweepPassOutcome<'_>),
 {
+    // `down` sweeps the primary instance only: a fork has its own scope, and
+    // the ownership guard on `remove` keeps this sweep off it.
+    let scope = InstanceScope::primary(project);
     let max_passes = policy.max_passes.get();
     let mut report = SweepReport::default();
     let mut passes = 0_u32;
@@ -223,7 +227,7 @@ where
         };
 
         if listing.is_empty() {
-            match runtime.teardown_project_network(project).await {
+            match runtime.teardown_instance_network(&scope).await {
                 Ok(()) => {
                     info!(project, passes, "project network reclaimed");
                     notify_pass(&mut on_pass, passes, &report, mark);
@@ -245,10 +249,10 @@ where
             }
         }
 
-        stop_and_remove_pass(runtime, &listing, policy.grace, &mut report).await;
+        stop_and_remove_pass(runtime, &scope, &listing, policy.grace, &mut report).await;
 
         if passes == max_passes {
-            report_remaining_state(runtime, project, &mut report).await;
+            report_remaining_state(runtime, &scope, &mut report).await;
             notify_pass(&mut on_pass, passes, &report, mark);
             break;
         }
@@ -297,6 +301,7 @@ where
 /// [`SweepFailure`] per failing step without aborting the rest of the pass.
 async fn stop_and_remove_pass<R>(
     runtime: &R,
+    scope: &InstanceScope,
     listing: &[ManagedContainer],
     grace: Duration,
     report: &mut SweepReport,
@@ -312,7 +317,7 @@ async fn stop_and_remove_pass<R>(
             }),
         }
 
-        match runtime.remove(container.id.as_str()).await {
+        match runtime.remove(container.id.as_str(), scope).await {
             Ok(()) => report.removed_resources.push(container.resource.clone()),
             Err(source) => report.failures.push(SweepFailure::Remove {
                 resource: container.resource.clone(),
@@ -325,13 +330,13 @@ async fn stop_and_remove_pass<R>(
 /// Reports what is still left once the pass budget is exhausted: one extra
 /// listing (not counted as a pass) tells whether containers remain or the
 /// network can still be reclaimed.
-async fn report_remaining_state<R>(runtime: &R, project: &str, report: &mut SweepReport)
+async fn report_remaining_state<R>(runtime: &R, scope: &InstanceScope, report: &mut SweepReport)
 where
     R: ResourceRuntime + ProjectInventory,
 {
-    match runtime.list_managed(project).await {
+    match runtime.list_managed(&scope.effective_name()).await {
         Ok(remaining) if remaining.is_empty() => {
-            if let Err(source) = runtime.teardown_project_network(project).await {
+            if let Err(source) = runtime.teardown_instance_network(scope).await {
                 report
                     .failures
                     .push(SweepFailure::NetworkTeardown { source });

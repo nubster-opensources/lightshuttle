@@ -12,11 +12,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lightshuttle_runtime::{
-    DockerRuntime, LABEL_PROJECT, LABEL_RESOURCE, ResourceRuntime, RuntimeError, SweepPolicy,
-    sweep_project,
+    DockerRuntime, InstanceScope, LABEL_PROJECT, LABEL_RESOURCE, ResourceRuntime, RuntimeError,
+    SweepPolicy, sweep_project,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// The scope every removal in this file is asked on.
+fn scope() -> InstanceScope {
+    InstanceScope::primary("demo")
+}
 
 type Handler = Arc<dyn Fn(&str, &str) -> (u16, String) + Send + Sync>;
 
@@ -83,7 +88,7 @@ fn runtime_against(address: SocketAddr) -> DockerRuntime {
 #[tokio::test]
 async fn remove_succeeds_when_the_daemon_answers_409() {
     let runtime = runtime_against(fake_daemon_answering(409).await);
-    let outcome = runtime.remove("lightshuttle_otel").await;
+    let outcome = runtime.remove("lightshuttle_otel", &scope()).await;
     assert!(
         outcome.is_ok(),
         "409 means already being removed: {outcome:?}"
@@ -93,14 +98,14 @@ async fn remove_succeeds_when_the_daemon_answers_409() {
 #[tokio::test]
 async fn remove_succeeds_when_the_daemon_answers_404() {
     let runtime = runtime_against(fake_daemon_answering(404).await);
-    let outcome = runtime.remove("lightshuttle_otel").await;
+    let outcome = runtime.remove("lightshuttle_otel", &scope()).await;
     assert!(outcome.is_ok(), "404 means already gone: {outcome:?}");
 }
 
 #[tokio::test]
 async fn remove_still_fails_when_the_daemon_answers_500() {
     let runtime = runtime_against(fake_daemon_answering(500).await);
-    match runtime.remove("lightshuttle_otel").await {
+    match runtime.remove("lightshuttle_otel", &scope()).await {
         Err(RuntimeError::Remove { name, .. }) => assert_eq!(name, "lightshuttle_otel"),
         other => panic!("expected RuntimeError::Remove, got {other:?}"),
     }
@@ -149,7 +154,7 @@ async fn a_network_still_present_is_not_treated_as_removed() {
         _ => (404, message_body("no such object")),
     });
     let runtime = runtime_against(fake_daemon_routing(handler).await);
-    let outcome = runtime.teardown_project_network("demo").await;
+    let outcome = runtime.teardown_instance_network(&scope()).await;
     assert!(
         matches!(outcome, Err(RuntimeError::NetworkRemove { .. })),
         "a network that still exists is a failure: {outcome:?}"

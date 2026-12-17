@@ -56,6 +56,18 @@ pub enum RuntimeError {
         source: bollard::errors::Error,
     },
 
+    /// A container carries the requested name but belongs to another
+    /// instance, so it was left untouched.
+    #[error(
+        "container `{name}` belongs to `{owner}`; stop that instance or pick another key with `--instance`"
+    )]
+    NotOwned {
+        /// Name of the container that was refused.
+        name: String,
+        /// Effective name of the instance that owns it, read from its label.
+        owner: String,
+    },
+
     /// The runtime refused to remove a container.
     #[error("failed to remove container `{name}`")]
     Remove {

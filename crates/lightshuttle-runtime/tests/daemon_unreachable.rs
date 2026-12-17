@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::testkit::host_runtime_with_unreachable_daemon;
-use lightshuttle_runtime::{LifecycleManager, LifecyclePlan, ResourceRuntime};
+use lightshuttle_runtime::{InstanceScope, LifecycleManager, LifecyclePlan, ResourceRuntime};
 
 #[cfg(unix)]
 const LONG_RUNNING_COMMAND: &str = r#"["sh", "-c", "sleep 30"]"#;
@@ -48,7 +48,7 @@ async fn the_bind_address_is_the_loopback_when_the_daemon_is_unreachable() {
     let runtime = host_runtime_with_unreachable_daemon(tmp.path()).expect("runtime is built");
 
     let address = runtime
-        .process_bind_address("nodaemon")
+        .process_bind_address(&InstanceScope::primary("nodaemon"))
         .await
         .expect("an unreachable daemon is not an error for the bind address");
 

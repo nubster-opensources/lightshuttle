@@ -58,7 +58,7 @@ use crate::error::RuntimeError;
 use crate::host_runtime::HostRuntime;
 use crate::runtime::{ContainerStatus, LogChunk, LogChunkStream, ResourceId, ResourceRuntime};
 use crate::sync::lock_ignoring_poison;
-use lightshuttle_spec::{ContainerSpec, ProcessSpec, ResourceSpec};
+use lightshuttle_spec::{ContainerSpec, InstanceScope, ProcessSpec, ResourceSpec};
 
 /// In-memory [`ResourceRuntime`] for tests.
 ///
@@ -509,7 +509,7 @@ impl ResourceRuntime for MockRuntime {
         Ok(())
     }
 
-    async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
+    async fn remove(&self, name: &str, _scope: &InstanceScope) -> Result<(), RuntimeError> {
         let removed = lock_ignoring_poison(&self.state)
             .remove(&format!("mock-{name}"))
             .is_some();
@@ -587,17 +587,17 @@ impl ResourceRuntime for MockRuntime {
         Ok(empty)
     }
 
-    async fn ensure_project_network(&self, project: &str) -> Result<(), RuntimeError> {
-        lock_ignoring_poison(&self.ensured_networks).push(project.to_owned());
+    async fn ensure_instance_network(&self, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.ensured_networks).push(scope.effective_name());
         Ok(())
     }
 
-    async fn teardown_project_network(&self, project: &str) -> Result<(), RuntimeError> {
-        lock_ignoring_poison(&self.torn_down_networks).push(project.to_owned());
+    async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<(), RuntimeError> {
+        lock_ignoring_poison(&self.torn_down_networks).push(scope.effective_name());
         Ok(())
     }
 
-    async fn process_bind_address(&self, project: &str) -> Result<IpAddr, RuntimeError> {
+    async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr, RuntimeError> {
         // The table of the process networking design, made answerable without a
         // daemon. Docker Desktop proxies the host loopback into every container
         // itself, so it answers loopback whatever the project holds. A Linux
@@ -605,7 +605,7 @@ impl ResourceRuntime for MockRuntime {
         // project gateway, and that gateway is only worth binding when a
         // container exists to use it.
         if let DaemonKind::Linux { gateway } = self.simulated_daemon()
-            && self.project_holds_a_container(project)
+            && self.project_holds_a_container(&scope.effective_name())
         {
             return Ok(gateway);
         }

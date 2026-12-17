@@ -94,12 +94,8 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         // Containers that failed to stop may still hold endpoints, causing the
         // daemon to reject the request: log the failure and continue so callers
         // always see the primary stop errors, not a secondary network error.
-        if let Some(project) = self
-            .plan
-            .nodes()
-            .first()
-            .map(|node| node.scope.effective_name())
-            && let Err(e) = self.runtime.teardown_project_network(&project).await
+        if let Some(scope) = self.plan.nodes().first().map(|node| &node.scope)
+            && let Err(e) = self.runtime.teardown_instance_network(scope).await
         {
             warn!(error = %e, "could not remove project network");
         }
@@ -258,7 +254,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         let remove_span = info_span!("remove", resource = %node.name);
         let removal = self
             .runtime
-            .remove(&node.container_name())
+            .remove(&node.container_name(), &node.scope)
             .instrument(remove_span)
             .await;
         let is_removed = removal.is_ok();
@@ -319,7 +315,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         ) else {
             return;
         };
-        let _ = self.runtime.remove(&node.container_name()).await;
+        let _ = self
+            .runtime
+            .remove(&node.container_name(), &node.scope)
+            .await;
         *lock_ignoring_poison(&handle.container_id) = None;
         self.publish_stopped(handle, name, false);
     }
@@ -341,7 +340,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         if let Some(id) = id {
             let _ = self.runtime.stop(&id, Duration::ZERO).await;
         }
-        let _ = self.runtime.remove(&node.container_name()).await;
+        let _ = self
+            .runtime
+            .remove(&node.container_name(), &node.scope)
+            .await;
         *lock_ignoring_poison(&handle.container_id) = None;
         if has_failed {
             handle.withdraw_published();

@@ -309,12 +309,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// started would give a process that the plan happens to start first the
     /// loopback, and no container could then reach it.
     async fn ensure_network_if_the_project_holds_a_container(&self) -> Result<(), LifecycleError> {
-        let Some(project) = self
-            .plan
-            .nodes()
-            .first()
-            .map(|node| node.scope.effective_name())
-        else {
+        let Some(scope) = self.plan.nodes().first().map(|node| node.scope.clone()) else {
             return Ok(());
         };
         if self.plan.nodes().iter().all(|node| node.kind == "process") {
@@ -322,10 +317,10 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         }
 
         self.runtime
-            .ensure_project_network(&project)
+            .ensure_instance_network(&scope)
             .await
             .map_err(|source| LifecycleError::Start {
-                resource: project,
+                resource: scope.effective_name(),
                 source,
             })
     }
@@ -709,24 +704,22 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // 3. Resolve interpolations on the raw resource, lower it, then inject
     //    the LSH_<DEP>_<PROP> env vars.
     let consumer = match &resource {
-        ResourceKind::Process(_) => {
-            match runtime.process_bind_address(&scope.effective_name()).await {
-                Ok(process_address) => ConsumerKind::Process { process_address },
-                Err(source) => {
-                    let _ = handle.status_tx.send(NodeStatus::Failed {
-                        reason: source.to_string(),
-                    });
-                    let _ = event_tx.send(LifecycleEvent::ResourceFailed {
-                        name: name.clone(),
-                        error: source.to_string(),
-                    });
-                    return Err(LifecycleError::Start {
-                        resource: name,
-                        source,
-                    });
-                }
+        ResourceKind::Process(_) => match runtime.process_bind_address(&scope).await {
+            Ok(process_address) => ConsumerKind::Process { process_address },
+            Err(source) => {
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: source.to_string(),
+                });
+                let _ = event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: name.clone(),
+                    error: source.to_string(),
+                });
+                return Err(LifecycleError::Start {
+                    resource: name,
+                    source,
+                });
             }
-        }
+        },
         _ => ConsumerKind::Container,
     };
     let bind_address = match &consumer {
@@ -763,7 +756,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     // 4. Remove any container left over from a previous run so the
     //    create call below never collides with a stale name.
     let _ = handle.status_tx.send(NodeStatus::Starting);
-    if let Err(source) = runtime.remove(resolved_spec.name()).await {
+    if let Err(source) = runtime.remove(resolved_spec.name(), &scope).await {
         let _ = handle.status_tx.send(NodeStatus::Failed {
             reason: source.to_string(),
         });

@@ -59,7 +59,7 @@ async fn a_docker_desktop_daemon_binds_a_process_to_loopback_even_with_a_contain
         .expect("mock container starts");
 
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(address, IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -76,7 +76,7 @@ async fn a_linux_engine_with_a_container_binds_a_process_to_the_project_gateway(
         .expect("mock container starts");
 
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(
@@ -96,7 +96,7 @@ async fn a_linux_engine_with_no_container_binds_a_process_to_loopback() {
     // reach the process, so binding wider than loopback would only expose a
     // development service to the local network for nobody.
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(address, IpAddr::V4(Ipv4Addr::LOCALHOST));

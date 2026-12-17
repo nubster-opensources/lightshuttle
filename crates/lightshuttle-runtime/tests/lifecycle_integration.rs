@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::{
-    DockerRuntime, LifecycleHandle, LifecycleManager, LifecyclePlan, ManagerHandle, Operation,
-    ResourceRuntime, ResourceStatus, StartScope,
+    DockerRuntime, InstanceScope, LifecycleHandle, LifecycleManager, LifecyclePlan, ManagerHandle,
+    Operation, ResourceRuntime, ResourceStatus, StartScope,
 };
 
 const STACK: &str = r#"
@@ -77,7 +77,10 @@ async fn manual_resource_ends_on_its_own_and_starts_again_on_a_real_daemon() {
     let plan = LifecyclePlan::from_manifest(&manifest).expect("plan builds");
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     runtime
-        .remove("lightshuttle_it_manual_job")
+        .remove(
+            "lightshuttle_it_manual_job",
+            &InstanceScope::primary("lightshuttle_it_manual"),
+        )
         .await
         .expect("a leftover container of an earlier run is removed");
 
@@ -163,7 +166,7 @@ async fn generated_postgres_password_authenticates_its_dependent_on_a_real_daemo
     let runtime = DockerRuntime::connect().expect("Docker daemon reachable");
     for leftover in ["lightshuttle_it_genpw_probe", "lightshuttle_it_genpw_db"] {
         runtime
-            .remove(leftover)
+            .remove(leftover, &InstanceScope::primary("lightshuttle_it_genpw"))
             .await
             .expect("a leftover container of an earlier run is removed");
     }
@@ -242,7 +245,10 @@ async fn restarted_postgres_still_authenticates_its_dependent_on_a_real_daemon()
         "lightshuttle_it_restartpw_db",
     ] {
         runtime
-            .remove(leftover)
+            .remove(
+                leftover,
+                &InstanceScope::primary("lightshuttle_it_restartpw"),
+            )
             .await
             .expect("a leftover container of an earlier run is removed");
     }

@@ -50,7 +50,7 @@ async fn remove_then_start_recreates_the_container() {
         .await
         .expect("first start succeeds");
     runtime
-        .remove(&s.name)
+        .remove(&s.name, s.scope())
         .await
         .expect("remove of an existing container succeeds");
     runtime
@@ -63,7 +63,7 @@ async fn remove_then_start_recreates_the_container() {
 async fn remove_is_idempotent_for_an_unknown_name() {
     let runtime = MockRuntime::new();
     runtime
-        .remove("app_ghost")
+        .remove("app_ghost", &InstanceScope::primary("app"))
         .await
         .expect("removing a container that never existed is a no-op");
 }

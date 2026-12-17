@@ -240,7 +240,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             Ok(()) => {
                 let remove_span = info_span!("remove", resource = %name);
                 self.runtime
-                    .remove(&node.container_name())
+                    .remove(&node.container_name(), &node.scope)
                     .instrument(remove_span)
                     .await
             }
