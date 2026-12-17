@@ -63,15 +63,15 @@ use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
+use crate::instance_sweep::InstanceInventory;
 use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
-use crate::project_sweep::ProjectInventory;
 use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
 };
 use lightshuttle_spec::{
-    Argument, HealthcheckSpec, ImageSource, InstanceScope, PortBinding, ResourceSpec,
-    VolumeBinding, VolumeSource,
+    Argument, HealthcheckSpec, ImageSource, InstanceScope, LABEL_INSTANCE, PortBinding,
+    ResourceSpec, VolumeBinding, VolumeSource,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -224,14 +224,16 @@ impl DockerRuntime {
     ///
     /// # async fn example() -> lightshuttle_runtime::Result<()> {
     /// let runtime = DockerRuntime::connect()?;
-    /// let containers = runtime.list_managed("myapp").await?;
+    /// let scope = lightshuttle_runtime::InstanceScope::primary("myapp");
+    /// let containers = runtime.list_managed(&scope).await?;
     /// for c in &containers {
     ///     println!("{}: {:?}", c.resource, c.status);
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn list_managed(&self, project: &str) -> Result<Vec<ManagedContainer>> {
+    pub async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
+        let project = scope.effective_name();
         let label_filter = format!("{LABEL_PROJECT}={project}");
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert("label".to_owned(), vec![label_filter]);
@@ -257,11 +259,17 @@ impl DockerRuntime {
                 .and_then(|labels| labels.get(LABEL_RESOURCE))
                 .cloned()
                 .unwrap_or_else(|| "<unknown>".to_owned());
+            let instance = summary
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(LABEL_INSTANCE))
+                .cloned();
             let status = parse_summary_state(summary.state.as_ref());
             out.push(ManagedContainer {
                 id: ResourceId::new(id),
                 resource,
                 status,
+                instance,
             });
         }
         out.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -358,9 +366,9 @@ fn ensure_network_ownership(
     }))
 }
 
-impl ProjectInventory for DockerRuntime {
-    async fn list_managed(&self, project: &str) -> Result<Vec<ManagedContainer>> {
-        Self::list_managed(self, project).await
+impl InstanceInventory for DockerRuntime {
+    async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
+        Self::list_managed(self, scope).await
     }
 }
 
@@ -568,8 +576,15 @@ impl ResourceRuntime for DockerRuntime {
             });
         }
         // Delete by the id that was inspected: a container recreated under the
-        // same name in the meantime has another id and is left alone.
-        let target = existing.id.as_deref().unwrap_or(name);
+        // same name in the meantime has another id and is left alone. Without
+        // an id there is nothing safe to delete by, and falling back to the
+        // name would reopen that race, so the removal fails closed.
+        let Some(target) = existing.id.as_deref() else {
+            return Err(RuntimeError::Remove {
+                name: name.to_owned(),
+                source: missing_id_error(name),
+            });
+        };
         let options = remove_options();
         match self.client.remove_container(target, Some(options)).await {
             Ok(()) => Ok(()),
@@ -778,6 +793,10 @@ pub struct ManagedContainer {
     pub resource: String,
     /// Current lifecycle status.
     pub status: ContainerStatus,
+    /// Key of the fork the container belongs to, read from its
+    /// `lightshuttle.instance` label. `None` for the primary instance and for
+    /// containers created before forks existed.
+    pub instance: Option<String>,
 }
 
 fn parse_summary_state(state: Option<&ContainerSummaryStateEnum>) -> ContainerStatus {
@@ -970,14 +989,26 @@ pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
 /// The resource is read from the volume label, never parsed out of the name.
 #[must_use]
 pub fn resources_of_managed_volumes<'a>(
-    project: &str,
+    scope: &InstanceScope,
     volumes: &'a [ManagedVolume],
 ) -> Vec<&'a str> {
+    let owner = scope.effective_name();
     volumes
         .iter()
-        .filter(|volume| volume.project == project)
+        .filter(|volume| volume.project == owner)
         .map(|volume| volume.resource.as_str())
         .collect()
+}
+
+/// The error raised when an inspected container carries no id, so that no safe
+/// target for the delete exists.
+fn missing_id_error(name: &str) -> bollard::errors::Error {
+    bollard::errors::Error::DockerResponseServerError {
+        status_code: 500,
+        message: format!(
+            "the daemon returned container `{name}` without an id, refusing to delete it by name"
+        ),
+    }
 }
 
 /// Options every container removal uses.
@@ -992,12 +1023,14 @@ fn remove_options() -> bollard::query_parameters::RemoveContainerOptions {
 }
 
 impl DockerRuntime {
-    /// Lists the managed data volumes of `project`, by label.
+    /// Lists the managed data volumes of the instance `scope` describes, by
+    /// label.
     ///
     /// # Errors
     ///
     /// Returns an error when the daemon cannot list volumes.
-    pub async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
+    pub async fn list_managed_volumes(&self, scope: &InstanceScope) -> Result<Vec<ManagedVolume>> {
+        let project = scope.effective_name();
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert(
             "label".to_owned(),
@@ -1023,13 +1056,11 @@ impl DockerRuntime {
             .into_iter()
             .filter_map(|volume| {
                 let resource = volume.labels.get(LABEL_RESOURCE)?.clone();
-                (volume.name == lightshuttle_spec::managed_volume_name(project, &resource)).then(
-                    || ManagedVolume {
-                        name: volume.name,
-                        project: project.to_owned(),
-                        resource,
-                    },
-                )
+                (volume.name == scope.managed_volume_name(&resource)).then(|| ManagedVolume {
+                    name: volume.name,
+                    project: project.clone(),
+                    resource,
+                })
             })
             .collect();
         volumes.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1160,7 +1191,7 @@ mod tests {
             managed("other", "db"),
         ];
 
-        let resources = resources_of_managed_volumes("acme", &volumes);
+        let resources = resources_of_managed_volumes(&InstanceScope::primary("acme"), &volumes);
 
         assert_eq!(resources, vec!["db", "my_cache"]);
     }
@@ -1185,9 +1216,12 @@ mod tests {
             },
         ];
 
-        assert_eq!(resources_of_managed_volumes("my_app", &volumes), vec!["db"]);
         assert_eq!(
-            resources_of_managed_volumes("my-app", &volumes),
+            resources_of_managed_volumes(&InstanceScope::primary("my_app"), &volumes),
+            vec!["db"]
+        );
+        assert_eq!(
+            resources_of_managed_volumes(&InstanceScope::primary("my-app"), &volumes),
             vec!["cache", "label-wins"]
         );
     }

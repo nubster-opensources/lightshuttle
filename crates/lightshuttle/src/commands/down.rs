@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use lightshuttle_runtime::{
-    FileGeneratedSecretStore, HostRuntime, ProjectInventory, SweepFailure, SweepPassOutcome,
-    SweepPolicy, SweepReport, resources_of_managed_volumes, sweep_project_observed,
+    FileGeneratedSecretStore, HostRuntime, InstanceInventory, InstanceScope, SweepFailure,
+    SweepPassOutcome, SweepPolicy, SweepReport, resources_of_managed_volumes,
+    sweep_instance_observed,
 };
 use tracing::{info, warn};
 
@@ -21,7 +22,7 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 ///
 /// Does not depend on a running `up`; queries Docker directly by label so it
 /// works after a hard kill of the manager. The teardown sweeps the project
-/// (see [`sweep_project`]) rather than listing once: an `up` that is still
+/// (see [`sweep_instance_observed`]) rather than listing once: an `up` that is still
 /// starting the stack can create a container right after the first listing,
 /// and a single pass would leave it, and the network it is attached to,
 /// behind. Containers are removed (not merely stopped) so they release their
@@ -49,7 +50,8 @@ pub(crate) async fn run(
 /// Deletes the managed data volumes of `project` and, when a daemon answered,
 /// the passwords generated for them. Only volume names are printed.
 async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) -> Result<()> {
-    let outcome = runtime.discard_managed_volumes(project).await;
+    let scope = InstanceScope::primary(project);
+    let outcome = runtime.discard_managed_volumes(&scope).await;
     let removed = outcome.removed;
     for volume in &removed {
         info!(volume = volume.name.as_str(), "removed volume");
@@ -59,9 +61,9 @@ async fn discard_volumes(runtime: &HostRuntime, base_dir: &Path, project: &str) 
     // resource keeping its data in a volume this command did not delete keeps
     // its password, or the next `up` would draw one the data directory rejects.
     // Without a daemon nothing was removed, so nothing is erased.
-    let erased = resources_of_managed_volumes(project, &removed);
+    let erased = resources_of_managed_volumes(&scope, &removed);
     if !erased.is_empty() {
-        FileGeneratedSecretStore::for_project(base_dir, project).erase_resources(&erased)?;
+        FileGeneratedSecretStore::for_instance(base_dir, &scope).erase_resources(&erased)?;
     }
     match outcome.failure {
         Some(error) => Err(error.into()),
@@ -81,16 +83,17 @@ pub(crate) async fn run_with(
     // project they may well be running. Skipping also avoids the sweep's
     // retries against a daemon that is not there. The processes below are
     // reclaimed either way.
-    let is_container_sweep_clean = match runtime.list_managed(project).await {
+    let scope = InstanceScope::primary(project);
+    let is_container_sweep_clean = match runtime.list_managed(&scope).await {
         Err(error) if error.is_daemon_unreachable() => {
             warn!(project, %error, "no container daemon reachable; skipping containers");
             println!("{NO_DAEMON_NOTE}");
             true
         }
         _ => {
-            let report = sweep_project_observed(
+            let report = sweep_instance_observed(
                 runtime,
-                project,
+                &scope,
                 SweepPolicy::with_grace(grace),
                 |outcome| render_pass(project, outcome),
             )
@@ -105,7 +108,7 @@ pub(crate) async fn run_with(
     // death of its leader, so a supervisor that was killed leaves a server
     // still holding its port. The registry written beside the manifest is what
     // lets this `down`, run from any terminal, reclaim them.
-    let skipped = runtime.processes().reclaim_project(project, grace).await?;
+    let skipped = runtime.processes().reclaim_instance(&scope, grace).await?;
     render_skipped_records(project, &skipped);
 
     Ok(if is_container_sweep_clean {

@@ -114,7 +114,7 @@ async fn project_cleanup_removes_managed_containers() {
         let _id = runtime.start(&spec).await.expect("probe container starts");
 
         let managed = runtime
-            .list_managed(&project)
+            .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
             .await
             .expect("list managed containers");
         assert_eq!(
@@ -126,7 +126,7 @@ async fn project_cleanup_removes_managed_containers() {
     }
 
     let remaining = runtime
-        .list_managed(&project)
+        .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
         .await
         .expect("list managed containers after cleanup");
     assert!(

@@ -78,6 +78,17 @@ impl FakeDaemon {
             );
     }
 
+    /// Adds a container the daemon reports without any id.
+    fn add_without_id(&self, name: &str, labels: &[(&str, &str)]) {
+        self.add(name, labels);
+        self.containers
+            .lock()
+            .expect("the table is not poisoned")
+            .containers
+            .entry(name.to_owned())
+            .and_modify(|entry| entry.id.clear());
+    }
+
     /// Once `name` has been inspected, another instance removes it and
     /// recreates it (new id) with `project` as its owner.
     fn recreate_after_inspect(&self, name: &str, project: &str) {
@@ -168,12 +179,14 @@ fn find_head_end(buffer: &[u8]) -> Option<usize> {
 }
 
 fn inspect_body(name: &str, entry: &Entry) -> String {
-    serde_json::json!({
-        "Id": entry.id,
+    let mut body = serde_json::json!({
         "Name": format!("/{name}"),
         "Config": { "Labels": entry.labels },
-    })
-    .to_string()
+    });
+    if !entry.id.is_empty() {
+        body["Id"] = serde_json::Value::String(entry.id.clone());
+    }
+    body.to_string()
 }
 
 fn fork_of(project: &str, key: &str) -> InstanceScope {
@@ -324,5 +337,26 @@ async fn remove_deletes_the_inspected_container_not_a_recreated_one() {
     assert!(
         daemon.holds("shop_db"),
         "the container recreated by another instance must survive"
+    );
+}
+
+#[tokio::test]
+async fn remove_fails_closed_when_the_inspected_container_has_no_id() {
+    let daemon = FakeDaemon::start().await;
+    daemon.add_without_id("shop_db", &[(LABEL_PROJECT, "shop")]);
+
+    let error = daemon
+        .runtime
+        .remove("shop_db", &InstanceScope::primary("shop"))
+        .await
+        .expect_err("no id means nothing safe to delete by");
+
+    assert!(
+        matches!(error, RuntimeError::Remove { ref name, .. } if name == "shop_db"),
+        "got {error:?}"
+    );
+    assert!(
+        daemon.holds("shop_db"),
+        "the container must not be deleted by its name"
     );
 }

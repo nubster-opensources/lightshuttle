@@ -6,7 +6,7 @@
 //! one in its table and overwrites its record in the registry. If the
 //! replaced entry is merely dropped, nothing ever stops the first group: it is
 //! no longer in the table, no longer in the registry, and survives both `stop`
-//! and `reclaim_project`, hence `down`.
+//! and `reclaim_instance`, hence `down`.
 //!
 //! The invariant these tests hold the runtime to: starting a name that is
 //! already supervised stops the previous group first, so no group outlives its

@@ -76,7 +76,7 @@ async fn up_brings_the_stack_live_then_down_stops_it() {
     manager.start_all().await.expect("stack boots");
 
     let live = observer()
-        .list_managed(&project)
+        .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
         .await
         .expect("list after start");
     assert_eq!(
@@ -92,7 +92,7 @@ async fn up_brings_the_stack_live_then_down_stops_it() {
     manager.stop_all(STOP_GRACE).await.expect("stack stops");
 
     let remaining = observer()
-        .list_managed(&project)
+        .list_managed(&lightshuttle_runtime::InstanceScope::primary(&project))
         .await
         .expect("list after stop");
     assert!(
@@ -178,7 +178,7 @@ async fn restart_one_recreates_target_and_leaves_dependent_running() {
 /// is not (yet) managed.
 async fn managed_id(project: &str, resource: &str) -> String {
     let managed = observer()
-        .list_managed(project)
+        .list_managed(&lightshuttle_runtime::InstanceScope::primary(project))
         .await
         .expect("list managed");
     match managed.into_iter().find(|c| c.resource == resource) {

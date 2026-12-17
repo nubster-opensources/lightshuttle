@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use futures::StreamExt;
 use lightshuttle_manifest::ResourceKind;
-use lightshuttle_runtime::{HostRuntime, ResourceRuntime};
+use lightshuttle_runtime::{HostRuntime, InstanceScope, ResourceRuntime};
 
 use super::{ExitOutcome, load_manifest};
 use crate::output::write_log_chunk;
@@ -23,7 +23,10 @@ pub(crate) async fn run(file: &Path, resource: &str, follow: bool) -> Result<Exi
     }
 
     let runtime = HostRuntime::connect(&super::manifest_base_dir(file))?;
-    let containers = runtime.docker()?.list_managed(project).await?;
+    let containers = runtime
+        .docker()?
+        .list_managed(&InstanceScope::primary(project))
+        .await?;
     let target = containers
         .into_iter()
         .find(|c| c.resource == resource)

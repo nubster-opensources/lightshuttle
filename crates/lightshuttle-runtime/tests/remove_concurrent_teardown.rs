@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use lightshuttle_runtime::{
     DockerRuntime, InstanceScope, LABEL_PROJECT, LABEL_RESOURCE, ResourceRuntime, RuntimeError,
-    SweepPolicy, sweep_project,
+    SweepPolicy, sweep_instance,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -155,7 +155,7 @@ async fn sweep_is_clean_when_a_concurrent_teardown_wins_the_removal() {
         settle_delay: Duration::ZERO,
     };
 
-    let report = sweep_project(&runtime, "demo", policy).await;
+    let report = sweep_instance(&runtime, &InstanceScope::primary("demo"), policy).await;
 
     assert!(report.is_clean(), "failures: {:?}", report.failures);
     assert_eq!(report.removed_resources, vec!["otel".to_owned()]);

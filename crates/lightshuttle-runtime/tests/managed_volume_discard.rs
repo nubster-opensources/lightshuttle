@@ -63,7 +63,9 @@ async fn discard_removes_the_managed_volume_and_spares_every_other() {
     assert!(volume_exists(&managed), "the managed volume must exist");
 
     let host = HostRuntime::connect(std::path::Path::new(".")).expect("host runtime");
-    let outcome = host.discard_managed_volumes(&project).await;
+    let outcome = host
+        .discard_managed_volumes(&InstanceScope::primary(&project))
+        .await;
     assert!(outcome.failure.is_none(), "got {:?}", outcome.failure);
     let removed = outcome.removed;
 

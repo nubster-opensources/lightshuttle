@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use lightshuttle_runtime::HostRuntime;
+use lightshuttle_runtime::{HostRuntime, InstanceScope};
 use tracing::warn;
 
 /// Stops whatever the project registry still designates, once the stack is
@@ -46,14 +46,15 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
         );
     }
     let processes = runtime.processes();
+    let scope = InstanceScope::primary(project);
     let mut hurry = std::pin::pin!(hurry);
     // Biased: a request already received wins over starting the polite stop.
     // The polite stop interrupted by the request leaves its group signalled
     // and still recorded, so the hurried pass reaches it by its number.
     let outcome = tokio::select! {
         biased;
-        () = &mut hurry => processes.reclaim_project(project, Duration::ZERO).await,
-        outcome = processes.reclaim_project(project, grace) => outcome,
+        () = &mut hurry => processes.reclaim_instance(&scope, Duration::ZERO).await,
+        outcome = processes.reclaim_instance(&scope, grace) => outcome,
     };
     outcome.context("failed to stop the processes that outlived the stack")?;
     Ok(survivors)
@@ -61,7 +62,6 @@ pub(super) async fn reclaim_survivors<F: Future<Output = ()>>(
 
 #[cfg(test)]
 mod tests {
-    use lightshuttle_runtime::InstanceScope;
     use std::net::{IpAddr, Ipv4Addr};
 
     use lightshuttle_runtime::{ContainerStatus, ProcessSpec, ResourceId};

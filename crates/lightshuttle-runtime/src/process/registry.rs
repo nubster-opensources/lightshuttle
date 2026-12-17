@@ -8,9 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, RuntimeError};
-
-/// Directory, relative to the manifest, holding per-project supervisor state.
-pub(crate) const STATE_DIR_NAME: &str = ".lightshuttle";
+use lightshuttle_spec::InstanceScope;
 
 /// File holding the process records of one project.
 pub(crate) const REGISTRY_FILE_NAME: &str = "processes.json";
@@ -93,11 +91,18 @@ impl ProcessRegistry {
     /// a committed record would designate processes on someone else's.
     #[must_use]
     pub fn for_project(root: &Path, project: &str) -> Self {
+        Self::for_instance(root, &InstanceScope::primary(project))
+    }
+
+    /// Registry of the instance `scope` describes, stored under `root`.
+    ///
+    /// The file sits in [`InstanceScope::state_directory`]: for the primary
+    /// instance that is exactly where the project registry has always been,
+    /// and a fork gets a directory of its own.
+    #[must_use]
+    pub fn for_instance(root: &Path, scope: &InstanceScope) -> Self {
         Self {
-            path: root
-                .join(STATE_DIR_NAME)
-                .join(project)
-                .join(REGISTRY_FILE_NAME),
+            path: scope.state_directory(root).join(REGISTRY_FILE_NAME),
         }
     }
 

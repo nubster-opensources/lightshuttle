@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
-use lightshuttle_spec::ProcessSpec;
+use lightshuttle_spec::{InstanceScope, ProcessSpec};
 
 use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
@@ -255,7 +255,7 @@ impl ProcessRuntime {
         let Some((process, project, resource)) = held else {
             // Not ours to stop through this path. A group left behind by a
             // supervisor that has since died is reclaimed through
-            // `reclaim_project`, from the registry, which is the only place
+            // `reclaim_instance`, from the registry, which is the only place
             // that knows it exists.
             return Ok(());
         };
@@ -373,7 +373,8 @@ impl ProcessRuntime {
         Ok(Box::pin(replay.chain(live)))
     }
 
-    /// Reclaims every process recorded for `project`, including those started
+    /// Reclaims every process recorded for the instance `scope` describes,
+    /// including those started
     /// by a supervisor that has since died.
     ///
     /// This is what makes `down` work from a terminal other than the one that
@@ -390,12 +391,16 @@ impl ProcessRuntime {
     ///
     /// Returns the first failure, after everything else has been tried: the
     /// registry cannot be read, or a live group cannot be stopped.
-    pub async fn reclaim_project(&self, project: &str, grace: Duration) -> Result<Vec<String>> {
-        self.reclaim_with(project, grace, launcher::stop_group)
+    pub async fn reclaim_instance(
+        &self,
+        scope: &InstanceScope,
+        grace: Duration,
+    ) -> Result<Vec<String>> {
+        self.reclaim_with(&scope.effective_name(), grace, launcher::stop_group)
             .await
     }
 
-    /// The body of [`Self::reclaim_project`], over the way a group this
+    /// The body of [`Self::reclaim_instance`], over the way a group this
     /// supervisor holds no handle for is stopped by its number.
     ///
     /// Taken as a parameter so a test can make that one step fail on demand:
@@ -764,7 +769,7 @@ mod tests {
         );
 
         runtime
-            .reclaim_project(PROJECT, Duration::from_secs(2))
+            .reclaim_instance(&InstanceScope::primary(PROJECT), Duration::from_secs(2))
             .await
             .expect("the project is reclaimed");
 

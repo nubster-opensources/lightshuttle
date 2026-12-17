@@ -98,6 +98,12 @@ pub use crate::docker::{
 };
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;
+pub use crate::instance_sweep::{
+    InstanceInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_instance,
+    sweep_instance_observed,
+};
+#[allow(deprecated)]
+pub use crate::instance_sweep::{sweep_project, sweep_project_observed};
 pub use crate::lifecycle::{
     EnvReport, EnvSource, EnvVarReport, EnvVarStatus, FileGeneratedSecretStore, GeneratedPassword,
     GeneratedSecretStore, InMemoryGeneratedSecretStore, LifecycleError, LifecycleEvent,
@@ -110,10 +116,6 @@ pub use crate::process::{
     BIND_ADDRESS_VARIABLE, ProcessExit, ProcessLogBuffer, ProcessRecord, ProcessRegistry,
     ProcessRuntime, RecordedProcess, RunningProcess, SupervisorIdentity, SupervisorLock,
     SupervisorLockError, SupervisorStatus,
-};
-pub use crate::project_sweep::{
-    ProjectInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_project,
-    sweep_project_observed,
 };
 pub use crate::runtime::{
     ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
@@ -134,10 +136,10 @@ mod error;
 mod health_status;
 mod host_reachability;
 mod host_runtime;
+mod instance_sweep;
 mod lifecycle;
 mod managed_volume;
 mod process;
-mod project_sweep;
 mod removal_outcome;
 mod runtime;
 mod state_directory;

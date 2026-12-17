@@ -9,7 +9,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Added
 - _Items in flight will be listed here until the next release._
 
+### Changed
+- Library API (`lightshuttle-runtime`), breaking before 1.0: inventory, sweep, volumes and state are now scoped to an instance. `ProjectInventory` becomes `InstanceInventory`, and `list_managed` takes an `&InstanceScope` instead of a project name. Migration: pass `&InstanceScope::primary(project)` wherever you passed `project`; the primary instance lists and removes exactly what it did in 0.6.1, including containers and volumes that 0.6.1 created. The same applies to `DockerRuntime::list_managed`, `list_managed_volumes`, `HostRuntime::discard_managed_volumes`, `resources_of_managed_volumes`, `SupervisorLock::acquire` and `SupervisorLock::inspect`. `ProcessRuntime::reclaim_project(project, grace)` becomes `reclaim_instance(&scope, grace)`. `ManagedContainer` gains `instance: Option<String>`, the key read from the `lightshuttle.instance` label. `ProcessRegistry::for_instance` and `FileGeneratedSecretStore::for_instance` are added next to `for_project`, which keeps working for the primary instance. State paths of the primary instance are unchanged.
+
+### Deprecated
+- `sweep_project` and `sweep_project_observed` are deprecated since 0.7.0 in favour of `sweep_instance` and `sweep_instance_observed`. They keep working and sweep the primary instance of the project only.
+
 ### Fixed
+- Removing a container fails closed when the daemon returns it without an id: the removal used to fall back to deleting by name, which reopened the race the ownership check closes. It now reports a removal error and deletes nothing.
 - The `host` output of a container resource is its resource name, as documented, instead of the container name (`db` instead of `<project>_db`), and so is the host of every `url` built from it. The OpenTelemetry collector endpoint injected into containers is `http://lightshuttle_otel:4317`. Connections behave the same, since every container already carries its resource name as a network alias; a script that compares the literal host string has to follow. The container name is unchanged.
 
 ## [0.6.1] - 2026-12-16

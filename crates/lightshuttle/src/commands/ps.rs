@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use anyhow::Result;
-use lightshuttle_runtime::{ContainerStatus, HostRuntime, ManagedContainer, ResourceId};
+use lightshuttle_runtime::{
+    ContainerStatus, HostRuntime, InstanceScope, ManagedContainer, ResourceId,
+};
 use tracing::warn;
 
 use super::{ExitOutcome, load_manifest};
@@ -37,7 +39,7 @@ pub(crate) async fn collect_rows(
     // so an unreachable one is not necessarily a failure here. It is said
     // rather than hidden, and the processes are listed regardless.
     let listing = match runtime.docker() {
-        Ok(docker) => docker.list_managed(project).await,
+        Ok(docker) => docker.list_managed(&InstanceScope::primary(project)).await,
         Err(error) => Err(error),
     };
     let mut rows = match listing {
@@ -70,6 +72,7 @@ pub(crate) async fn collect_rows(
                     // never declared.
                     ContainerStatus::Stopped { exit_code: None }
                 },
+                instance: None,
             }),
     );
     Ok(rows)

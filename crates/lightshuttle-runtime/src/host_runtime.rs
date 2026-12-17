@@ -11,8 +11,8 @@ use lightshuttle_spec::{InstanceScope, ResourceSpec};
 
 use crate::docker::{DockerRuntime, ManagedContainer};
 use crate::error::{Result, RuntimeError};
+use crate::instance_sweep::InstanceInventory;
 use crate::process::ProcessRuntime;
-use crate::project_sweep::ProjectInventory;
 use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId, ResourceRuntime};
 use crate::volume_discard::{DiscardedVolumes, discard_volumes};
 
@@ -39,14 +39,15 @@ pub struct HostRuntime {
 }
 
 impl HostRuntime {
-    /// Removes every managed data volume of `project` it can.
+    /// Removes every managed data volume of the instance `scope` describes it
+    /// can.
     ///
     /// The outcome lists what was removed, so the caller can announce it and
     /// erase the matching passwords even when a later volume fails. Without a
     /// reachable daemon there is nothing to remove and no failure.
-    pub async fn discard_managed_volumes(&self, project: &str) -> DiscardedVolumes {
+    pub async fn discard_managed_volumes(&self, scope: &InstanceScope) -> DiscardedVolumes {
         let mut outcome = match self.docker() {
-            Ok(docker) => discard_volumes(docker, project).await,
+            Ok(docker) => discard_volumes(docker, scope).await,
             Err(error) => DiscardedVolumes {
                 removed: Vec::new(),
                 failure: Some(error),
@@ -122,18 +123,19 @@ impl HostRuntime {
     }
 }
 
-impl ProjectInventory for HostRuntime {
-    /// Every container labelled as belonging to `project`.
+impl InstanceInventory for HostRuntime {
+    /// Every container labelled as belonging to the instance `scope`
+    /// describes.
     ///
     /// Containers only, deliberately, and the name of the trait says why: this
-    /// is what [`crate::sweep_project`] repeatedly lists, stops and removes
+    /// is what [`crate::sweep_instance`] repeatedly lists, stops and removes
     /// until nothing is left. Native processes are not swept that way. They
     /// carry no label, the daemon does not know them, and reclaiming them is
     /// one pass over a registry rather than a converging loop, so folding them
     /// in here would make the sweep iterate over something that cannot change
     /// between passes.
-    async fn list_managed(&self, project: &str) -> Result<Vec<ManagedContainer>> {
-        self.docker()?.list_managed(project).await
+    async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
+        self.docker()?.list_managed(scope).await
     }
 }
 

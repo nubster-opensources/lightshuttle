@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_event_duration};
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
-    HostRuntime, LifecycleError, LifecycleEvent, LifecycleManager, LifecyclePlan, ManagerHandle,
-    ShutdownListener, SupervisorLock,
+    HostRuntime, InstanceScope, LifecycleError, LifecycleEvent, LifecycleManager, LifecyclePlan,
+    ManagerHandle, ShutdownListener, SupervisorLock,
 };
 use owo_colors::OwoColorize;
 use tokio::sync::broadcast::error::RecvError;
@@ -84,7 +84,8 @@ pub(crate) async fn run(
     let runtime = HostRuntime::connect(&base_dir)?;
     // One supervisor per project: a second `up` stops here, before it writes
     // anything. Held until the end of `run`, released by `Drop` on every path.
-    let mut supervisor_lock = SupervisorLock::acquire(&base_dir, &manifest.project.name)?;
+    let mut supervisor_lock =
+        SupervisorLock::acquire(&base_dir, &InstanceScope::primary(&manifest.project.name))?;
     reclaim_leftovers(&runtime, &manifest.project.name, grace).await?;
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     let manager = manager
@@ -218,7 +219,7 @@ async fn release_control_plane(
 async fn reclaim_leftovers(runtime: &HostRuntime, project: &str, grace: Duration) -> Result<()> {
     let skipped = runtime
         .processes()
-        .reclaim_project(project, grace)
+        .reclaim_instance(&InstanceScope::primary(project), grace)
         .await
         .context("failed to reclaim the processes of a previous supervisor")?;
     for resource in skipped {
