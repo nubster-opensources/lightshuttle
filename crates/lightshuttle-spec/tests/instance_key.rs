@@ -208,3 +208,9 @@ fn every_derived_key_parses() {
         }
     }
 }
+
+#[test]
+fn a_derived_key_is_stable_across_releases() {
+    let key = InstanceKey::derive(BranchRef::Named("feat"), Path::new("/w/a"));
+    assert_eq!(key.as_str(), "feat-761c37");
+}
