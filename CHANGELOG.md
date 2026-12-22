@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - A fork never uses a host port that the manifest declares for any resource: a `process` reservation that lands on one is drawn again, and a container that the daemon binds to one is stopped and its start fails with `RuntimeError::DeclaredPortTaken`.
 - A fork resource that publishes a port and ends on its own, or fails its readiness, now stops and fails its running dependants, naming the dependency, instead of leaving them wired to a port that is free. A fork `process` that does not listen on its reserved port, or ends on it, is stopped. The primary instance is unchanged.
 - `LifecyclePlan::from_manifest` keeps working and builds the primary instance; `from_manifest_in` takes a scope.
+- `control.url`, the file that records the address of the control plane, moves from `.lightshuttle/` in the current directory to `.lightshuttle/<project>/` next to the manifest, with the lock and the other state files. `restart` now resolves the manifest as every other command does, so it works from a subdirectory and with `--file` from anywhere, and it needs a valid manifest. A script that reads the file has to follow; a `.lightshuttle/control.url` left by an earlier version is no longer read and can be deleted.
 
 ### Deprecated
 - `sweep_project` and `sweep_project_observed` are deprecated since 0.7.0 in favour of `sweep_instance` and `sweep_instance_observed`. They keep working and sweep the primary instance of the project only.

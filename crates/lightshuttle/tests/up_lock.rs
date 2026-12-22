@@ -1,6 +1,6 @@
 //! One supervisor per project: a second `lightshuttle up` of the same project
 //! is refused, a dead supervisor's lock and survivors are taken over, and
-//! `.lightshuttle/control.url` is only removed by the supervisor that wrote it.
+//! `control.url` is only removed by the supervisor that wrote it.
 //!
 //! The manifest holds native `process` resources only, so no container daemon
 //! is needed. The tests spawn and kill real processes, so they are `#[ignore]`d
@@ -82,7 +82,7 @@ fn state_dir(directory: &Path) -> PathBuf {
 }
 
 fn control_url_path(directory: &Path) -> PathBuf {
-    state_dir(directory).join("control.url")
+    state_dir(directory).join(PROJECT).join("control.url")
 }
 
 fn lock_path(directory: &Path) -> PathBuf {
@@ -270,4 +270,59 @@ fn send_interrupt(supervisor: &Supervisor) {
         .status()
         .expect("kill is on PATH");
     assert!(status.success(), "kill -INT failed");
+}
+
+/// The control plane address follows the manifest, not the current directory:
+/// `up` and `restart` are run from two directories, neither of them the one of
+/// the manifest.
+#[test]
+#[ignore = "spawns and kills real processes"]
+fn restart_from_another_directory_reaches_the_instance_of_its_manifest() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let up_from = tempfile::tempdir().expect("temporary directory");
+    let restart_from = tempfile::tempdir().expect("temporary directory");
+    write_manifest(directory.path());
+    let manifest = directory.path().join("lightshuttle.yml");
+    let _up = Supervisor(
+        Command::new(cargo_bin("lightshuttle"))
+            .arg("--file")
+            .arg(&manifest)
+            .args(["up", "--grace", "5s", "--no-otel"])
+            .current_dir(up_from.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("lightshuttle up spawns"),
+    );
+    assert!(
+        wait_for(WAIT, || control_url_path(directory.path()).exists()
+            && recorded_worker_pid(directory.path()).is_some()),
+        "the supervisor never came up"
+    );
+    let pid_before = recorded_worker_pid(directory.path()).expect("worker is recorded");
+
+    // The worker may still be on its way to healthy, when a restart is refused.
+    let restarted = wait_for(WAIT, || {
+        Command::new(cargo_bin("lightshuttle"))
+            .arg("--file")
+            .arg(&manifest)
+            .args(["restart", "worker"])
+            .current_dir(restart_from.path())
+            .output()
+            .expect("lightshuttle restart runs")
+            .status
+            .success()
+    });
+
+    assert!(restarted, "restart never reached the instance");
+    assert_ne!(
+        recorded_worker_pid(directory.path()),
+        Some(pid_before),
+        "the worker was restarted"
+    );
+    assert!(
+        !up_from.path().join(".lightshuttle").exists(),
+        "`up` leaves no state in the directory it is run from"
+    );
 }

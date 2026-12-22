@@ -161,7 +161,10 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitOutcome> {
             let manifest = resolve_manifest(cli.file.as_deref())?;
             commands::manifest::run(&manifest)
         }
-        Command::Restart { resource, detach } => commands::restart::run(&resource, detach).await,
+        Command::Restart { resource, detach } => {
+            let manifest = resolve_manifest(cli.file.as_deref())?;
+            commands::restart::run(&manifest, &resource, detach).await
+        }
         Command::Alias { action } => commands::alias::run(&action),
         Command::Secrets { action } => {
             let manifest_path = resolve_manifest(cli.file.as_deref())?;

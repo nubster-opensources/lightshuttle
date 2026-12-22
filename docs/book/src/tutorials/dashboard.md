@@ -2,7 +2,8 @@
 
 The LightShuttle dashboard is served on the same `127.0.0.1:<port>`
 the orchestrator boots when you run `lightshuttle up`. The URL is
-printed to the terminal and saved to `.lightshuttle/control.url` for
+printed to the terminal and saved to
+`.lightshuttle/<project>/control.url`, next to the manifest, for
 discovery by other client commands. This walkthrough boots a small
 three-resource stack and visits each dashboard page.
 

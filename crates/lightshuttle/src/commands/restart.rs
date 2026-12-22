@@ -1,15 +1,17 @@
 //! `lightshuttle restart`.
 
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
+use lightshuttle_runtime::InstanceScope;
 use owo_colors::OwoColorize;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::warn;
 
-use super::ExitOutcome;
+use super::{ExitOutcome, load_manifest};
 use crate::control_url;
 
 /// Reasonable upper bound for a restart cycle on a developer machine.
@@ -43,11 +45,20 @@ enum LifecycleEvent {
 }
 
 /// Entry point for `lightshuttle restart`.
-pub(crate) async fn run(resource: &str, detach: bool) -> Result<ExitOutcome> {
-    let cwd = std::env::current_dir().context("failed to read current working directory")?;
-    let base = control_url::read(&cwd).context(
-        "could not read .lightshuttle/control.url; is `lightshuttle up` running in this folder?",
-    )?;
+///
+/// The control plane is the one of the primary instance of the manifest at
+/// `file`, whatever the current directory is.
+pub(crate) async fn run(file: &Path, resource: &str, detach: bool) -> Result<ExitOutcome> {
+    let manifest = load_manifest(file)?;
+    let instance_directory = InstanceScope::primary(&manifest.project.name)
+        .state_directory(&super::manifest_base_dir(file));
+    let base = control_url::read(&instance_directory).with_context(|| {
+        format!(
+            "could not read {}; is `lightshuttle up` running for project `{}`?",
+            control_url::path_in(&instance_directory).display(),
+            manifest.project.name
+        )
+    })?;
     let client = build_client()?;
     restart_and_follow(&client, &base, resource, detach, FOLLOW_TIMEOUT).await
 }

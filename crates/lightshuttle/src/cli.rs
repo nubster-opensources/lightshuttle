@@ -130,9 +130,9 @@ pub(crate) enum Command {
     Manifest,
 
     /// Restart a single managed resource through the running control
-    /// plane. Requires `lightshuttle up` to be active in the same
-    /// working directory so the discovery file
-    /// `.lightshuttle/control.url` is present.
+    /// plane. Requires `lightshuttle up` to be active for the same
+    /// manifest: its address is read from
+    /// `.lightshuttle/<project>/control.url`, next to the manifest.
     #[command(after_long_help = "Examples:
   # Restart the `api` resource and wait for it to become healthy again
   lightshuttle restart api

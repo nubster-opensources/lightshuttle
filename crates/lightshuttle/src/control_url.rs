@@ -1,30 +1,29 @@
 //! Discovery file for the local control plane.
 //!
-//! `lightshuttle up` writes `.lightshuttle/control.url` in the current
-//! working directory so future client commands (`restart`, `ps`) can
-//! locate the running orchestrator without re-passing the port.
+//! `lightshuttle up` writes `control.url` in the state directory of the
+//! instance it supervises, next to its lock, so that a client command such as
+//! `restart` can locate the running orchestrator without re-passing the port.
+//! The directory hangs off the manifest, never off the current directory: a
+//! command finds the instance its manifest started wherever it is run from.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const DIR_NAME: &str = ".lightshuttle";
 const FILE_NAME: &str = "control.url";
 
-/// Path to the discovery file, anchored at `cwd`.
-fn path_at(cwd: &Path) -> PathBuf {
-    cwd.join(DIR_NAME).join(FILE_NAME)
+/// Path to the discovery file of the instance whose state directory is
+/// `instance_directory`.
+pub(crate) fn path_in(instance_directory: &Path) -> PathBuf {
+    instance_directory.join(FILE_NAME)
 }
 
-/// Write the resolved URL to `<cwd>/.lightshuttle/control.url`.
+/// Write the resolved URL to `<instance_directory>/control.url`.
 ///
-/// Creates the parent directory if missing. Overwrites any previous
-/// file at the same location.
-pub(crate) fn write(cwd: &Path, url: &str) -> io::Result<PathBuf> {
-    let path = path_at(cwd);
-    if let Some(parent) = path.parent() {
-        lightshuttle_runtime::ensure_state_directory(parent)?;
-    }
+/// The directory must exist: the supervisor lock, taken before the control
+/// plane binds, creates it. Overwrites any previous file at the same location.
+pub(crate) fn write(instance_directory: &Path, url: &str) -> io::Result<PathBuf> {
+    let path = path_in(instance_directory);
     let mut contents = String::with_capacity(url.len() + 1);
     contents.push_str(url);
     contents.push('\n');
@@ -32,15 +31,15 @@ pub(crate) fn write(cwd: &Path, url: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Read the URL recorded in `<cwd>/.lightshuttle/control.url`.
+/// Read the URL recorded in `<instance_directory>/control.url`.
 ///
 /// Trims trailing whitespace (typically the newline added by `write`)
 /// and surfaces an error when the file is missing, empty, or does not
 /// point at a loopback address. The loopback check stops a forged
 /// discovery file from redirecting client requests to an arbitrary
 /// host.
-pub(crate) fn read(cwd: &Path) -> io::Result<String> {
-    let path = path_at(cwd);
+pub(crate) fn read(instance_directory: &Path) -> io::Result<String> {
+    let path = path_in(instance_directory);
     let raw = fs::read_to_string(&path)?;
     let trimmed = raw.trim().to_owned();
     if trimmed.is_empty() {
@@ -92,8 +91,8 @@ fn is_loopback_url(raw: &str) -> bool {
 ///
 /// A supervisor that exits after another one rewrote the file leaves it
 /// alone: the file then belongs to the other.
-pub(crate) fn remove_if_written_by(cwd: &Path, url: &str) -> io::Result<bool> {
-    let path = path_at(cwd);
+pub(crate) fn remove_if_written_by(instance_directory: &Path, url: &str) -> io::Result<bool> {
+    let path = path_in(instance_directory);
     let recorded = match fs::read_to_string(&path) {
         Ok(recorded) => recorded,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),

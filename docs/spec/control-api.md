@@ -122,8 +122,8 @@ through `GET /api/resources`.
 
 ## CLI: `lightshuttle restart`
 
-`lightshuttle restart <resource>` reads `.lightshuttle/control.url`
-from the working directory, posts to
+`lightshuttle restart <resource>` reads
+`.lightshuttle/<project>/control.url` next to the manifest, posts to
 `/api/resources/{name}/restart`, then follows `/ws/events` until the
 target reports `resource_healthy` (exit `0`) or `resource_failed`
 (exit `1`). `--detach` skips the follow phase and returns immediately

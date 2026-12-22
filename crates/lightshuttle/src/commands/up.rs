@@ -84,8 +84,8 @@ pub(crate) async fn run(
     let runtime = HostRuntime::connect(&base_dir)?;
     // One supervisor per project: a second `up` stops here, before it writes
     // anything. Held until the end of `run`, released by `Drop` on every path.
-    let mut supervisor_lock =
-        SupervisorLock::acquire(&base_dir, &InstanceScope::primary(&manifest.project.name))?;
+    let scope = InstanceScope::primary(&manifest.project.name);
+    let mut supervisor_lock = SupervisorLock::acquire(&base_dir, &scope)?;
     reclaim_leftovers(&runtime, &manifest.project.name, grace).await?;
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     let manager = manager
@@ -112,9 +112,13 @@ pub(crate) async fn run(
         .context("failed to read control plane local addr")?;
     let url = format!("http://{local_addr}/");
 
-    let cwd = std::env::current_dir().context("failed to read current working directory")?;
-    let url_path =
-        control_url::write(&cwd, &url).context("failed to write .lightshuttle/control.url")?;
+    let instance_directory = scope.state_directory(&base_dir);
+    let url_path = control_url::write(&instance_directory, &url).with_context(|| {
+        format!(
+            "failed to write {}",
+            control_url::path_in(&instance_directory).display()
+        )
+    })?;
     if let Err(publish_err) = supervisor_lock.publish_control_url(&url) {
         warn!(error = %publish_err, "failed to record the dashboard address in the supervisor lock");
     }
@@ -146,7 +150,7 @@ pub(crate) async fn run(
     release_control_plane(
         shutdown_tx,
         server_task,
-        &cwd,
+        &instance_directory,
         &url,
         &url_path,
         supervisor_lock,
@@ -189,7 +193,7 @@ async fn run_stack_then_reclaim(
 async fn release_control_plane(
     shutdown_tx: oneshot::Sender<()>,
     server_task: tokio::task::JoinHandle<()>,
-    cwd: &Path,
+    instance_directory: &Path,
     url: &str,
     url_path: &Path,
     supervisor_lock: SupervisorLock,
@@ -198,7 +202,7 @@ async fn release_control_plane(
     if let Err(join_err) = server_task.await {
         warn!(error = %join_err, "control plane task did not join cleanly");
     }
-    if let Err(remove_err) = control_url::remove_if_written_by(cwd, url) {
+    if let Err(remove_err) = control_url::remove_if_written_by(instance_directory, url) {
         warn!(
             error = %remove_err,
             path = %url_path.display(),

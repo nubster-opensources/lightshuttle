@@ -2,7 +2,7 @@
 
 # restart
 
-Restart a single managed resource through the running control plane. Requires `lightshuttle up` to be active in the same working directory so the discovery file `.lightshuttle/control.url` is present
+Restart a single managed resource through the running control plane. Requires `lightshuttle up` to be active for the same manifest: its address is read from `.lightshuttle/<project>/control.url`, next to the manifest
 
 ## Usage
 
