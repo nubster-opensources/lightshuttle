@@ -69,12 +69,21 @@ pub(super) fn watch_exit<R: ResourceRuntime + 'static>(
                 let ended = node
                     .holds_run(&id)
                     .then(|| settle_after_exit(&node, &event_tx, &name, start_mode, exit_code));
+                if ended.is_some() && on_end.is_some() {
+                    // Settled under the lock, so no restart can read the
+                    // ports of the run that ended before they are let go.
+                    node.release_held_ports();
+                    // The pass below must run to its end: a restart of this
+                    // resource aborts the watcher it finds, and would leave
+                    // the dependants not reached yet wired to the old port.
+                    node.forget_exit_watcher(tokio::task::id());
+                }
                 drop(guard);
                 // The lock of this resource is released first: failing its
                 // dependants waits for theirs, and no lock is held while
                 // waiting for another.
                 if let (Some(reason), Some(owner)) = (ended, on_end) {
-                    owner.fail_running_dependants(&name, &reason).await;
+                    owner.fail_running_dependants(&name, &reason, &[]).await;
                 }
                 return;
             }

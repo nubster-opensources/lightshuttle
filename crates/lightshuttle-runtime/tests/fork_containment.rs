@@ -419,3 +419,62 @@ mod removal {
         );
     }
 }
+
+/// Failing the dependants of a fork resource must not wait on a lock the
+/// operation that started it already holds.
+mod a_start_that_brings_up_a_failing_dependency {
+    use super::*;
+    use lightshuttle_runtime::{Operation, StartScope};
+
+    #[tokio::test]
+    async fn returns_the_failure_instead_of_waiting_on_itself() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_web", 3000, RESERVED_FOR_WEB);
+        let observer = runtime.clone();
+        let (manager, handle) = started(fork_plan(WEB_AND_API), runtime).await;
+        let stop = manager
+            .try_begin("web", Operation::Stop)
+            .expect("stop is admitted");
+        manager.run_locked(&stop).await.expect("web and api stop");
+        drop(stop);
+        observer.fail_health_not_listening("shop.k_web", RESERVED_FOR_WEB);
+
+        // Starting `api` brings `web` up under the same permit, which holds
+        // the locks of both.
+        let start = manager
+            .try_begin("api", Operation::Start(StartScope::ResourceOnly))
+            .expect("start is admitted");
+        let outcome = tokio::time::timeout(Duration::from_secs(10), manager.run_locked(&start))
+            .await
+            .expect("the start must not wait on a lock it holds");
+        drop(start);
+
+        outcome.expect_err("web never listens on its reserved port");
+        assert_eq!(status_of(&handle, "web").await, ResourceStatus::Failed);
+        assert_ne!(status_of(&handle, "api").await, ResourceStatus::Running);
+    }
+}
+
+/// Once a fork resource has ended on its own, its dependants are already
+/// failed: nothing holds its old port any more, so a restart takes a new one.
+mod a_restart_after_the_resource_ended {
+    use super::*;
+
+    #[tokio::test]
+    async fn does_not_insist_on_the_port_of_the_run_that_ended() {
+        let runtime = MockRuntime::new();
+        runtime.publish_port_of("shop.k_web", 3000, RESERVED_FOR_WEB);
+        let observer = runtime.clone();
+        let (manager, handle) = started(fork_plan(WEB_AND_API), runtime).await;
+
+        observer.exit_with("shop.k_web", Some(1));
+        wait_until_failed(&handle, "api").await;
+        // Another program takes the port the run that ended let go of.
+        observer.hold_host_port(RESERVED_FOR_WEB);
+
+        manager
+            .restart_one("web")
+            .await
+            .expect("the restart reserves a fresh port");
+    }
+}

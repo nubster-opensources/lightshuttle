@@ -62,8 +62,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         };
         match operation {
             Operation::Start(_) => {
+                // A guarded permit holds the lock of every resource of its
+                // work: failing the dependants of one of them must not wait
+                // for those locks.
+                let locked: &[String] = if permit.work().is_some() { &work } else { &[] };
                 for name in &work {
-                    self.start_node(name, Vec::new()).await?;
+                    self.start_node(name, Vec::new(), locked).await?;
                 }
                 Ok(())
             }
@@ -87,12 +91,14 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 // primary holds none and restarts exactly as it always did.
                 let held_ports = self.held_ports_of(resource)?;
                 self.stop_node(resource, false, NodeStatus::Pending).await?;
-                let outcome = self.start_node(resource, held_ports.clone()).await;
+                // A restart holds the lock of the resource alone, which is
+                // never one of its own dependants.
+                let outcome = self.start_node(resource, held_ports.clone(), &[]).await;
                 if let Err(error) = &outcome
                     && !held_ports.is_empty()
                     && !self.is_admission_closed()
                 {
-                    self.fail_running_dependants(resource, error).await;
+                    self.fail_running_dependants(resource, error, &[]).await;
                 }
                 outcome
             }
@@ -123,11 +129,23 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     ///
     /// A dependant that cannot be stopped is logged and the others are still
     /// stopped: the restart error is the one reported.
+    ///
+    /// `locked` names the resources whose operation lock the caller already
+    /// holds, such as the work of the start that brought `resource` up: their
+    /// lock is not waited for, since that wait would never end.
+    ///
+    /// Once its dependants are failed, nothing is wired to the ports `resource`
+    /// held any more: a later restart reserves fresh ones rather than insisting
+    /// on ports another program may have taken since.
     pub(super) async fn fail_running_dependants(
         &self,
         resource: &str,
         cause: &impl std::fmt::Display,
+        locked: &[String],
     ) {
+        if let Some(handle) = self.nodes.get(resource) {
+            handle.release_held_ports();
+        }
         let reason = format!("dependency `{resource}` failed: {cause}");
         let dependants: Vec<String> = self
             .plan
@@ -141,9 +159,14 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 continue;
             };
             // Held while the dependant is stopped, so that an operation on it
-            // does not run on a half-stopped resource. No operation holds one
-            // lock while waiting for another, so this wait cannot deadlock.
-            let _guard = Arc::clone(&handle.operation_lock).lock_owned().await;
+            // does not run on a half-stopped resource. A lock the caller holds
+            // already is not taken again. No other operation holds one lock
+            // while waiting for another, so this wait cannot deadlock.
+            let _guard = if locked.contains(&dependant) {
+                None
+            } else {
+                Some(Arc::clone(&handle.operation_lock).lock_owned().await)
+            };
             let status = self.status_of(&dependant);
             if matches!(status, Ok(NodeStatus::Pending | NodeStatus::Starting)) {
                 // Mid-start: it may already have rendered the stale port, and
@@ -222,10 +245,13 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// When shutdown began while the operation was in flight, nothing is
     /// started if it had not begun to, and what it started is removed once it
     /// ends: the teardown may already be over by then.
+    ///
+    /// `locked` names the resources whose operation lock the caller holds.
     async fn start_node(
         &self,
         name: &str,
         pinned_ports: Vec<PortBinding>,
+        locked: &[String],
     ) -> Result<(), LifecycleError> {
         if self.is_admission_closed() {
             self.discard_late_run(name, false).await;
@@ -234,7 +260,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 status: STOPPING_LABEL.to_owned(),
             });
         }
-        let outcome = self.run_start_sequence(name, pinned_ports).await;
+        let outcome = self.run_start_sequence(name, pinned_ports, locked).await;
         if self.is_admission_closed() {
             self.discard_late_run(name, outcome.is_err()).await;
         }
@@ -246,6 +272,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         &self,
         name: &str,
         pinned_ports: Vec<PortBinding>,
+        locked: &[String],
     ) -> Result<(), LifecycleError> {
         let node = self
             .plan
@@ -289,6 +316,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             Arc::clone(&self.generated_secrets),
             node.start_mode,
             pinned_ports,
+            locked.to_vec(),
             self.clone(),
         )
         .await

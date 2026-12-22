@@ -118,7 +118,7 @@ struct NodeHandle {
     /// The ports the last run of a fork was published on, as read back. The
     /// dependants of the resource hold these ports, so a restart asks for
     /// exactly them. Empty for the primary instance, which reads nothing back,
-    /// and once the run is forgotten.
+    /// once the run is forgotten, and once its dependants were failed.
     held_ports: Arc<Mutex<Vec<PortBinding>>>,
     /// Which starts of this resource must not go on: a dependency lost the
     /// port they rendered into their environment. Every start takes a ticket
@@ -149,6 +149,18 @@ impl NodeHandle {
         }
     }
 
+    /// Forgets the watcher of the node if it is the task `watcher`, without
+    /// aborting it. A newer watcher is left in place.
+    fn forget_exit_watcher(&self, watcher: tokio::task::Id) {
+        let mut current = lock_ignoring_poison(&self.exit_watcher);
+        if current
+            .as_ref()
+            .is_some_and(|handle| handle.id() == watcher)
+        {
+            *current = None;
+        }
+    }
+
     /// Takes the ticket of a start that is beginning.
     fn begin_start(&self) -> u64 {
         let mut tickets = lock_ignoring_poison(&self.tickets);
@@ -173,6 +185,12 @@ impl NodeHandle {
     /// Whether no start has begun since the one holding `ticket`.
     fn is_latest_start(&self, ticket: u64) -> bool {
         lock_ignoring_poison(&self.tickets).last == ticket
+    }
+
+    /// Lets go of the ports the last run held for its dependants, once none
+    /// of them is wired to those ports any more.
+    fn release_held_ports(&self) {
+        lock_ignoring_poison(&self.held_ports).clear();
     }
 
     /// Withdraws what the current run published (start instant, addresses,
@@ -489,6 +507,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                     generated_secrets,
                     start_mode,
                     Vec::new(),
+                    Vec::new(),
                     owner,
                 )
                 .await
@@ -749,6 +768,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
     generated_secrets: Arc<dyn GeneratedSecretStore>,
     start_mode: StartMode,
     pinned_ports: Vec<PortBinding>,
+    locked: Vec<String>,
     owner: LifecycleManager<R>,
 ) -> Result<(), LifecycleError> {
     let ticket = handle.begin_start();
@@ -1050,7 +1070,7 @@ async fn start_one<R: ResourceRuntime + 'static>(
             if ended && holds_ports {
                 // The ports this run held are free now, and a dependant may
                 // still be wired to them.
-                owner.fail_running_dependants(&name, &source).await;
+                owner.fail_running_dependants(&name, &source, &locked).await;
             }
             Err(LifecycleError::Start {
                 resource: name,
