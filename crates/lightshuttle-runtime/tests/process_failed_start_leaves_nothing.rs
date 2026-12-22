@@ -17,6 +17,7 @@
 //! unique token carried in its command line, and its death is awaited by
 //! polling up to a generous deadline rather than after a fixed delay.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -41,7 +42,7 @@ async fn a_start_that_fails_to_record_leaves_no_process_running() {
     let runtime = ProcessRuntime::new(&state_root_file);
     let spec = ProcessSpec::new(
         NAME.to_owned(),
-        PROJECT.to_owned(),
+        InstanceScope::primary(PROJECT),
         "worker".to_owned(),
         long_running_command(&token),
     );

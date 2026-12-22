@@ -5,6 +5,7 @@
 //! test pins the whole path from a manifest port form to the address shown to
 //! the developer, not an isolated helper.
 
+use lightshuttle_spec::InstanceScope;
 use std::net::IpAddr;
 
 use lightshuttle_manifest::{Manifest, ResourceKind};
@@ -20,7 +21,7 @@ const GATEWAY: &str = "172.18.0.1";
 fn lowered(yaml: &str, name: &str) -> ResourceSpec {
     let manifest = Manifest::parse(yaml).expect("manifest parses");
     let kind: &ResourceKind = manifest.resources.get(name).expect("resource is declared");
-    let result = from_resource("shop", name, kind);
+    let result = from_resource(&InstanceScope::primary("shop"), name, kind);
     assert!(
         result.is_ok(),
         "resource `{name}` must lower, got: {:?}",
@@ -60,7 +61,7 @@ fn bind(address: &str) -> IpAddr {
 fn container_spec_publishing_on(host_address: Option<&str>) -> ResourceSpec {
     let mut spec = ContainerSpec::new(
         "shop_web".to_owned(),
-        "shop".to_owned(),
+        InstanceScope::primary("shop"),
         "web".to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     );

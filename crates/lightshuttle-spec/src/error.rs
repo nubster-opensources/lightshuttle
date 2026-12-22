@@ -68,4 +68,18 @@ pub enum SpecError {
         /// The resource that publishes nothing.
         resource: String,
     },
+
+    /// A process of a fork declares a port and also sets `PORT` itself.
+    ///
+    /// A fork reserves the port a process listens on and hands it over through
+    /// `PORT`. A `PORT` set by the manifest would replace the reserved one, and
+    /// the process would listen on a port the reservation never checked, one
+    /// that may belong to the primary instance.
+    #[error(
+        "process `{resource}` declares a port and sets PORT itself; a fork reserves its own port and hands it over through PORT, so remove PORT from its env"
+    )]
+    PortVariableInFork {
+        /// The process that sets `PORT`.
+        resource: String,
+    },
 }

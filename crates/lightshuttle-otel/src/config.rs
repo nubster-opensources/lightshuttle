@@ -1,5 +1,6 @@
 //! OpenTelemetry collector configuration and container spec generation.
 
+use lightshuttle_runtime::InstanceScope;
 use lightshuttle_runtime::{ContainerSpec, ImageSource, PortBinding};
 
 /// Reserved resource name for the bundled collector inside the lifecycle plan.
@@ -12,6 +13,9 @@ pub const SYNTHETIC_RESOURCE_NAME: &str = "lightshuttle_otel";
 
 /// Default OTLP gRPC port (collector receiver).
 const DEFAULT_OTLP_GRPC_PORT: u16 = 4317;
+
+/// Port the collector listens on for OTLP gRPC inside its container.
+pub(crate) const OTLP_GRPC_CONTAINER_PORT: u16 = DEFAULT_OTLP_GRPC_PORT;
 
 /// Default OTLP HTTP port (collector receiver).
 const DEFAULT_OTLP_HTTP_PORT: u16 = 4318;
@@ -67,9 +71,9 @@ impl CollectorConfig {
         }
     }
 
-    /// Compute the in-network hostname the collector will advertise.
+    /// The in-network hostname the collector advertises: its network alias,
+    /// the same for every instance of a project.
     ///
-    /// Follows the LightShuttle `<project>_<resource>` container naming convention.
     /// This hostname is used when injecting `OTEL_EXPORTER_OTLP_ENDPOINT` into dependents.
     ///
     /// # Example
@@ -78,11 +82,11 @@ impl CollectorConfig {
     /// use lightshuttle_otel::CollectorConfig;
     ///
     /// let config = CollectorConfig::defaults();
-    /// assert_eq!(config.hostname("demo"), "demo_lightshuttle_otel");
+    /// assert_eq!(config.hostname(), "lightshuttle_otel");
     /// ```
     #[must_use]
-    pub fn hostname(&self, project: &str) -> String {
-        format!("{project}_{SYNTHETIC_RESOURCE_NAME}")
+    pub fn hostname(&self) -> &'static str {
+        SYNTHETIC_RESOURCE_NAME
     }
 
     /// Materialize into a [`ContainerSpec`] runnable by [`lightshuttle_runtime`].
@@ -99,14 +103,15 @@ impl CollectorConfig {
     ///
     /// ```
     /// use lightshuttle_otel::CollectorConfig;
+    /// use lightshuttle_runtime::InstanceScope;
     ///
     /// let config = CollectorConfig::defaults();
-    /// let spec = config.to_container_spec("myapp");
+    /// let spec = config.to_container_spec(&InstanceScope::primary("myapp"));
     /// assert_eq!(spec.name, "myapp_lightshuttle_otel");
     /// assert_eq!(spec.ports.len(), 2);
     /// ```
     #[must_use]
-    pub fn to_container_spec(&self, project: &str) -> ContainerSpec {
+    pub fn to_container_spec(&self, scope: &InstanceScope) -> ContainerSpec {
         // No Docker healthcheck. The previous `... || exit 0` probe
         // always reported healthy and masked a crashed collector. The
         // collector image runs `--config=builtin:default-config`,
@@ -116,8 +121,8 @@ impl CollectorConfig {
         // observes a stopped container and fails rather than passing
         // a dead collector off as healthy.
         let mut spec = ContainerSpec::new(
-            format!("{project}_{SYNTHETIC_RESOURCE_NAME}"),
-            project.to_owned(),
+            scope.container_name(SYNTHETIC_RESOURCE_NAME),
+            scope.clone(),
             SYNTHETIC_RESOURCE_NAME.to_owned(),
             ImageSource::Pull(self.image.clone()),
         );
@@ -158,22 +163,33 @@ mod tests {
     }
 
     #[test]
-    fn hostname_is_project_prefixed() {
+    fn hostname_is_the_collector_alias() {
         let cfg = CollectorConfig::defaults();
-        assert_eq!(cfg.hostname("demo"), "demo_lightshuttle_otel");
+        assert_eq!(cfg.hostname(), "lightshuttle_otel");
     }
 
     #[test]
     fn to_container_spec_publishes_both_otlp_ports() {
         let cfg = CollectorConfig::defaults();
-        let spec = cfg.to_container_spec("demo");
+        let spec = cfg.to_container_spec(&InstanceScope::primary("demo"));
 
         assert_eq!(spec.name, "demo_lightshuttle_otel");
-        assert_eq!(spec.project, "demo");
+        assert_eq!(spec.scope().effective_name(), "demo");
         assert_eq!(spec.resource, "lightshuttle_otel");
         assert_eq!(spec.ports.len(), 2);
         let host_ports: Vec<u16> = spec.ports.iter().map(|p| p.host_port).collect();
         assert!(host_ports.contains(&4317));
         assert!(host_ports.contains(&4318));
+    }
+
+    #[test]
+    fn a_fork_collector_is_named_and_scoped_by_its_instance() {
+        let key = lightshuttle_runtime::InstanceKey::parse("k").expect("a valid key");
+        let scope = InstanceScope::keyed("demo", key, std::path::PathBuf::from("/work/tree"));
+
+        let spec = CollectorConfig::defaults().to_container_spec(&scope);
+
+        assert_eq!(spec.name, "demo.k_lightshuttle_otel");
+        assert_eq!(spec.scope().effective_name(), "demo.k");
     }
 }

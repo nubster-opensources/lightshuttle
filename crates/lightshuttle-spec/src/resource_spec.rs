@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::instance::InstanceScope;
 use crate::process_spec::ProcessSpec;
 use crate::spec::ContainerSpec;
 
@@ -41,12 +42,12 @@ impl ResourceSpec {
         }
     }
 
-    /// Project the resource belongs to.
+    /// Instance of the stack the resource belongs to.
     #[must_use]
-    pub fn project(&self) -> &str {
+    pub fn scope(&self) -> &InstanceScope {
         match self {
-            Self::Container(spec) => &spec.project,
-            Self::Process(spec) => &spec.project,
+            Self::Container(spec) => spec.scope(),
+            Self::Process(spec) => spec.scope(),
         }
     }
 

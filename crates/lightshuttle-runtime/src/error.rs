@@ -56,6 +56,18 @@ pub enum RuntimeError {
         source: bollard::errors::Error,
     },
 
+    /// A container carries the requested name but belongs to another
+    /// instance, so it was left untouched.
+    #[error(
+        "container `{name}` belongs to `{owner}`; stop that instance or pick another key with `--instance`"
+    )]
+    NotOwned {
+        /// Name of the container that was refused.
+        name: String,
+        /// Effective name of the instance that owns it, read from its label.
+        owner: String,
+    },
+
     /// The runtime refused to remove a container.
     #[error("failed to remove container `{name}`")]
     Remove {
@@ -106,6 +118,31 @@ pub enum RuntimeError {
         /// Underlying error from the container daemon.
         #[source]
         source: bollard::errors::Error,
+    },
+
+    /// A fork published no host port for a container port it declares, so a
+    /// dependant has no real address to reach it on.
+    #[error("`{resource}` published no host port for container port {container_port}")]
+    MissingPublishedPort {
+        /// Resource that was started.
+        resource: String,
+        /// Container port for which no host port was found.
+        container_port: u16,
+    },
+
+    /// A fork was given a host port that the manifest declares for a resource.
+    ///
+    /// The declared ports belong to the primary instance, which may be using
+    /// the port or start on it later. The resource is stopped rather than left
+    /// running on it.
+    #[error(
+        "`{resource}` was given host port {port}, which the manifest declares for a resource of the primary instance; it was stopped"
+    )]
+    DeclaredPortTaken {
+        /// Resource that was given the port.
+        resource: String,
+        /// The host port that is declared in the manifest.
+        port: u16,
     },
 
     /// The container does not exist on the daemon.
@@ -188,6 +225,75 @@ pub enum RuntimeError {
         resource: String,
         /// Exit status, or `None` when a signal ended the process.
         exit_code: Option<i32>,
+    },
+
+    /// A process of a fork ended while it was expected to stay up, on a port
+    /// that was reserved for it.
+    ///
+    /// The usual cause is a program that ignores `PORT` and fails to bind the
+    /// port it hard-codes, which another instance holds. Distinct from
+    /// [`Self::ProcessExited`] so that the primary instance keeps its message.
+    #[error(
+        "process `{resource}` {}; it was given PORT={port}, read the port from the PORT environment variable",
+        describe_unexpected_end(*exit_code)
+    )]
+    ProcessExitedOnReservedPort {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Exit status, or `None` when a signal ended the process.
+        exit_code: Option<i32>,
+        /// Port reserved for the process.
+        port: u16,
+    },
+
+    /// No free loopback port could be reserved for a process of a fork.
+    #[error("failed to reserve a port for process `{resource}`")]
+    ProcessPortReservation {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Underlying operating system error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Every port reserved for a process of a fork was taken by another
+    /// program before the process could listen on it.
+    #[error("no free port could be given to process `{resource}` after {attempts} attempts")]
+    ProcessPortUnavailable {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// How many ports were reserved and lost.
+        attempts: u32,
+    },
+
+    /// The port a process of a fork was published on before its restart was
+    /// taken by another program.
+    ///
+    /// The dependants of the process still hold that port, so a different one
+    /// is never substituted: the restart fails and the dependants are stopped.
+    #[error(
+        "port {port}, reserved for process `{resource}` before its restart, is held by another program"
+    )]
+    ProcessPinnedPortUnavailable {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// The port the previous run was published on.
+        port: u16,
+    },
+
+    /// A process of a fork is running but does not listen on the port that was
+    /// reserved for it.
+    ///
+    /// The usual cause is a program that listens on a hard-coded port instead
+    /// of the one in `PORT`.
+    #[error(
+        "process `{resource}` did not listen on PORT={port}; read the port from the PORT environment variable"
+    )]
+    ProcessNotListening {
+        /// Resource name as declared in the manifest.
+        resource: String,
+        /// Port reserved for the process.
+        port: u16,
     },
 
     /// A process group could not be signalled, or did not end.

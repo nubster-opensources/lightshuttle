@@ -20,6 +20,7 @@
 //! resource, then renders the result through the [`PlaceholderRenderer`] that
 //! matches its target.
 
+use lightshuttle_spec::InstanceScope;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -154,11 +155,16 @@ impl ResourceDirectory {
                 Target::Compose => name.clone(),
                 Target::Kubernetes | Target::Helm => dns_name(name)?,
             };
-            let resolved = from_resource_on_host(&manifest.project.name, name, kind, &host)
-                .map_err(|source| ExportError::Spec {
-                    resource: name.clone(),
-                    source,
-                })?;
+            let resolved = from_resource_on_host(
+                &InstanceScope::primary(&manifest.project.name),
+                name,
+                kind,
+                &host,
+            )
+            .map_err(|source| ExportError::Spec {
+                resource: name.clone(),
+                source,
+            })?;
             outputs.insert(name.clone(), resolved.outputs);
         }
         Ok(Self { outputs, target })

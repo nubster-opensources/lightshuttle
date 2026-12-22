@@ -4,6 +4,7 @@
 //! container, the published host port from a native process.
 
 use lightshuttle_manifest::Manifest;
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{ConsumerKind, ResourceOutputs, from_resource, outputs_for_consumer};
 
 const POSTGRES_CONTAINER_PORT: u16 = 5432;
@@ -18,8 +19,12 @@ fn published_ports(manifest: &Manifest, resource: &str) -> Vec<(u16, u16)> {
         .resources
         .get(resource)
         .unwrap_or_else(|| panic!("resource `{resource}` is missing"));
-    let resolved =
-        from_resource(&manifest.project.name, resource, kind).expect("resolution succeeds");
+    let resolved = from_resource(
+        &InstanceScope::primary(&manifest.project.name),
+        resource,
+        kind,
+    )
+    .expect("resolution succeeds");
     resolved
         .spec
         .as_container()
@@ -35,7 +40,13 @@ fn outputs(manifest: &Manifest, resource: &str, consumer: ConsumerKind) -> Resou
         .resources
         .get(resource)
         .unwrap_or_else(|| panic!("resource `{resource}` is missing"));
-    outputs_for_consumer(&manifest.project.name, resource, kind, consumer).expect("outputs render")
+    outputs_for_consumer(
+        &InstanceScope::primary(&manifest.project.name),
+        resource,
+        kind,
+        consumer,
+    )
+    .expect("outputs render")
 }
 
 fn as_process() -> ConsumerKind {

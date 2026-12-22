@@ -117,6 +117,8 @@ resources:
 
 ## Where to go next
 
+- For how the network, names and host ports differ between the primary
+  instance and a fork, see [Instances](instances.md).
 - For the step-by-step task, including the full `LSH_*` table, see
   [Reach one resource from another](../how-to/networking-and-discovery.md).
 - To understand when a dependency is considered ready to be reached, read

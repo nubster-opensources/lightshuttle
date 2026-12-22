@@ -7,12 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
-use lightshuttle_spec::ProcessSpec;
+use lightshuttle_spec::{InstanceScope, ProcessSpec};
 
 use crate::error::{Result, RuntimeError};
 use crate::process::launcher::{self, ProcessExit, RunningProcess};
+use crate::process::port_reservation::{
+    Attempt, fork_launch_spec, is_listening, is_loopback_port_free, needs_reservation,
+    reserve_loopback_port, start_on_pinned_port, start_with_reservation,
+};
 use crate::process::registry::{ProcessRecord, ProcessRegistry};
-use crate::runtime::{ContainerStatus, LogChunkStream, ResourceId};
+use crate::runtime::{ContainerStatus, LogChunkStream, PublishedPort, ResourceId};
 use crate::sync::lock_ignoring_poison;
 
 /// The native processes this supervisor started, and the registry that
@@ -33,6 +37,8 @@ pub struct ProcessRuntime {
     /// answer for a process *this* supervisor owns, which the registry cannot:
     /// it holds numbers, not the buffer a process printed into.
     supervised: Mutex<HashMap<String, Supervised>>,
+    /// How long a fork process is waited for to listen on its reserved port.
+    listen_budget: Duration,
 }
 
 /// One process this supervisor started, with the manifest coordinates needed
@@ -44,9 +50,22 @@ pub struct ProcessRuntime {
 /// `web` and `my` plus `app_web`, and picking either would be wrong half the
 /// time.
 struct Supervised {
-    project: String,
+    scope: InstanceScope,
     resource: String,
     process: Arc<RunningProcess>,
+    /// Port the process was told to listen on, when it declared one: the
+    /// declared port, or the one reserved for it in a fork.
+    port: Option<u16>,
+    /// Port the manifest declared, which is what a consumer's binding is
+    /// keyed by.
+    declared_port: Option<u16>,
+    /// Port reserved for the process, in an instance that remaps host ports.
+    /// `None` for the primary instance, which is never probed.
+    reserved_port: Option<u16>,
+    /// Address the process was told to bind to.
+    bind_address: IpAddr,
+    /// When the process was started: the listening deadline counts from here.
+    spawned_at: tokio::time::Instant,
 }
 
 /// A process the registry of a project holds, and whether its number still
@@ -94,6 +113,71 @@ const ABANDONED_START_GRACE: Duration = Duration::ZERO;
 
 /// How often [`ProcessRuntime::wait_exit`] looks at the process.
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long a reserved port must keep answering before the process behind it
+/// is taken to be the one listening.
+///
+/// Another program that took the port first answers too, until the process
+/// that lost the race ends, which it does at once.
+const PORT_RACE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Default time a fork process is given to listen on its reserved port.
+///
+/// The floor of the health budget of a container, so a fork is no stricter
+/// with a slow starter than a container is.
+const DEFAULT_LISTEN_BUDGET: Duration = Duration::from_secs(60);
+
+/// How often the settle window and the listening probe look again.
+const PROBE_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Spawns `launch` on the reserved `port` and waits for it to listen.
+///
+/// The attempt is a lost race when another program holds the port before the
+/// process is started, or when the process ends before it listens and the
+/// port is held by another program: it is reaped and the attempt reports it.
+/// A process that ends with the port free failed for another reason, which
+/// the health wait reports with the exit it observed. The wait stops once the
+/// port has kept answering for [`PORT_RACE_WINDOW`], or after `budget`.
+async fn start_on_reserved_port(
+    launch: &ProcessSpec,
+    bind_address: IpAddr,
+    port: u16,
+    budget: Duration,
+) -> Result<Attempt<RunningProcess>> {
+    if !is_loopback_port_free(port) {
+        return Ok(Attempt::LostRace);
+    }
+    let running = launcher::spawn(launch, bind_address)?;
+    // The wait below can last a minute, and nothing holds the process yet: a
+    // start abandoned meanwhile would leave it running with no way to stop it.
+    let guard = running.abandon_unless_disarmed();
+    let started = tokio::time::Instant::now();
+    let mut answering_since: Option<tokio::time::Instant> = None;
+    loop {
+        if running.exit().is_some() {
+            guard.disarm();
+            if is_loopback_port_free(port) {
+                return Ok(Attempt::Started(running));
+            }
+            let _ = running.stop(ABANDONED_START_GRACE).await;
+            return Ok(Attempt::LostRace);
+        }
+        if is_listening(bind_address, port).await {
+            let since = *answering_since.get_or_insert_with(tokio::time::Instant::now);
+            if since.elapsed() >= PORT_RACE_WINDOW {
+                guard.disarm();
+                return Ok(Attempt::Started(running));
+            }
+        } else {
+            answering_since = None;
+        }
+        if started.elapsed() >= budget {
+            guard.disarm();
+            return Ok(Attempt::Started(running));
+        }
+        tokio::time::sleep(PROBE_INTERVAL).await;
+    }
+}
 
 /// Stops the group behind `process`, allowing `grace`.
 ///
@@ -154,7 +238,16 @@ impl ProcessRuntime {
         Self {
             state_root: state_root.to_path_buf(),
             supervised: Mutex::new(HashMap::new()),
+            listen_budget: DEFAULT_LISTEN_BUDGET,
         }
+    }
+
+    /// Sets how long a fork process is waited for to listen on its reserved
+    /// port, both while it starts and in [`Self::wait_listening`].
+    #[must_use]
+    pub fn with_listen_budget(mut self, budget: Duration) -> Self {
+        self.listen_budget = budget;
+        self
     }
 
     /// Directory under which this runtime keeps its per-project registries.
@@ -180,19 +273,60 @@ impl ProcessRuntime {
     /// Returns an error when the previous group cannot be stopped, the process
     /// cannot be started or the registry cannot be written.
     pub async fn start(&self, spec: &ProcessSpec, bind_address: IpAddr) -> Result<ResourceId> {
+        self.start_reserving(spec, bind_address, reserve_loopback_port)
+            .await
+    }
+
+    /// The body of [`Self::start`], over the way a port is reserved.
+    ///
+    /// Taken as a parameter so that a test can make a reserved port be lost
+    /// on demand, which no real reservation does reliably.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::start`].
+    #[doc(hidden)]
+    pub async fn start_reserving<Reserve>(
+        &self,
+        spec: &ProcessSpec,
+        bind_address: IpAddr,
+        reserve: Reserve,
+    ) -> Result<ResourceId>
+    where
+        Reserve: FnMut() -> std::io::Result<u16>,
+    {
         // Stopped before spawning, not after, so the new process does not
         // race the old one for the port it binds.
         self.stop(&ResourceId::new(spec.name.clone()), REPLACED_GROUP_GRACE)
             .await?;
 
-        let running = launcher::spawn(spec, bind_address)?;
+        let spawned_at = tokio::time::Instant::now();
+        let (running, effective_port) = if needs_reservation(spec) {
+            let resource = spec.resource.clone();
+            let attempt = |port| {
+                let launch = fork_launch_spec(spec, port);
+                let budget = self.listen_budget;
+                async move { start_on_reserved_port(&launch, bind_address, port, budget).await }
+            };
+            // A restart asks for the port its dependants hold, and for no
+            // other: they were never told of another one.
+            let (port, running) = match spec.pinned_port {
+                Some(pinned) => start_on_pinned_port(&resource, pinned, attempt).await?,
+                None => {
+                    start_with_reservation(&resource, &spec.avoided_ports, reserve, attempt).await?
+                }
+            };
+            (running, Some(port))
+        } else {
+            (launcher::spawn(spec, bind_address)?, spec.port)
+        };
 
         // Recorded only when the system reported a start instant. Without one
         // there is nothing a later `down` could safely match against, and a
         // record it cannot verify is a record it must not act on, so writing it
         // would only create something to be ignored.
         if let Some(started_at_epoch_seconds) = running.started_at_epoch_seconds() {
-            let recorded = self.registry(&spec.project).record(ProcessRecord {
+            let recorded = self.registry(spec.scope()).record(ProcessRecord {
                 resource: spec.resource.clone(),
                 pid: running.pid(),
                 started_at_epoch_seconds,
@@ -210,9 +344,14 @@ impl ProcessRuntime {
         let displaced = lock_ignoring_poison(&self.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.project.clone(),
+                scope: spec.scope().clone(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
+                port: effective_port,
+                declared_port: spec.port,
+                reserved_port: needs_reservation(spec).then_some(effective_port).flatten(),
+                bind_address,
+                spawned_at,
             },
         );
 
@@ -245,15 +384,15 @@ impl ProcessRuntime {
             .map(|supervised| {
                 (
                     Arc::clone(&supervised.process),
-                    supervised.project.clone(),
+                    supervised.scope.clone(),
                     supervised.resource.clone(),
                 )
             });
 
-        let Some((process, project, resource)) = held else {
+        let Some((process, scope, resource)) = held else {
             // Not ours to stop through this path. A group left behind by a
             // supervisor that has since died is reclaimed through
-            // `reclaim_project`, from the registry, which is the only place
+            // `reclaim_instance`, from the registry, which is the only place
             // that knows it exists.
             return Ok(());
         };
@@ -276,7 +415,7 @@ impl ProcessRuntime {
             // The record is dropped whether or not the group went quietly:
             // leaving it would make the next `down` try again on a number that
             // either no longer exists or was never ours.
-            self.registry(&project).forget(&resource)?;
+            self.registry(&scope).forget(&resource)?;
         }
         outcome
     }
@@ -371,7 +510,8 @@ impl ProcessRuntime {
         Ok(Box::pin(replay.chain(live)))
     }
 
-    /// Reclaims every process recorded for `project`, including those started
+    /// Reclaims every process recorded for the instance `scope` describes,
+    /// including those started
     /// by a supervisor that has since died.
     ///
     /// This is what makes `down` work from a terminal other than the one that
@@ -388,12 +528,15 @@ impl ProcessRuntime {
     ///
     /// Returns the first failure, after everything else has been tried: the
     /// registry cannot be read, or a live group cannot be stopped.
-    pub async fn reclaim_project(&self, project: &str, grace: Duration) -> Result<Vec<String>> {
-        self.reclaim_with(project, grace, launcher::stop_group)
-            .await
+    pub async fn reclaim_instance(
+        &self,
+        scope: &InstanceScope,
+        grace: Duration,
+    ) -> Result<Vec<String>> {
+        self.reclaim_with(scope, grace, launcher::stop_group).await
     }
 
-    /// The body of [`Self::reclaim_project`], over the way a group this
+    /// The body of [`Self::reclaim_instance`], over the way a group this
     /// supervisor holds no handle for is stopped by its number.
     ///
     /// Taken as a parameter so a test can make that one step fail on demand:
@@ -401,7 +544,7 @@ impl ProcessRuntime {
     /// endangering a bystander.
     async fn reclaim_with<Stop, Stopping>(
         &self,
-        project: &str,
+        scope: &InstanceScope,
         grace: Duration,
         stop_foreign: Stop,
     ) -> Result<Vec<String>>
@@ -409,7 +552,7 @@ impl ProcessRuntime {
         Stop: Fn(u32, Duration) -> Stopping,
         Stopping: std::future::Future<Output = Result<()>>,
     {
-        let registry = self.registry(project);
+        let registry = self.registry(scope);
         let mut skipped = Vec::new();
         // Every record is tried and every group is stopped, whatever happened
         // to the ones before: returning on the first failure would leave the
@@ -424,8 +567,7 @@ impl ProcessRuntime {
             // every later check reads as alive, so the grace window is spent
             // in full and the forced kill then reports whatever the platform
             // makes of a group holding nothing but zombies.
-            let outcome = if let Some(supervised) = self.take_supervised(project, &record.resource)
-            {
+            let outcome = if let Some(supervised) = self.take_supervised(scope, &record.resource) {
                 stop_process(supervised.process, grace).await
             } else if still_the_recorded_process(&record) {
                 // Nothing of ours holds this one: the inter-terminal case the
@@ -463,7 +605,7 @@ impl ProcessRuntime {
             let mut supervised = lock_ignoring_poison(&self.supervised);
             let keys: Vec<String> = supervised
                 .iter()
-                .filter(|(_, entry)| entry.project == project)
+                .filter(|(_, entry)| entry.scope.effective_name() == scope.effective_name())
                 .map(|(key, _)| key.clone())
                 .collect();
             keys.iter()
@@ -494,9 +636,9 @@ impl ProcessRuntime {
     /// # Errors
     ///
     /// Returns an error when the registry cannot be read.
-    pub fn recorded_processes(&self, project: &str) -> Result<Vec<RecordedProcess>> {
+    pub fn recorded_processes(&self, scope: &InstanceScope) -> Result<Vec<RecordedProcess>> {
         Ok(self
-            .registry(project)
+            .registry(scope)
             .records()?
             .into_iter()
             .map(|record| RecordedProcess {
@@ -526,11 +668,13 @@ impl ProcessRuntime {
     /// process was started under, and `<project>_<resource>` is not a decodable
     /// form, so rebuilding a key from a registry record would be a guess that
     /// is wrong whenever a resource name contains an underscore.
-    fn take_supervised(&self, project: &str, resource: &str) -> Option<Supervised> {
+    fn take_supervised(&self, scope: &InstanceScope, resource: &str) -> Option<Supervised> {
         let mut supervised = lock_ignoring_poison(&self.supervised);
         let key = supervised
             .iter()
-            .find(|(_, entry)| entry.project == project && entry.resource == resource)
+            .find(|(_, entry)| {
+                entry.scope.effective_name() == scope.effective_name() && entry.resource == resource
+            })
             .map(|(key, _)| key.clone())?;
         supervised.remove(&key)
     }
@@ -546,9 +690,108 @@ impl ProcessRuntime {
             .map(|supervised| supervised.resource.clone())
     }
 
-    /// Registry of `project`, rooted under this runtime's state root.
-    fn registry(&self, project: &str) -> ProcessRegistry {
-        ProcessRegistry::for_project(&self.state_root, project)
+    /// Registry of the instance `scope` describes, rooted under this runtime's
+    /// state root.
+    ///
+    /// Takes the scope rather than a name: the directory of a fork is not the
+    /// directory a primary instance of the same effective name would get.
+    fn registry(&self, scope: &InstanceScope) -> ProcessRegistry {
+        ProcessRegistry::for_instance(&self.state_root, scope)
+    }
+
+    /// The port the process behind `id` was told to listen on, as a published
+    /// port, or nothing when it declared none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process is unknown to this runtime.
+    pub fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        let supervised = lock_ignoring_poison(&self.supervised);
+        let entry =
+            supervised
+                .get(id.as_str())
+                .ok_or_else(|| RuntimeError::ProcessNotSupervised {
+                    name: id.as_str().to_owned(),
+                })?;
+        // Keyed by the declared port, the one a manifest and a consumer know;
+        // the host port is the one the process really listens on. They are the
+        // same in the primary instance.
+        Ok(entry
+            .port
+            .map(|port| PublishedPort {
+                container_port: entry.declared_port.unwrap_or(port),
+                host_port: port,
+            })
+            .into_iter()
+            .collect())
+    }
+
+    /// Waits until the process behind `id` accepts connections on the port
+    /// reserved for it, when it has one.
+    ///
+    /// Only a process of an instance that remaps host ports is probed: it was
+    /// told its port through `PORT`, and a program that ignores it listens
+    /// somewhere nobody looks. Failing here, with the port named, replaces a
+    /// dependant that would wait on a port nothing listens on. The primary
+    /// instance has no reserved port and returns at once, exactly as before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::ProcessNotSupervised`] for an unknown process,
+    /// [`RuntimeError::ProcessExited`] when it ends while waited for, and
+    /// [`RuntimeError::ProcessNotListening`] when nothing listens on the
+    /// reserved port within `timeout`.
+    pub async fn wait_listening(&self, id: &ResourceId, timeout: Duration) -> Result<()> {
+        let (process, resource, port, address, spawned_at) = {
+            let supervised = lock_ignoring_poison(&self.supervised);
+            let entry =
+                supervised
+                    .get(id.as_str())
+                    .ok_or_else(|| RuntimeError::ProcessNotSupervised {
+                        name: id.as_str().to_owned(),
+                    })?;
+            let Some(port) = entry.reserved_port else {
+                return Ok(());
+            };
+            (
+                Arc::clone(&entry.process),
+                entry.resource.clone(),
+                port,
+                entry.bind_address,
+                entry.spawned_at,
+            )
+        };
+
+        // Counted from the start: the start already waited for the port, and
+        // a process that never listened must not be waited for twice as long.
+        let deadline = spawned_at + timeout;
+        loop {
+            if let Some(exit) = process.exit() {
+                return Err(RuntimeError::ProcessExitedOnReservedPort {
+                    resource,
+                    exit_code: match exit {
+                        ProcessExit::Code(code) => Some(code),
+                        ProcessExit::Signal(_) => None,
+                    },
+                    port,
+                });
+            }
+            if is_listening(address, port).await {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(RuntimeError::ProcessNotListening { resource, port });
+            }
+            tokio::time::sleep(PROBE_INTERVAL).await;
+        }
+    }
+
+    /// The port reserved for the process behind `id`, when it belongs to an
+    /// instance that remaps host ports.
+    pub(crate) fn reserved_port_of(&self, id: &ResourceId) -> Option<u16> {
+        lock_ignoring_poison(&self.supervised)
+            .get(id.as_str())
+            .and_then(|entry| entry.reserved_port)
     }
 
     /// The live process behind `id`, when this supervisor started it.
@@ -564,6 +807,7 @@ impl ProcessRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::InstanceScope;
     use std::net::Ipv4Addr;
 
     use super::*;
@@ -610,19 +854,23 @@ mod tests {
     ) -> (usize, Result<Vec<String>>) {
         let attempts = std::sync::atomic::AtomicUsize::new(0);
         let outcome = runtime
-            .reclaim_with("reclaim-failure", Duration::ZERO, |pid, _| {
-                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async move {
-                    if attempt == 0 {
-                        Err(RuntimeError::ProcessStop {
-                            pid,
-                            reason: "refused on purpose".to_owned(),
-                        })
-                    } else {
-                        Ok(())
+            .reclaim_with(
+                &InstanceScope::primary("reclaim-failure"),
+                Duration::ZERO,
+                |pid, _| {
+                    let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if attempt == 0 {
+                            Err(RuntimeError::ProcessStop {
+                                pid,
+                                reason: "refused on purpose".to_owned(),
+                            })
+                        } else {
+                            Ok(())
+                        }
                     }
-                }
-            })
+                },
+            )
             .await;
         (attempts.load(std::sync::atomic::Ordering::SeqCst), outcome)
     }
@@ -631,7 +879,9 @@ mod tests {
     async fn reclaim_stops_every_recorded_process_after_a_failure() {
         let root = tempfile::tempdir().expect("temp state root is created");
         let runtime = ProcessRuntime::new(root.path());
-        record_twice_for_this_process(&runtime.registry("reclaim-failure"));
+        record_twice_for_this_process(
+            &runtime.registry(&InstanceScope::primary("reclaim-failure")),
+        );
 
         let (attempts, outcome) = reclaim_failing_on_the_first_stop(&runtime).await;
 
@@ -650,7 +900,7 @@ mod tests {
     async fn reclaim_keeps_only_the_records_it_failed_to_stop() {
         let root = tempfile::tempdir().expect("temp state root is created");
         let runtime = ProcessRuntime::new(root.path());
-        let registry = runtime.registry("reclaim-failure");
+        let registry = runtime.registry(&InstanceScope::primary("reclaim-failure"));
         record_twice_for_this_process(&registry);
 
         let _ = reclaim_failing_on_the_first_stop(&runtime).await;
@@ -678,7 +928,7 @@ mod tests {
     async fn stopping_a_group_whose_leader_exited_unreaped_succeeds_without_grace() {
         let spec = ProcessSpec::new(
             format!("{PROJECT}_brief"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "brief".to_owned(),
             vec!["sh".to_owned(), "-c".to_owned(), "exit 0".to_owned()],
         );
@@ -706,7 +956,7 @@ mod tests {
         for attempt in 0..20 {
             let spec = ProcessSpec::new(
                 format!("{PROJECT}_exiting_{attempt}"),
-                PROJECT.to_owned(),
+                InstanceScope::primary(PROJECT),
                 format!("exiting_{attempt}"),
                 vec![
                     "sh".to_owned(),
@@ -744,7 +994,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_worker"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "worker".to_owned(),
             long_running_command(),
         );
@@ -754,14 +1004,19 @@ mod tests {
         lock_ignoring_poison(&runtime.supervised).insert(
             spec.name.clone(),
             Supervised {
-                project: spec.project.clone(),
+                scope: spec.scope().clone(),
                 resource: spec.resource.clone(),
                 process: Arc::new(running),
+                port: spec.port,
+                declared_port: spec.port,
+                reserved_port: None,
+                bind_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                spawned_at: tokio::time::Instant::now(),
             },
         );
 
         runtime
-            .reclaim_project(PROJECT, Duration::from_secs(2))
+            .reclaim_instance(&InstanceScope::primary(PROJECT), Duration::from_secs(2))
             .await
             .expect("the project is reclaimed");
 
@@ -806,7 +1061,7 @@ mod tests {
         );
         let spec = ProcessSpec::new(
             "shared-handle_probe".to_owned(),
-            "shared-handle".to_owned(),
+            InstanceScope::primary("shared-handle"),
             "probe".to_owned(),
             vec![
                 "powershell".to_owned(),
@@ -879,7 +1134,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_abandoned"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "abandoned".to_owned(),
             long_running_command(),
         );
@@ -898,7 +1153,7 @@ mod tests {
             );
             assert_eq!(
                 runtime
-                    .recorded_processes(PROJECT)
+                    .recorded_processes(&InstanceScope::primary(PROJECT))
                     .expect("the registry is readable")
                     .len(),
                 1,
@@ -916,7 +1171,7 @@ mod tests {
         );
         assert!(
             runtime
-                .recorded_processes(PROJECT)
+                .recorded_processes(&InstanceScope::primary(PROJECT))
                 .expect("the registry is readable")
                 .is_empty(),
             "the record is forgotten once stopped"
@@ -932,7 +1187,7 @@ mod tests {
         let runtime = ProcessRuntime::new(root.path());
         let spec = ProcessSpec::new(
             format!("{PROJECT}_stubborn"),
-            PROJECT.to_owned(),
+            InstanceScope::primary(PROJECT),
             "stubborn".to_owned(),
             ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
                 .map(str::to_owned)

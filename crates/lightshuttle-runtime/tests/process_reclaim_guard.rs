@@ -22,6 +22,7 @@
 //! Nothing here can harm a bystander. The only number these tests name is
 //! their own, and one that no process holds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -55,7 +56,7 @@ async fn a_record_whose_start_instant_disagrees_is_skipped_and_not_stopped() {
 
     let runtime = ProcessRuntime::new(root.path());
     let skipped = runtime
-        .reclaim_project(PROJECT, GRACE)
+        .reclaim_instance(&InstanceScope::primary(PROJECT), GRACE)
         .await
         .expect("reclaiming reads the registry without error");
 
@@ -85,7 +86,7 @@ async fn a_record_naming_a_number_no_process_holds_is_skipped() {
 
     let runtime = ProcessRuntime::new(root.path());
     let skipped = runtime
-        .reclaim_project(PROJECT, GRACE)
+        .reclaim_instance(&InstanceScope::primary(PROJECT), GRACE)
         .await
         .expect("reclaiming reads the registry without error");
 
@@ -109,7 +110,7 @@ async fn the_registry_is_emptied_even_when_every_record_was_skipped() {
         .expect("the record is written");
 
     ProcessRuntime::new(root.path())
-        .reclaim_project(PROJECT, GRACE)
+        .reclaim_instance(&InstanceScope::primary(PROJECT), GRACE)
         .await
         .expect("reclaiming succeeds");
 
@@ -144,7 +145,7 @@ async fn a_process_started_here_is_reclaimed_rather_than_skipped() {
 
     let spec = ProcessSpec::new(
         "reclaimed_worker".to_owned(),
-        "reclaimed".to_owned(),
+        InstanceScope::primary("reclaimed"),
         "worker".to_owned(),
         long_running_command(),
     );
@@ -161,7 +162,7 @@ async fn a_process_started_here_is_reclaimed_rather_than_skipped() {
         .expect("starting a process must record it");
 
     let skipped = runtime
-        .reclaim_project("reclaimed", GRACE)
+        .reclaim_instance(&InstanceScope::primary("reclaimed"), GRACE)
         .await
         .expect("reclaiming succeeds");
 

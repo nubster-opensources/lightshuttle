@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use lightshuttle_spec::managed_volume_name;
+use lightshuttle_spec::InstanceScope;
 
 use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
 use crate::error::{Result, RuntimeError};
@@ -18,29 +18,29 @@ pub struct ManagedVolume {
     pub resource: String,
 }
 
-/// Whether the named volume `name`, bound by `resource` of `project`, is the
-/// one LightShuttle derives and therefore manages.
+/// Whether the named volume `name`, bound by `resource` of the instance
+/// `scope` describes, is the one LightShuttle derives and therefore manages.
 ///
 /// Only the exact derived name is managed: a volume the user named, whatever
 /// its prefix, is never labelled and never deleted by `down --volumes`.
 #[must_use]
-pub(crate) fn is_managed_binding(project: &str, resource: &str, name: &str) -> bool {
-    name == managed_volume_name(project, resource)
+pub(crate) fn is_managed_binding(scope: &InstanceScope, resource: &str, name: &str) -> bool {
+    name == scope.managed_volume_name(resource)
 }
 
 /// Checks that an existing volume named like a managed one is owned by
-/// `resource` of `project`, according to its `labels`.
+/// `resource` of the instance `scope` describes, according to its `labels`.
 ///
 /// # Errors
 ///
 /// Returns [`crate::RuntimeError::ManagedVolumeNotLabelled`] when the labels
 /// naming the project or the resource are missing, and
 /// [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when they name another
-/// project or another resource.
+/// instance or another resource.
 pub(crate) fn check_volume_owner(
     name: &str,
     labels: &HashMap<String, String>,
-    project: &str,
+    scope: &InstanceScope,
     resource: &str,
 ) -> Result<()> {
     let (Some(owner_project), Some(owner_resource)) =
@@ -50,7 +50,7 @@ pub(crate) fn check_volume_owner(
             name: name.to_owned(),
         });
     };
-    if owner_project == project && owner_resource == resource {
+    if scope.owns(labels) && owner_resource == resource {
         return Ok(());
     }
     Err(RuntimeError::ManagedVolumeOwnedByAnother {
@@ -64,11 +64,15 @@ pub(crate) fn check_volume_owner(
 mod tests {
     use std::collections::HashMap;
 
-    use lightshuttle_spec::managed_volume_name;
+    use lightshuttle_spec::{InstanceScope, managed_volume_name};
 
     use super::{check_volume_owner, is_managed_binding};
     use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
     use crate::error::RuntimeError;
+
+    fn shop() -> InstanceScope {
+        InstanceScope::primary("shop")
+    }
 
     fn labels(project: &str, resource: &str) -> HashMap<String, String> {
         let mut labels = HashMap::new();
@@ -79,15 +83,15 @@ mod tests {
 
     #[test]
     fn a_user_volume_with_the_prefix_is_not_managed() {
-        assert!(!is_managed_binding("shop", "db", "lightshuttle_cache"));
-        assert!(!is_managed_binding("shop", "db", "lightshuttle.cache"));
+        assert!(!is_managed_binding(&shop(), "db", "lightshuttle_cache"));
+        assert!(!is_managed_binding(&shop(), "db", "lightshuttle.cache"));
         assert!(!is_managed_binding(
-            "shop",
+            &shop(),
             "db",
             &managed_volume_name("shop", "other")
         ));
         assert!(is_managed_binding(
-            "shop",
+            &shop(),
             "db",
             &managed_volume_name("shop", "db")
         ));
@@ -97,7 +101,7 @@ mod tests {
     fn a_managed_name_owned_by_another_project_is_refused() {
         let name = managed_volume_name("shop", "db");
 
-        let result = check_volume_owner(&name, &labels("other", "db"), "shop", "db");
+        let result = check_volume_owner(&name, &labels("other", "db"), &shop(), "db");
         assert!(
             matches!(
                 result,
@@ -106,17 +110,17 @@ mod tests {
             "got {result:?}"
         );
 
-        let result = check_volume_owner(&name, &labels("shop", "cache"), "shop", "db");
+        let result = check_volume_owner(&name, &labels("shop", "cache"), &shop(), "db");
         assert!(result.is_err(), "another resource must be refused");
 
-        assert!(check_volume_owner(&name, &labels("shop", "db"), "shop", "db").is_ok());
+        assert!(check_volume_owner(&name, &labels("shop", "db"), &shop(), "db").is_ok());
     }
 
     #[test]
     fn a_managed_name_without_labels_is_refused_by_its_name() {
         let name = managed_volume_name("shop", "db");
 
-        let result = check_volume_owner(&name, &HashMap::new(), "shop", "db");
+        let result = check_volume_owner(&name, &HashMap::new(), &shop(), "db");
 
         assert!(
             matches!(

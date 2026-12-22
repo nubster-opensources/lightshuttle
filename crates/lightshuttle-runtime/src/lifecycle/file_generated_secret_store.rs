@@ -15,9 +15,7 @@ use crate::lifecycle::generated_secret_store::{
     GeneratedPassword, GeneratedSecretStore, RememberedPasswords, apply_password, draw_password,
     lock_remembered, needs_generated_password,
 };
-
-/// Folder under the manifest root holding the state of every project.
-const STATE_FOLDER: &str = ".lightshuttle";
+use lightshuttle_spec::InstanceScope;
 
 /// File name of the persisted passwords inside the project state folder.
 const SECRETS_FILE: &str = "generated-secrets.json";
@@ -56,8 +54,16 @@ impl FileGeneratedSecretStore {
     /// Store rooted at the folder holding the manifest.
     #[must_use]
     pub fn for_project(root: &Path, project: &str) -> Self {
+        Self::for_instance(root, &InstanceScope::primary(project))
+    }
+
+    /// Store of the instance `scope` describes, rooted at the folder holding
+    /// the manifest. The file sits in [`InstanceScope::state_directory`], so a
+    /// fork never shares the passwords of the primary instance.
+    #[must_use]
+    pub fn for_instance(root: &Path, scope: &InstanceScope) -> Self {
         Self {
-            path: root.join(STATE_FOLDER).join(project).join(SECRETS_FILE),
+            path: scope.state_directory(root).join(SECRETS_FILE),
             remembered: Mutex::new(RememberedPasswords::new()),
         }
     }

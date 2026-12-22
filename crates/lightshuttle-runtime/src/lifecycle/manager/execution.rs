@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use lightshuttle_spec::PortBinding;
 use tokio::sync::watch;
-use tracing::{Instrument, info_span, instrument};
+use tracing::{Instrument, info_span, instrument, warn};
 
 use crate::lifecycle::error::LifecycleError;
 use crate::lifecycle::manager::admission::STOPPING_LABEL;
@@ -61,8 +62,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         };
         match operation {
             Operation::Start(_) => {
+                // A guarded permit holds the lock of every resource of its
+                // work: failing the dependants of one of them must not wait
+                // for those locks.
+                let locked: &[String] = if permit.work().is_some() { &work } else { &[] };
                 for name in &work {
-                    self.start_node(name).await?;
+                    self.start_node(name, Vec::new(), locked).await?;
                 }
                 Ok(())
             }
@@ -80,8 +85,128 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 // The resource reads as being started again, never as
                 // stopped, so a dependent waiting on it keeps waiting instead
                 // of giving up on a stopped dependency.
+                //
+                // A fork resource comes back on the ports its dependants hold:
+                // they keep running and are never told of another one. The
+                // primary holds none and restarts exactly as it always did.
+                let held_ports = self.held_ports_of(resource)?;
                 self.stop_node(resource, false, NodeStatus::Pending).await?;
-                self.start_node(resource).await
+                // A restart holds the lock of the resource alone, which is
+                // never one of its own dependants.
+                let outcome = self.start_node(resource, held_ports.clone(), &[]).await;
+                if let Err(error) = &outcome
+                    && !held_ports.is_empty()
+                    && !self.is_admission_closed()
+                {
+                    self.fail_running_dependants(resource, error, &[]).await;
+                }
+                outcome
+            }
+        }
+    }
+
+    /// The ports the current run of `resource` was published on, as read back.
+    ///
+    /// Empty for the primary instance, and for a resource that publishes none.
+    fn held_ports_of(&self, resource: &str) -> Result<Vec<PortBinding>, LifecycleError> {
+        let handle = self
+            .nodes
+            .get(resource)
+            .ok_or_else(|| LifecycleError::ResourceNotFound(resource.to_owned()))?;
+        let held = lock_ignoring_poison(&handle.held_ports).clone();
+        Ok(held)
+    }
+
+    /// Stops the dependants of `resource` that are running, and marks them
+    /// failed because of it.
+    ///
+    /// Called when a fork resource could not come back on the ports it held, or
+    /// ended on its own and let them go. A running dependant still points at one of them, and a port nobody holds
+    /// any more may go to another instance, so leaving the dependant wired to
+    /// it would send its traffic to a stranger. Dependants go first, the
+    /// farthest from `resource` before the nearest. A dependant that is not
+    /// running yet fails by itself, as soon as it sees the resource fail.
+    ///
+    /// A dependant that cannot be stopped is logged and the others are still
+    /// stopped: the restart error is the one reported.
+    ///
+    /// `locked` names the resources whose operation lock the caller already
+    /// holds, such as the work of the start that brought `resource` up: their
+    /// lock is not waited for, since that wait would never end.
+    ///
+    /// Once its dependants are failed, nothing is wired to the ports `resource`
+    /// held any more: a later restart reserves fresh ones rather than insisting
+    /// on ports another program may have taken since.
+    pub(super) async fn fail_running_dependants(
+        &self,
+        resource: &str,
+        cause: &impl std::fmt::Display,
+        locked: &[String],
+    ) {
+        if let Some(handle) = self.nodes.get(resource) {
+            handle.release_held_ports();
+        }
+        let reason = format!("dependency `{resource}` failed: {cause}");
+        let dependants: Vec<String> = self
+            .plan
+            .dependents_closure(resource)
+            .into_iter()
+            .rev()
+            .map(str::to_owned)
+            .collect();
+        for dependant in dependants {
+            let Some(handle) = self.nodes.get(&dependant) else {
+                continue;
+            };
+            // Held while the dependant is stopped, so that an operation on it
+            // does not run on a half-stopped resource. A lock the caller holds
+            // already is not taken again. No other operation holds one lock
+            // while waiting for another, so this wait cannot deadlock.
+            let _guard = if locked.contains(&dependant) {
+                None
+            } else {
+                Some(Arc::clone(&handle.operation_lock).lock_owned().await)
+            };
+            let status = self.status_of(&dependant);
+            if matches!(status, Ok(NodeStatus::Pending | NodeStatus::Starting)) {
+                // Mid-start: it may already have rendered the stale port, and
+                // nothing here can cancel its task. It is marked, failed now,
+                // and its start abandons itself before publishing anything.
+                handle.mark_stale(reason.clone());
+                let _ = handle.status_tx.send(NodeStatus::Failed {
+                    reason: reason.clone(),
+                });
+                let _ = self.event_tx.send(LifecycleEvent::ResourceFailed {
+                    name: dependant,
+                    error: reason.clone(),
+                });
+                continue;
+            }
+            if !status.is_ok_and(|status| status.is_ready()) {
+                continue;
+            }
+            // Ready, but a boot task may still be waiting on its health: its
+            // start must not turn healthy over the failure written below.
+            handle.mark_stale(reason.clone());
+            match self
+                .stop_node(
+                    &dependant,
+                    false,
+                    NodeStatus::Failed {
+                        reason: reason.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(()) => {
+                    let _ = self.event_tx.send(LifecycleEvent::ResourceFailed {
+                        name: dependant,
+                        error: reason.clone(),
+                    });
+                }
+                Err(error) => {
+                    warn!(%dependant, %error, "failed to stop a dependant of a resource that lost its port");
+                }
             }
         }
     }
@@ -120,7 +245,14 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     /// When shutdown began while the operation was in flight, nothing is
     /// started if it had not begun to, and what it started is removed once it
     /// ends: the teardown may already be over by then.
-    async fn start_node(&self, name: &str) -> Result<(), LifecycleError> {
+    ///
+    /// `locked` names the resources whose operation lock the caller holds.
+    async fn start_node(
+        &self,
+        name: &str,
+        pinned_ports: Vec<PortBinding>,
+        locked: &[String],
+    ) -> Result<(), LifecycleError> {
         if self.is_admission_closed() {
             self.discard_late_run(name, false).await;
             return Err(LifecycleError::InvalidTransition {
@@ -128,7 +260,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
                 status: STOPPING_LABEL.to_owned(),
             });
         }
-        let outcome = self.run_start_sequence(name).await;
+        let outcome = self.run_start_sequence(name, pinned_ports, locked).await;
         if self.is_admission_closed() {
             self.discard_late_run(name, outcome.is_err()).await;
         }
@@ -136,7 +268,12 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
     }
 
     /// The start sequence itself, without the shutdown handling.
-    async fn run_start_sequence(&self, name: &str) -> Result<(), LifecycleError> {
+    async fn run_start_sequence(
+        &self,
+        name: &str,
+        pinned_ports: Vec<PortBinding>,
+        locked: &[String],
+    ) -> Result<(), LifecycleError> {
         let node = self
             .plan
             .nodes()
@@ -169,7 +306,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
         start_one(
             name.to_owned(),
             node.resource.clone(),
-            node.project.clone(),
+            node.scope.clone(),
             Arc::clone(&self.runtime),
             handle.clone(),
             dep_status_rxs,
@@ -178,6 +315,9 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             Arc::clone(&self.extra_env),
             Arc::clone(&self.generated_secrets),
             node.start_mode,
+            pinned_ports,
+            locked.to_vec(),
+            self.clone(),
         )
         .await
     }
@@ -240,7 +380,7 @@ impl<R: ResourceRuntime + 'static> LifecycleManager<R> {
             Ok(()) => {
                 let remove_span = info_span!("remove", resource = %name);
                 self.runtime
-                    .remove(&node.container_name())
+                    .remove(&node.container_name(), &node.scope)
                     .instrument(remove_span)
                     .await
             }

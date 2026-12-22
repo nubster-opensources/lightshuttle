@@ -5,6 +5,7 @@
 //! Run with `cargo test -p lightshuttle-runtime --test managed_volume_persistence
 //! -- --ignored` on a machine where `docker info` succeeds.
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ fn spec_of(project: &str, yaml_resource: &str) -> ResourceSpec {
     let yaml = format!("project:\n  name: {project}\nresources:\n  db:\n{yaml_resource}");
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind = manifest.resources.get("db").expect("db exists");
-    from_resource(project, "db", kind)
+    from_resource(&InstanceScope::primary(project), "db", kind)
         .expect("spec resolves")
         .spec
 }
@@ -114,7 +115,10 @@ async fn postgres_data_survives_down_and_up() {
         .stop(&id, Duration::from_secs(5))
         .await
         .expect("stop");
-    runtime.remove(&container).await.expect("down");
+    runtime
+        .remove(&container, &InstanceScope::primary(&project))
+        .await
+        .expect("down");
 
     runtime
         .start(&spec_of(&project, yaml))
@@ -162,7 +166,10 @@ async fn up_and_down_cycles_leave_no_dangling_volume() {
             .stop(&id, Duration::from_secs(5))
             .await
             .expect("stop");
-        runtime.remove(&container).await.expect("down");
+        runtime
+            .remove(&container, &InstanceScope::primary(&project))
+            .await
+            .expect("down");
     }
     for name in &anonymous {
         assert!(
@@ -194,7 +201,10 @@ async fn redis_data_survives_down_and_up() {
         .stop(&id, Duration::from_secs(5))
         .await
         .expect("stop");
-    runtime.remove(&container).await.expect("down");
+    runtime
+        .remove(&container, &InstanceScope::primary(&project))
+        .await
+        .expect("down");
 
     runtime
         .start(&spec_of(&project, yaml))

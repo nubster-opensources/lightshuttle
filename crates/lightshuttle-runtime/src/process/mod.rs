@@ -9,6 +9,8 @@
 pub(crate) mod launcher;
 /// Bounded in-memory retention of a process's output.
 pub(crate) mod log_buffer;
+/// Ports pre-allocated to the processes of a fork.
+pub(crate) mod port_reservation;
 /// On-disk record of the processes started for a project.
 pub(crate) mod registry;
 /// Supervision of the native processes of a project.

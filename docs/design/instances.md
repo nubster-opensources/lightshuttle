@@ -1,5 +1,8 @@
 # Instances: naming, ownership, state and platforms
 
+For a reader-oriented summary of what L1 isolates, see the
+[explanation page](../book/src/explanation/instances.md).
+
 This note settles the decisions that every ticket of v0.7.0 "Instances and Fork" depends on
 (#363 to #368). An instance is one running copy of a stack. The primary instance is the one
 `lightshuttle up` has always started; a fork is a further instance of the same manifest, started
@@ -76,9 +79,9 @@ telemetry collector use the container name, `<project>_<resource>` and
 `crates/lightshuttle-otel/src/config.rs`). In a fork, that would give `shop.feat-x-a1b2c3_db`: a
 host name with a dot, which strict clients read as a domain, and a second DNS label that can exceed
 63 characters. From 0.7.0, `host` is the resource name, the network alias every container already
-carries, and the collector gets the alias `lightshuttle-otel`. Each instance has its own network,
-so the alias is unique where it resolves, and a dependant sees the same host in every fork. The
-container name stays `<effective name>_<resource>`; it no longer serves as a host name. The value
+carries, and the collector keeps the alias `lightshuttle_otel`, which its container already
+carries. Each instance has its own network, so the alias is unique where it resolves, and a
+dependant sees the same host in every fork. The container name stays `<effective name>_<resource>`; it no longer serves as a host name. The value
 of `host` therefore changes for the primary instance too (`db` instead of `shop_db`). Connections
 behave the same; a test or script that compares the literal string has to follow, and the release
 notes say so.

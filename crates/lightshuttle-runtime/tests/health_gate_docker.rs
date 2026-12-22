@@ -10,6 +10,7 @@
 
 mod common;
 
+use lightshuttle_runtime::InstanceScope;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,7 +85,7 @@ resources:
 fn spec_of(yaml: &str, project: &str, resource: &str) -> ResourceSpec {
     let manifest = Manifest::parse(yaml).expect("manifest parses");
     let kind = manifest.resources.get(resource).expect("resource exists");
-    from_resource(project, resource, kind)
+    from_resource(&InstanceScope::primary(project), resource, kind)
         .expect("spec built")
         .spec
 }

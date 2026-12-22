@@ -6,6 +6,7 @@
 //! start. Both are now refused when the resource is lowered.
 
 use lightshuttle_manifest::{Manifest, ResourceKind};
+use lightshuttle_spec::InstanceScope;
 use lightshuttle_spec::{ResourceSpec, SpecError, from_resource};
 
 fn lower_ports(ports: &str) -> Result<ResourceSpec, SpecError> {
@@ -14,7 +15,7 @@ fn lower_ports(ports: &str) -> Result<ResourceSpec, SpecError> {
     );
     let manifest = Manifest::parse(&yaml).expect("manifest parses");
     let kind: &ResourceKind = manifest.resources.get("web").expect("resource is declared");
-    from_resource("shop", "web", kind).map(|resolved| resolved.spec)
+    from_resource(&InstanceScope::primary("shop"), "web", kind).map(|resolved| resolved.spec)
 }
 
 fn host_addresses(spec: &ResourceSpec) -> Vec<Option<String>> {

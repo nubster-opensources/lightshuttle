@@ -20,6 +20,8 @@
 
 use std::fmt;
 
+use super::stable_hash::stable_hash_32;
+
 /// Longest RFC 1123 DNS label.
 const MAX_LABEL_LENGTH: usize = 63;
 
@@ -106,7 +108,7 @@ impl DnsName {
 
         // The suffix is derived from the original name, not from the
         // sanitised one, so two names that sanitise identically still differ.
-        let suffix = format!("{:08x}", fnv1a_32(name.as_bytes()));
+        let suffix = format!("{:08x}", stable_hash_32(name.as_bytes()));
         let budget = MAX_LABEL_LENGTH - SUFFIX_LENGTH - 1;
         let mut base: String = sanitise(name).chars().take(budget).collect();
         while base.ends_with('-') {
@@ -171,22 +173,4 @@ fn sanitise(name: &str) -> String {
         })
         .collect();
     mapped.trim_matches('-').to_owned()
-}
-
-/// FNV-1a, 32 bit.
-///
-/// Written out rather than taken from `DefaultHasher`, whose output is not
-/// stable across Rust releases. A normalised name has to be identical on every
-/// machine and every toolchain, otherwise the same manifest yields different
-/// identifiers depending on who ran the export.
-fn fnv1a_32(bytes: &[u8]) -> u32 {
-    const OFFSET_BASIS: u32 = 0x811c_9dc5;
-    const PRIME: u32 = 0x0100_0193;
-
-    let mut hash = OFFSET_BASIS;
-    for &byte in bytes {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(PRIME);
-    }
-    hash
 }

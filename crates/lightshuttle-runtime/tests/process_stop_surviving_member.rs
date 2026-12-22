@@ -20,6 +20,7 @@
 //! awaited by polling up to a generous deadline rather than after a fixed
 //! delay, because how long a group takes to go depends on the host.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
@@ -84,7 +85,7 @@ async fn member_is_gone_after_stop(command: impl FnOnce(&Path) -> Vec<String>) -
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         "surviving-member_probe".to_owned(),
-        "surviving-member".to_owned(),
+        InstanceScope::primary("surviving-member"),
         "probe".to_owned(),
         command(&member_file),
     );

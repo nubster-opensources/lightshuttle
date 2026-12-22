@@ -1,10 +1,11 @@
-//! Removal of the managed volumes of a project, reporting partial progress.
+//! Removal of the managed volumes of an instance, reporting partial progress.
 
 use crate::docker::DockerRuntime;
 use crate::error::{Result, RuntimeError};
 use crate::managed_volume::ManagedVolume;
+use lightshuttle_spec::InstanceScope;
 
-/// Outcome of discarding the managed volumes of a project: what was removed,
+/// Outcome of discarding the managed volumes of an instance: what was removed,
 /// and the first failure if any.
 #[derive(Debug)]
 pub struct DiscardedVolumes {
@@ -17,16 +18,16 @@ pub struct DiscardedVolumes {
 /// The daemon operations discarding needs, so that it can be tested without
 /// a daemon.
 pub(crate) trait VolumeStore {
-    /// Lists the managed volumes of `project`.
-    async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>>;
+    /// Lists the managed volumes of the instance `scope` describes.
+    async fn list_managed_volumes(&self, scope: &InstanceScope) -> Result<Vec<ManagedVolume>>;
 
     /// Removes one volume. An absent volume is `Ok`.
     async fn remove_volume(&self, name: &str) -> Result<()>;
 }
 
 impl VolumeStore for DockerRuntime {
-    async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
-        DockerRuntime::list_managed_volumes(self, project).await
+    async fn list_managed_volumes(&self, scope: &InstanceScope) -> Result<Vec<ManagedVolume>> {
+        DockerRuntime::list_managed_volumes(self, scope).await
     }
 
     async fn remove_volume(&self, name: &str) -> Result<()> {
@@ -34,14 +35,18 @@ impl VolumeStore for DockerRuntime {
     }
 }
 
-/// Removes every managed volume of `project` it can, keeping going past a
-/// failure and reporting both what was removed and the first failure.
-pub(crate) async fn discard_volumes(store: &impl VolumeStore, project: &str) -> DiscardedVolumes {
+/// Removes every managed volume of the instance `scope` describes it can,
+/// keeping going past a failure and reporting both what was removed and the
+/// first failure.
+pub(crate) async fn discard_volumes(
+    store: &impl VolumeStore,
+    scope: &InstanceScope,
+) -> DiscardedVolumes {
     let mut outcome = DiscardedVolumes {
         removed: Vec::new(),
         failure: None,
     };
-    let volumes = match store.list_managed_volumes(project).await {
+    let volumes = match store.list_managed_volumes(scope).await {
         Ok(volumes) => volumes,
         Err(error) => {
             outcome.failure = Some(error);
@@ -61,11 +66,13 @@ pub(crate) async fn discard_volumes(store: &impl VolumeStore, project: &str) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Mutex;
 
     use super::{VolumeStore, discard_volumes};
     use crate::error::{Result, RuntimeError};
     use crate::managed_volume::ManagedVolume;
+    use lightshuttle_spec::InstanceScope;
 
     struct FakeStore {
         volumes: Vec<ManagedVolume>,
@@ -73,9 +80,29 @@ mod tests {
         attempted: Mutex<Vec<String>>,
     }
 
+    impl FakeStore {
+        fn of(volumes: Vec<ManagedVolume>) -> Self {
+            Self {
+                volumes,
+                failing: "",
+                attempted: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
     impl VolumeStore for FakeStore {
-        async fn list_managed_volumes(&self, _project: &str) -> Result<Vec<ManagedVolume>> {
-            Ok(self.volumes.clone())
+        async fn list_managed_volumes(&self, scope: &InstanceScope) -> Result<Vec<ManagedVolume>> {
+            Ok(self
+                .volumes
+                .iter()
+                .filter(|volume| {
+                    scope.owns(&HashMap::from([(
+                        lightshuttle_spec::LABEL_PROJECT.to_owned(),
+                        volume.project.clone(),
+                    )]))
+                })
+                .cloned()
+                .collect())
         }
 
         async fn remove_volume(&self, name: &str) -> Result<()> {
@@ -112,7 +139,7 @@ mod tests {
             attempted: Mutex::new(Vec::new()),
         };
 
-        let outcome = discard_volumes(&store, "shop").await;
+        let outcome = discard_volumes(&store, &InstanceScope::primary("shop")).await;
 
         // The failing volume sits in the middle: one removed before it, one
         // after, so stopping at the first failure would lose `queue`.
@@ -133,6 +160,56 @@ mod tests {
             ),
             "got {:?}",
             outcome.failure
+        );
+    }
+
+    fn fork_volume(key: &str, resource: &str) -> ManagedVolume {
+        let scope = InstanceScope::keyed(
+            "shop",
+            lightshuttle_spec::InstanceKey::parse(key).expect("the key is valid"),
+            std::path::PathBuf::from("/work/tree"),
+        );
+        ManagedVolume {
+            name: scope.managed_volume_name(resource),
+            project: scope.effective_name(),
+            resource: resource.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn discarding_primary_volumes_never_touches_fork_volumes() {
+        let store = FakeStore::of(vec![
+            volume("db"),
+            fork_volume("k", "db"),
+            fork_volume("k", "cache"),
+        ]);
+
+        let outcome = discard_volumes(&store, &InstanceScope::primary("shop")).await;
+
+        assert!(outcome.failure.is_none());
+        assert_eq!(outcome.removed, vec![volume("db")]);
+        assert_eq!(
+            *store.attempted.lock().expect("attempts lock"),
+            vec!["lightshuttle.shop.db.data".to_owned()],
+            "no fork volume may be removed by the primary"
+        );
+    }
+
+    #[tokio::test]
+    async fn discarding_a_fork_leaves_the_primary_volumes_alone() {
+        let store = FakeStore::of(vec![volume("db"), fork_volume("k", "db")]);
+        let fork = InstanceScope::keyed(
+            "shop",
+            lightshuttle_spec::InstanceKey::parse("k").expect("the key is valid"),
+            std::path::PathBuf::from("/work/tree"),
+        );
+
+        let outcome = discard_volumes(&store, &fork).await;
+
+        assert_eq!(outcome.removed, vec![fork_volume("k", "db")]);
+        assert_eq!(
+            *store.attempted.lock().expect("attempts lock"),
+            vec!["lightshuttle.shop.k.db.data".to_owned()]
         );
     }
 }

@@ -63,14 +63,16 @@ use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
+use crate::instance_sweep::InstanceInventory;
 use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
-use crate::project_sweep::ProjectInventory;
 use crate::removal_outcome::is_already_removed;
 use crate::runtime::{
-    ContainerStatus, LogChunk, LogChunkStream, LogStream, ResourceId, ResourceRuntime,
+    ContainerStatus, LogChunk, LogChunkStream, LogStream, PublishedPort, ResourceId,
+    ResourceRuntime,
 };
 use lightshuttle_spec::{
-    Argument, HealthcheckSpec, ImageSource, PortBinding, ResourceSpec, VolumeBinding, VolumeSource,
+    Argument, HealthcheckSpec, ImageSource, InstanceScope, LABEL_INSTANCE, PortBinding,
+    ResourceSpec, VolumeBinding, VolumeSource,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -80,6 +82,9 @@ const DEFAULT_TAG: &str = "latest";
 
 /// Prefix every LightShuttle managed Docker network carries.
 const NETWORK_PREFIX: &str = "lightshuttle-";
+
+/// Owner reported for a container that carries no project label at all.
+const UNLABELLED_OWNER: &str = "(unlabelled)";
 
 /// Docker container runtime backed by the `bollard` crate.
 ///
@@ -102,7 +107,7 @@ pub struct DockerRuntime {
 }
 
 impl DockerRuntime {
-    /// Decides how containers of `project` reach the host.
+    /// Decides how containers of the instance `scope` describes reach the host.
     ///
     /// The one decision behind both the address a native process binds to and
     /// the alias every container receives, so the two cannot diverge. Without
@@ -110,9 +115,9 @@ impl DockerRuntime {
     /// loopback is the most closed address that meets the need.
     async fn host_reachability(
         &self,
-        project: &str,
+        scope: &InstanceScope,
     ) -> Result<std::result::Result<HostReachability, MissingGateway>> {
-        let name = network_name(project)?;
+        let name = network_name(scope)?;
         let (project_gateway, has_project_network) =
             probe_project_network(self.client.inspect_network(&name, None).await)
                 .map_err(|source| RuntimeError::NetworkCreate { name, source })?;
@@ -133,20 +138,21 @@ impl DockerRuntime {
         ))
     }
 
-    /// Address a native process of `project` binds to.
+    /// Address a native process of the instance `scope` describes binds to.
     ///
     /// # Errors
     ///
     /// Fails with [`RuntimeError::InvalidSpec`] when a bare engine reports a
     /// project network with no IPv4 gateway: a process then has nothing to
     /// bind to that a container could reach.
-    async fn bind_address_for(&self, project: &str) -> Result<IpAddr> {
-        self.host_reachability(project)
+    async fn bind_address_for(&self, scope: &InstanceScope) -> Result<IpAddr> {
+        self.host_reachability(scope)
             .await?
             .map(HostReachability::process_bind_address)
             .map_err(|MissingGateway| {
                 RuntimeError::InvalidSpec(format!(
-                    "the project network of `{project}` reports no gateway address, so a native process has nothing to bind to that a container could reach"
+                    "the project network of `{}` reports no gateway address, so a native process has nothing to bind to that a container could reach",
+                    scope.effective_name()
                 ))
             })
     }
@@ -219,14 +225,16 @@ impl DockerRuntime {
     ///
     /// # async fn example() -> lightshuttle_runtime::Result<()> {
     /// let runtime = DockerRuntime::connect()?;
-    /// let containers = runtime.list_managed("myapp").await?;
+    /// let scope = lightshuttle_runtime::InstanceScope::primary("myapp");
+    /// let containers = runtime.list_managed(&scope).await?;
     /// for c in &containers {
     ///     println!("{}: {:?}", c.resource, c.status);
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn list_managed(&self, project: &str) -> Result<Vec<ManagedContainer>> {
+    pub async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
+        let project = scope.effective_name();
         let label_filter = format!("{LABEL_PROJECT}={project}");
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert("label".to_owned(), vec![label_filter]);
@@ -252,11 +260,17 @@ impl DockerRuntime {
                 .and_then(|labels| labels.get(LABEL_RESOURCE))
                 .cloned()
                 .unwrap_or_else(|| "<unknown>".to_owned());
+            let instance = summary
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(LABEL_INSTANCE))
+                .cloned();
             let status = parse_summary_state(summary.state.as_ref());
             out.push(ManagedContainer {
                 id: ResourceId::new(id),
                 resource,
                 status,
+                instance,
             });
         }
         out.sort_by(|a, b| a.resource.cmp(&b.resource));
@@ -311,40 +325,58 @@ impl DockerRuntime {
     }
 }
 
-/// Build the Docker network name for a project.
+/// The resource a listed volume stands for, when it is a managed volume of
+/// the instance `scope` describes.
 ///
-/// Derived through the canonical DNS normalisation, which is injective:
-/// `foo_bar` and `foo-bar` used to map onto the same name, so two separately
-/// named projects attached their containers to one network and could reach
-/// each other.
+/// The label filter of the daemon is not the whole guard: a volume is the
+/// instance's only when its name is the one the instance derives for the
+/// resource its label names. That equality is what keeps a fork from adopting
+/// a volume of the primary, and the primary from adopting one of a fork, even
+/// if a label were copied onto the wrong volume.
+fn owned_volume_resource(
+    scope: &InstanceScope,
+    name: &str,
+    labels: &HashMap<String, String>,
+) -> Option<String> {
+    let resource = labels.get(LABEL_RESOURCE)?;
+    (name == scope.managed_volume_name(resource)).then(|| resource.clone())
+}
+
+/// Build the Docker network name for an instance.
+///
+/// Derived from the effective name through the canonical DNS normalisation,
+/// which is injective: `foo_bar` and `foo-bar` used to map onto the same
+/// name, so two separately named projects attached their containers to one
+/// network and could reach each other.
 ///
 /// # Errors
 ///
-/// Returns [`RuntimeError::InvalidSpec`] when the project name is empty.
-fn network_name(project: &str) -> Result<String> {
-    let label = DnsName::from_manifest_name(project)
+/// Returns [`RuntimeError::InvalidSpec`] when the effective name is empty.
+fn network_name(scope: &InstanceScope) -> Result<String> {
+    let label = DnsName::from_manifest_name(&scope.effective_name())
         .map_err(|source| RuntimeError::InvalidSpec(source.to_string()))?;
     Ok(format!("{NETWORK_PREFIX}{}", label.as_str()))
 }
 
 /// Rejects a network that carries this name but belongs to something else.
 ///
-/// A name being free of collisions between projects does not make it free of
+/// A name being free of collisions between instances does not make it free of
 /// collisions with the rest of the host: a network created by hand, or by an
 /// older version, can carry the same name. Attaching to it would silently
-/// place the project on a network nobody owns.
+/// place the instance on a network nobody owns.
 fn ensure_network_ownership(
     name: &str,
-    project: &str,
+    scope: &InstanceScope,
     labels: Option<&HashMap<String, String>>,
 ) -> Result<()> {
-    let owner = labels.and_then(|labels| labels.get(LABEL_PROJECT));
-    if owner.is_some_and(|owner| owner == project) {
+    if labels.is_some_and(|labels| scope.owns(labels)) {
         return Ok(());
     }
+    let owner = labels.and_then(|labels| labels.get(LABEL_PROJECT));
     Err(RuntimeError::InvalidSpec(match owner {
         Some(owner) => format!(
-            "network `{name}` already exists and belongs to project `{owner}`, not `{project}`. Remove it, or rename one of the two projects."
+            "network `{name}` already exists and belongs to project `{owner}`, not `{}`. Remove it, or rename one of the two projects.",
+            scope.effective_name()
         ),
         None => format!(
             "network `{name}` already exists and was not created by LightShuttle. Remove it, or rename the project, rather than sharing a network of unknown ownership."
@@ -352,19 +384,19 @@ fn ensure_network_ownership(
     }))
 }
 
-impl ProjectInventory for DockerRuntime {
-    async fn list_managed(&self, project: &str) -> Result<Vec<ManagedContainer>> {
-        Self::list_managed(self, project).await
+impl InstanceInventory for DockerRuntime {
+    async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
+        Self::list_managed(self, scope).await
     }
 }
 
 impl ResourceRuntime for DockerRuntime {
-    async fn ensure_project_network(&self, project: &str) -> Result<()> {
-        let name = network_name(project)?;
+    async fn ensure_instance_network(&self, scope: &InstanceScope) -> Result<()> {
+        let name = network_name(scope)?;
 
         match self.client.inspect_network(&name, None).await {
             Ok(existing) => {
-                return ensure_network_ownership(&name, project, existing.labels.as_ref());
+                return ensure_network_ownership(&name, scope, existing.labels.as_ref());
             }
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
@@ -372,32 +404,35 @@ impl ResourceRuntime for DockerRuntime {
             Err(e) => return Err(RuntimeError::NetworkCreate { name, source: e }),
         }
 
-        let mut labels = HashMap::new();
-        labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
         let config = NetworkCreateRequest {
             name: name.clone(),
             driver: Some("bridge".to_owned()),
-            labels: Some(labels),
+            labels: Some(scope.labels()),
             ..Default::default()
         };
         match self.client.create_network(config).await {
-            // 409 = another concurrent start already created the network.
-            Ok(_)
-            | Err(bollard::errors::Error::DockerResponseServerError {
+            Ok(_) => Ok(()),
+            // 409 = a network of this name was created since the inspection.
+            // A concurrent start of this instance is fine; anything else that
+            // took the name is not shared.
+            Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 409, ..
-            }) => Ok(()),
+            }) => match self.client.inspect_network(&name, None).await {
+                Ok(existing) => ensure_network_ownership(&name, scope, existing.labels.as_ref()),
+                Err(e) => Err(RuntimeError::NetworkCreate { name, source: e }),
+            },
             Err(e) => Err(RuntimeError::NetworkCreate { name, source: e }),
         }
     }
 
-    async fn teardown_project_network(&self, project: &str) -> Result<()> {
-        let name = network_name(project)?;
+    async fn teardown_instance_network(&self, scope: &InstanceScope) -> Result<()> {
+        let name = network_name(scope)?;
 
-        // Never remove a network this project does not own. A name collision
+        // Never remove a network this instance does not own. A name collision
         // with something else on the host must not turn a teardown into
         // collateral damage.
         match self.client.inspect_network(&name, None).await {
-            Ok(existing) => ensure_network_ownership(&name, project, existing.labels.as_ref())?,
+            Ok(existing) => ensure_network_ownership(&name, scope, existing.labels.as_ref())?,
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => return Ok(()),
@@ -413,8 +448,30 @@ impl ResourceRuntime for DockerRuntime {
         }
     }
 
-    async fn process_bind_address(&self, project: &str) -> Result<IpAddr> {
-        self.bind_address_for(project).await
+    async fn process_bind_address(&self, scope: &InstanceScope) -> Result<IpAddr> {
+        self.bind_address_for(scope).await
+    }
+
+    async fn published_ports(&self, id: &ResourceId) -> Result<Vec<PublishedPort>> {
+        let info = self
+            .client
+            .inspect_container(id.as_str(), None)
+            .await
+            .map_err(|e| match e {
+                bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                } => RuntimeError::NotFound(id.to_string()),
+                other => RuntimeError::Inspect {
+                    id: id.to_string(),
+                    source: other,
+                },
+            })?;
+        Ok(info
+            .network_settings
+            .as_ref()
+            .and_then(|settings| settings.ports.as_ref())
+            .map(crate::published_ports::published_tcp_ports)
+            .unwrap_or_default())
     }
 
     async fn start(&self, spec: &ResourceSpec) -> Result<ResourceId> {
@@ -447,11 +504,12 @@ impl ResourceRuntime for DockerRuntime {
             }
         };
 
-        self.ensure_project_network(&spec.project).await?;
-        self.ensure_managed_volumes(&spec.project, &spec.resource, &spec.volumes)
+        let scope = spec.scope();
+        self.ensure_instance_network(scope).await?;
+        self.ensure_managed_volumes(scope, &spec.resource, &spec.volumes)
             .await?;
 
-        let net = network_name(&spec.project)?;
+        let net = network_name(scope)?;
         let mut endpoints = HashMap::new();
         endpoints.insert(
             net,
@@ -464,14 +522,13 @@ impl ResourceRuntime for DockerRuntime {
             endpoints_config: Some(endpoints),
         };
 
-        let host_alias = HostReachability::container_host_alias_or_default(
-            self.host_reachability(&spec.project).await?,
-        );
+        let host_alias =
+            HostReachability::container_host_alias_or_default(self.host_reachability(scope).await?);
         let host_config = build_host_config(&spec.ports, &spec.volumes, &host_alias);
         let exposed_ports = build_exposed_ports(&spec.ports);
         let env = build_env(&spec.env);
         let healthcheck = spec.healthcheck.as_ref().map(build_healthcheck);
-        let labels = build_labels(&spec.project, &spec.resource);
+        let labels = scope.resource_labels(&spec.resource);
         let entrypoint = spec
             .entrypoint
             .as_deref()
@@ -533,11 +590,48 @@ impl ResourceRuntime for DockerRuntime {
         }
     }
 
-    /// Removes the container `name`, forcing it and its anonymous volumes.
-    /// A container that is absent or already being removed is `Ok`.
-    async fn remove(&self, name: &str) -> Result<()> {
+    /// Removes the container `name`, forcing it and its anonymous volumes,
+    /// once `scope` is known to own it. A container that is absent or already
+    /// being removed is `Ok`; one owned by another instance is refused and
+    /// left untouched.
+    async fn remove(&self, name: &str, scope: &InstanceScope) -> Result<()> {
+        let existing = match self.client.inspect_container(name, None).await {
+            Ok(existing) => existing,
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(()),
+            Err(source) => {
+                return Err(RuntimeError::Remove {
+                    name: name.to_owned(),
+                    source,
+                });
+            }
+        };
+        let labels = existing
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        if !scope.owns(&labels) {
+            return Err(RuntimeError::NotOwned {
+                name: name.to_owned(),
+                owner: labels
+                    .get(LABEL_PROJECT)
+                    .cloned()
+                    .unwrap_or_else(|| UNLABELLED_OWNER.to_owned()),
+            });
+        }
+        // Delete by the id that was inspected: a container recreated under the
+        // same name in the meantime has another id and is left alone. Without
+        // an id there is nothing safe to delete by, and falling back to the
+        // name would reopen that race, so the removal fails closed.
+        let Some(target) = existing.id.as_deref() else {
+            return Err(RuntimeError::Remove {
+                name: name.to_owned(),
+                source: missing_id_error(name),
+            });
+        };
         let options = remove_options();
-        match self.client.remove_container(name, Some(options)).await {
+        match self.client.remove_container(target, Some(options)).await {
             Ok(()) => Ok(()),
             Err(e) if is_already_removed(&e) => Ok(()),
             Err(e) => Err(RuntimeError::Remove {
@@ -733,20 +827,7 @@ fn resolve_arguments(arguments: &[Argument], env: &HashMap<String, String>) -> R
         .collect()
 }
 
-fn build_labels(project: &str, resource: &str) -> HashMap<String, String> {
-    let mut labels = HashMap::with_capacity(2);
-    labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
-    labels.insert(LABEL_RESOURCE.to_owned(), resource.to_owned());
-    labels
-}
-
-/// Docker label key set on every container managed by LightShuttle to
-/// carry the manifest project name.
-pub const LABEL_PROJECT: &str = "lightshuttle.project";
-
-/// Docker label key set on every container to carry the manifest
-/// resource name.
-pub const LABEL_RESOURCE: &str = "lightshuttle.resource";
+pub use lightshuttle_spec::{LABEL_PROJECT, LABEL_RESOURCE};
 
 /// One entry returned by [`DockerRuntime::list_managed`].
 #[derive(Debug, Clone)]
@@ -757,6 +838,10 @@ pub struct ManagedContainer {
     pub resource: String,
     /// Current lifecycle status.
     pub status: ContainerStatus,
+    /// Key of the fork the container belongs to, read from its
+    /// `lightshuttle.instance` label. `None` for the primary instance and for
+    /// containers created before forks existed.
+    pub instance: Option<String>,
 }
 
 fn parse_summary_state(state: Option<&ContainerSummaryStateEnum>) -> ContainerStatus {
@@ -949,14 +1034,26 @@ pub const LABEL_MANAGED_VOLUME: &str = "lightshuttle.managed-volume";
 /// The resource is read from the volume label, never parsed out of the name.
 #[must_use]
 pub fn resources_of_managed_volumes<'a>(
-    project: &str,
+    scope: &InstanceScope,
     volumes: &'a [ManagedVolume],
 ) -> Vec<&'a str> {
+    let owner = scope.effective_name();
     volumes
         .iter()
-        .filter(|volume| volume.project == project)
+        .filter(|volume| volume.project == owner)
         .map(|volume| volume.resource.as_str())
         .collect()
+}
+
+/// The error raised when an inspected container carries no id, so that no safe
+/// target for the delete exists.
+fn missing_id_error(name: &str) -> bollard::errors::Error {
+    bollard::errors::Error::DockerResponseServerError {
+        status_code: 500,
+        message: format!(
+            "the daemon returned container `{name}` without an id, refusing to delete it by name"
+        ),
+    }
 }
 
 /// Options every container removal uses.
@@ -971,12 +1068,14 @@ fn remove_options() -> bollard::query_parameters::RemoveContainerOptions {
 }
 
 impl DockerRuntime {
-    /// Lists the managed data volumes of `project`, by label.
+    /// Lists the managed data volumes of the instance `scope` describes, by
+    /// label.
     ///
     /// # Errors
     ///
     /// Returns an error when the daemon cannot list volumes.
-    pub async fn list_managed_volumes(&self, project: &str) -> Result<Vec<ManagedVolume>> {
+    pub async fn list_managed_volumes(&self, scope: &InstanceScope) -> Result<Vec<ManagedVolume>> {
+        let project = scope.effective_name();
         let mut filters: HashMap<String, Vec<String>> = HashMap::new();
         filters.insert(
             "label".to_owned(),
@@ -1001,14 +1100,12 @@ impl DockerRuntime {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|volume| {
-                let resource = volume.labels.get(LABEL_RESOURCE)?.clone();
-                (volume.name == lightshuttle_spec::managed_volume_name(project, &resource)).then(
-                    || ManagedVolume {
-                        name: volume.name,
-                        project: project.to_owned(),
-                        resource,
-                    },
-                )
+                let resource = owned_volume_resource(scope, &volume.name, &volume.labels)?;
+                Some(ManagedVolume {
+                    name: volume.name,
+                    project: project.clone(),
+                    resource,
+                })
             })
             .collect();
         volumes.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1043,7 +1140,7 @@ impl DockerRuntime {
     /// without labels.
     async fn ensure_managed_volumes(
         &self,
-        project: &str,
+        scope: &InstanceScope,
         resource: &str,
         volumes: &[VolumeBinding],
     ) -> Result<()> {
@@ -1051,12 +1148,12 @@ impl DockerRuntime {
             let VolumeSource::Named(name) = &binding.source else {
                 continue;
             };
-            if !is_managed_binding(project, resource, name) {
+            if !is_managed_binding(scope, resource, name) {
                 continue;
             }
             match self.client.inspect_volume(name).await {
                 Ok(existing) => {
-                    check_volume_owner(name, &existing.labels, project, resource)?;
+                    check_volume_owner(name, &existing.labels, scope, resource)?;
                     continue;
                 }
                 Err(bollard::errors::Error::DockerResponseServerError {
@@ -1069,9 +1166,7 @@ impl DockerRuntime {
                     });
                 }
             }
-            let mut labels = HashMap::new();
-            labels.insert(LABEL_PROJECT.to_owned(), project.to_owned());
-            labels.insert(LABEL_RESOURCE.to_owned(), resource.to_owned());
+            let mut labels = scope.resource_labels(resource);
             labels.insert(LABEL_MANAGED_VOLUME.to_owned(), "true".to_owned());
             let request = VolumeCreateRequest {
                 name: Some(name.clone()),
@@ -1091,14 +1186,74 @@ impl DockerRuntime {
 mod tests {
     use super::resources_of_managed_volumes;
     use super::{
-        LABEL_PROJECT, PortBinding, build_host_config, ensure_network_ownership, is_image_missing,
-        local_image_reference, network_name, resolve_arguments, split_image_ref,
+        LABEL_PROJECT, LABEL_RESOURCE, PortBinding, build_host_config, ensure_network_ownership,
+        is_image_missing, local_image_reference, network_name, owned_volume_resource,
+        resolve_arguments, split_image_ref,
     };
     use crate::managed_volume::ManagedVolume;
-    use lightshuttle_spec::Argument;
+    use lightshuttle_spec::{Argument, InstanceKey, InstanceScope};
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     const TEST_ALIAS: &str = "host.docker.internal:172.18.0.1";
+
+    fn volume_labels(resource: &str) -> HashMap<String, String> {
+        HashMap::from([(LABEL_RESOURCE.to_owned(), resource.to_owned())])
+    }
+
+    fn fork_scope(project: &str, key: &str) -> InstanceScope {
+        let key = InstanceKey::parse(key).expect("valid key");
+        InstanceScope::keyed(project, key, PathBuf::from("/work/tree"))
+    }
+
+    #[test]
+    fn each_instance_accepts_its_own_managed_volume() {
+        let primary = InstanceScope::primary("shop");
+        let fork = fork_scope("shop", "k");
+
+        assert_eq!(
+            owned_volume_resource(&primary, "lightshuttle.shop.db.data", &volume_labels("db")),
+            Some("db".to_owned())
+        );
+        assert_eq!(
+            owned_volume_resource(&fork, "lightshuttle.shop.k.db.data", &volume_labels("db")),
+            Some("db".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_primary_never_accepts_a_volume_of_a_fork() {
+        let primary = InstanceScope::primary("shop");
+
+        assert_eq!(
+            owned_volume_resource(
+                &primary,
+                "lightshuttle.shop.k.db.data",
+                &volume_labels("db")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fork_never_accepts_a_volume_of_the_primary() {
+        let fork = fork_scope("shop", "k");
+
+        assert_eq!(
+            owned_volume_resource(&fork, "lightshuttle.shop.db.data", &volume_labels("db")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_volume_without_a_resource_label_is_never_accepted() {
+        let primary = InstanceScope::primary("shop");
+
+        assert_eq!(
+            owned_volume_resource(&primary, "lightshuttle.shop.db.data", &HashMap::new()),
+            None
+        );
+    }
 
     #[test]
     fn missing_image_status_is_detected() {
@@ -1140,7 +1295,7 @@ mod tests {
             managed("other", "db"),
         ];
 
-        let resources = resources_of_managed_volumes("acme", &volumes);
+        let resources = resources_of_managed_volumes(&InstanceScope::primary("acme"), &volumes);
 
         assert_eq!(resources, vec!["db", "my_cache"]);
     }
@@ -1165,17 +1320,34 @@ mod tests {
             },
         ];
 
-        assert_eq!(resources_of_managed_volumes("my_app", &volumes), vec!["db"]);
         assert_eq!(
-            resources_of_managed_volumes("my-app", &volumes),
+            resources_of_managed_volumes(&InstanceScope::primary("my_app"), &volumes),
+            vec!["db"]
+        );
+        assert_eq!(
+            resources_of_managed_volumes(&InstanceScope::primary("my-app"), &volumes),
             vec!["cache", "label-wins"]
         );
     }
 
     fn network_for(project: &str) -> String {
-        network_name(project).unwrap_or_else(|error| {
-            panic!("`{project}` should yield a network name, got {error}");
+        network_of(&InstanceScope::primary(project))
+    }
+
+    fn network_of(scope: &InstanceScope) -> String {
+        network_name(scope).unwrap_or_else(|error| {
+            panic!(
+                "`{}` should yield a network name, got {error}",
+                scope.effective_name()
+            );
         })
+    }
+
+    fn fork_of(project: &str, key: &str) -> InstanceScope {
+        let key = InstanceKey::parse(key).unwrap_or_else(|error| {
+            panic!("`{key}` should be a valid instance key, got {error}");
+        });
+        InstanceScope::keyed(project, key, PathBuf::from("/work/tree"))
     }
 
     fn labels_owned_by(project: &str) -> HashMap<String, String> {
@@ -1201,7 +1373,12 @@ mod tests {
     fn an_existing_network_owned_by_this_project_is_reused() {
         let labels = labels_owned_by("shop");
         assert!(
-            ensure_network_ownership("lightshuttle-shop", "shop", Some(&labels)).is_ok(),
+            ensure_network_ownership(
+                "lightshuttle-shop",
+                &InstanceScope::primary("shop"),
+                Some(&labels)
+            )
+            .is_ok(),
             "a network this project created must be reusable"
         );
     }
@@ -1209,12 +1386,100 @@ mod tests {
     #[test]
     fn an_existing_network_owned_by_another_project_is_refused() {
         let labels = labels_owned_by("other");
-        let error = ensure_network_ownership("lightshuttle-shop", "shop", Some(&labels))
-            .expect_err("a foreign network must not be shared");
+        let error = ensure_network_ownership(
+            "lightshuttle-shop",
+            &InstanceScope::primary("shop"),
+            Some(&labels),
+        )
+        .expect_err("a foreign network must not be shared");
 
         assert!(
             error.to_string().contains("other"),
             "the diagnostic should name the owner, got: {error}"
+        );
+    }
+
+    #[test]
+    fn a_fork_network_is_named_after_the_effective_name() {
+        let fork = fork_of("shop", "k");
+
+        let expected = lightshuttle_manifest::DnsName::from_manifest_name("shop.k")
+            .unwrap_or_else(|error| panic!("`shop.k` should normalise, got {error}"));
+        assert_eq!(
+            network_of(&fork),
+            format!("lightshuttle-{}", expected.as_str())
+        );
+        assert_ne!(network_of(&fork), network_for("shop"));
+    }
+
+    /// `shop--k` as a primary project and `shop` forked with key `k` must share
+    /// no name: not the container, not the network, not the managed volume.
+    #[test]
+    fn a_project_named_with_double_dash_never_meets_a_fork() {
+        let primary = InstanceScope::primary("shop--k");
+        let fork = fork_of("shop", "k");
+
+        assert_ne!(network_of(&primary), network_of(&fork));
+        assert_ne!(primary.container_name("db"), fork.container_name("db"));
+        assert_ne!(
+            primary.managed_volume_name("db"),
+            fork.managed_volume_name("db")
+        );
+    }
+
+    #[test]
+    fn a_fork_network_owned_by_the_primary_is_refused() {
+        let labels = labels_owned_by("shop");
+        let error =
+            ensure_network_ownership("lightshuttle-shop-k", &fork_of("shop", "k"), Some(&labels))
+                .expect_err("a fork must not share the network of the primary");
+
+        assert!(
+            error.to_string().contains("`shop`"),
+            "the diagnostic should name the owner, got: {error}"
+        );
+    }
+
+    #[test]
+    fn a_primary_network_owned_by_a_fork_is_refused() {
+        let labels = labels_owned_by("shop.k");
+
+        let result = ensure_network_ownership(
+            "lightshuttle-shop",
+            &InstanceScope::primary("shop"),
+            Some(&labels),
+        );
+
+        assert!(result.is_err(), "the primary must not reuse a fork network");
+    }
+
+    #[test]
+    fn a_fork_reuses_its_own_network() {
+        let labels = labels_owned_by("shop.k");
+
+        let result =
+            ensure_network_ownership("lightshuttle-shop-k", &fork_of("shop", "k"), Some(&labels));
+
+        assert!(result.is_ok(), "got {result:?}");
+    }
+
+    /// A fork container carries the identity of its instance, the primary
+    /// carries exactly what 0.6.1 wrote.
+    #[test]
+    fn containers_are_labelled_by_instance() {
+        let primary = InstanceScope::primary("shop").resource_labels("db");
+        assert_eq!(primary.len(), 2);
+        assert_eq!(primary.get(LABEL_PROJECT).map(String::as_str), Some("shop"));
+
+        let fork = fork_of("shop", "k").resource_labels("db");
+        assert_eq!(fork.get(LABEL_PROJECT).map(String::as_str), Some("shop.k"));
+        assert_eq!(
+            fork.get("lightshuttle.stack").map(String::as_str),
+            Some("shop")
+        );
+        assert_eq!(
+            fork.get("lightshuttle.instance").map(String::as_str),
+            Some("k")
         );
     }
 
@@ -1223,7 +1488,10 @@ mod tests {
     /// project on a network nobody owns.
     #[test]
     fn an_existing_unlabelled_network_is_refused() {
-        assert!(ensure_network_ownership("lightshuttle-shop", "shop", None).is_err());
+        assert!(
+            ensure_network_ownership("lightshuttle-shop", &InstanceScope::primary("shop"), None)
+                .is_err()
+        );
     }
 
     /// A syntactically valid digest, so the test is about the split and not

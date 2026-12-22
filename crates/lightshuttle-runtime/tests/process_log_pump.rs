@@ -18,6 +18,7 @@
 //! 65001, which depends on the machine; `powershell`, shipped with every
 //! supported Windows, writes exact bytes to its standard output stream.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -103,7 +104,7 @@ async fn run_probe(command: Vec<String>) -> Observation {
     let runtime = ProcessRuntime::new(tmp.path());
     let spec = ProcessSpec::new(
         "proj_probe".to_owned(),
-        "proj".to_owned(),
+        InstanceScope::primary("proj"),
         "probe".to_owned(),
         command,
     );

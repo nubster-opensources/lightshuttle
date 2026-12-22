@@ -27,6 +27,7 @@
 //! `ProcessRuntime` and checks that the bind address is not just computed
 //! but actually lands in the spawned process's environment.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -39,7 +40,7 @@ use lightshuttle_spec::{ContainerSpec, ImageSource, ProcessSpec, ResourceSpec};
 fn mock_container(project: &str, resource: &str) -> ContainerSpec {
     ContainerSpec::new(
         format!("{project}_{resource}"),
-        project.to_owned(),
+        InstanceScope::primary(project),
         resource.to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     )
@@ -58,7 +59,7 @@ async fn a_docker_desktop_daemon_binds_a_process_to_loopback_even_with_a_contain
         .expect("mock container starts");
 
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(address, IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -75,7 +76,7 @@ async fn a_linux_engine_with_a_container_binds_a_process_to_the_project_gateway(
         .expect("mock container starts");
 
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(
@@ -95,7 +96,7 @@ async fn a_linux_engine_with_no_container_binds_a_process_to_loopback() {
     // reach the process, so binding wider than loopback would only expose a
     // development service to the local network for nobody.
     let address = mock
-        .process_bind_address("proj")
+        .process_bind_address(&InstanceScope::primary("proj"))
         .await
         .expect("bind address resolves");
     assert_eq!(address, IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -134,7 +135,7 @@ async fn the_bind_address_variable_is_actually_present_in_the_spawned_environmen
     let command = shell_echo_command(BIND_ADDRESS_VARIABLE);
     let spec = ProcessSpec::new(
         "proj_probe".to_owned(),
-        "proj".to_owned(),
+        InstanceScope::primary("proj"),
         "probe".to_owned(),
         command,
     );

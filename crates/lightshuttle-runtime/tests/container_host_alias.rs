@@ -42,6 +42,7 @@
 
 mod common;
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::TcpListener;
 use std::process::Command;
 use std::time::Duration;
@@ -144,7 +145,7 @@ fn expected_alias(project: &str) -> String {
 fn sleeping_container(project: &str) -> ContainerSpec {
     let mut spec = ContainerSpec::new(
         format!("{project}_app"),
-        project.to_owned(),
+        InstanceScope::primary(project),
         "app".to_owned(),
         ImageSource::Pull("alpine:3.20".to_owned()),
     );

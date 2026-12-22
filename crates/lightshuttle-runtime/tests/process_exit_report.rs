@@ -2,6 +2,7 @@
 //! reported by its manifest name and its status, not as a failure to stop a
 //! group "led by 0".
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ async fn exited_process_is_reported_by_name_and_status() {
     let runtime = HostRuntime::connect(root.path()).expect("runtime is built");
     let spec = ProcessSpec::new(
         "exitreport_probe".to_owned(),
-        "exitreport".to_owned(),
+        InstanceScope::primary("exitreport"),
         "probe".to_owned(),
         exit_with(3),
     );

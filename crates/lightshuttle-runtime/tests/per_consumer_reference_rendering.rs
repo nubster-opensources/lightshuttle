@@ -99,19 +99,32 @@ fn environment_of<'a>(
 }
 
 #[tokio::test]
-async fn a_container_reaches_a_dependency_by_its_container_name() {
+async fn a_container_reaches_a_dependency_by_its_resource_name() {
     let environments = started_environments(MIXED_PROJECT).await;
     let api = environment_of(&environments, "api");
 
     assert_eq!(
         api.get("DB_HOST").map(String::as_str),
-        Some("acme_db"),
-        "a container reaches a sibling across the project network, by name"
+        Some("db"),
+        "a container reaches a sibling across the project network, by its resource name alias"
     );
 }
 
+#[tokio::test]
+async fn a_container_url_never_carries_the_project_name() {
+    let environments = started_environments(MIXED_PROJECT).await;
+    let api = environment_of(&environments, "api");
+
+    for (key, value) in api {
+        assert!(
+            !value.contains("acme_"),
+            "`{key}` must not carry the project-prefixed container name, got `{value}`"
+        );
+    }
+}
+
 /// The test the whole wiring exists for. Before the manager rendered per
-/// consumer, this value was `acme_db`: a name resolved by the project
+/// consumer, this value was the container name `acme_db`: a name resolved by the project
 /// network's DNS, which a process running on the developer's machine is not
 /// attached to and cannot resolve. Nothing failed at start; the process simply
 /// never reached its database.

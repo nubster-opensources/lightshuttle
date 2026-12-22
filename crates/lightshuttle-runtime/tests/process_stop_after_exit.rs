@@ -6,6 +6,7 @@
 //! feed it again: a `stop` that waits on the child then waits forever. `stop`
 //! and `down` on a process that already ended must return anyway.
 
+use lightshuttle_runtime::InstanceScope;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ async fn stopping_a_process_that_already_exited_returns() {
     let runtime = ProcessRuntime::new(root.path());
     let spec = ProcessSpec::new(
         "stop-after-exit_probe".to_owned(),
-        "stop-after-exit".to_owned(),
+        InstanceScope::primary("stop-after-exit"),
         "probe".to_owned(),
         exiting_command(),
     );
