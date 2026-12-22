@@ -54,7 +54,7 @@ type in your own terminal, and do not run a manifest you have not read.
 On a machine with several local accounts, every user can connect to the loopback
 port. The control plane cannot tell them apart from you.
 
-The file `.lightshuttle/control.url` holds the address of the control plane.
+The file `.lightshuttle/<project>/control.url` holds the address of the control plane.
 Setting strict permissions on it does not help: another user can find the port
 with a port scan or a process list. Do not run `lightshuttle up` on a host you
 share with people you do not trust.

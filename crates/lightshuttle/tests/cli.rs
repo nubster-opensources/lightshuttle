@@ -133,3 +133,25 @@ fn up_explicit_env_file_not_found_fails_before_docker() {
         .code(1)
         .stderr(predicate::str::contains("failed to load --env-file"));
 }
+
+#[test]
+fn restart_without_a_running_up_names_the_file_it_looked_for() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let manifest = directory.path().join("lightshuttle.yml");
+    std::fs::write(&manifest, VALID_MANIFEST).expect("manifest written");
+    let expected = directory
+        .path()
+        .join(".lightshuttle")
+        .join("app")
+        .join("control.url");
+
+    Command::cargo_bin("lightshuttle")
+        .expect("binary built")
+        .arg("--file")
+        .arg(&manifest)
+        .args(["restart", "db"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(expected.display().to_string()))
+        .stderr(predicate::str::contains("lightshuttle up"));
+}

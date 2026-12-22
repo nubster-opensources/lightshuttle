@@ -22,7 +22,7 @@ These pages are generated from the `clap` command definitions by `cargo xtask do
 | [logs](logs.md) | Stream logs of a single resource |
 | [validate](validate.md) | Parse and validate the manifest without starting anything |
 | [manifest](manifest.md) | Dump the resolved manifest to stdout as YAML |
-| [restart](restart.md) | Restart a single managed resource through the running control plane. Requires `lightshuttle up` to be active in the same working directory so the discovery file `.lightshuttle/control.url` is present |
+| [restart](restart.md) | Restart a single managed resource through the running control plane. Requires `lightshuttle up` to be active for the same manifest: its address is read from `.lightshuttle/<project>/control.url`, next to the manifest |
 | [alias](alias.md) | Manage the optional `lsh` shell alias |
 | [export](export.md) | Generate deployment artifacts from the manifest |
 | [secrets](secrets.md) | Inspect `${env.*}` variable references in the manifest |

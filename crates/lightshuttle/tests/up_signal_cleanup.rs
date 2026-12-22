@@ -1,6 +1,6 @@
 //! A signal received by `lightshuttle up` before the stack is fully started
 //! tears the project down instead of killing the supervisor and leaving its
-//! processes and `.lightshuttle/control.url` behind.
+//! processes and `control.url` behind.
 //!
 //! The manifest holds native `process` resources only, so no container daemon
 //! is needed. The tests spawn and signal real processes, so they are
@@ -13,13 +13,17 @@
 
 #![cfg(unix)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use assert_cmd::cargo::cargo_bin;
 
 const WAIT: Duration = Duration::from_secs(15);
+
+fn control_url_path(directory: &Path) -> PathBuf {
+    directory.join(".lightshuttle/signalcleanup/control.url")
+}
 
 fn write_manifest(directory: &Path, shell_script: &str) {
     let manifest = format!(
@@ -110,7 +114,7 @@ fn sigterm_during_startup_removes_control_url_and_stops_processes() {
     let directory = tempfile::tempdir().expect("temporary directory");
     write_manifest(directory.path(), "echo $$ > worker.pid; exec sleep 300");
     let mut up = spawn_up(directory.path(), "5s");
-    let control_url = directory.path().join(".lightshuttle").join("control.url");
+    let control_url = control_url_path(directory.path());
     assert!(
         wait_for(WAIT, || control_url.exists()),
         "control.url never appeared"
@@ -178,7 +182,7 @@ fn sigterm_at_any_instant_of_startup_leaves_no_running_process() {
         let directory = tempfile::tempdir().expect("temporary directory");
         write_manifest(directory.path(), "echo $$ > worker.pid; exec sleep 300");
         let mut up = spawn_up(directory.path(), "5s");
-        let control_url = directory.path().join(".lightshuttle").join("control.url");
+        let control_url = control_url_path(directory.path());
         assert!(
             wait_for(WAIT, || control_url.exists()),
             "control.url never appeared (offset {offset_milliseconds} ms)"
