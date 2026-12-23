@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use lightshuttle_runtime::LifecycleHandle;
+use lightshuttle_runtime::{LifecycleHandle, ShutdownSignal};
+use tokio::sync::mpsc;
 
 use crate::access::ControlAccess;
 use crate::metrics::Metrics;
@@ -42,6 +43,8 @@ where
     pub handle: H,
     /// Token every request must carry.
     pub(crate) access: ControlAccess,
+    /// Where a shutdown request goes, when the embedder accepts them.
+    pub(crate) shutdown: Option<mpsc::Sender<ShutdownSignal>>,
     /// Prometheus metrics renderer.
     pub(crate) metrics: Arc<Metrics>,
     /// Pool of slots capping the websockets open at once.
@@ -65,8 +68,20 @@ where
             project: project.into(),
             handle,
             access,
+            shutdown: None,
             metrics: Arc::new(Metrics::for_test()),
             websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
+        }
+    }
+
+    /// Accept `POST /api/shutdown` and forward it to `requester`, typically
+    /// [`lightshuttle_runtime::ShutdownListener::requester`]. Without it the
+    /// endpoint answers `501`.
+    #[must_use]
+    pub fn with_shutdown(self, requester: mpsc::Sender<ShutdownSignal>) -> Self {
+        Self {
+            shutdown: Some(requester),
+            ..self
         }
     }
 
@@ -98,6 +113,7 @@ where
             project: project.into(),
             handle,
             access,
+            shutdown: None,
             metrics,
             websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
         }

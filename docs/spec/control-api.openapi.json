@@ -326,6 +326,41 @@
         }
       }
     },
+    "/api/shutdown": {
+      "post": {
+        "tags": [
+          "supervisor"
+        ],
+        "summary": "Stop the stack and its supervisor",
+        "description": "Same teardown as Ctrl-C on `lightshuttle up`. A second request during the teardown skips the grace that remains.",
+        "operationId": "shutdown",
+        "responses": {
+          "202": {
+            "description": "The shutdown is requested"
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The embedder of the control plane does not accept shutdown requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [

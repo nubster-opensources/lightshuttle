@@ -5,7 +5,7 @@ use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use crate::error::ApiErrorBody;
-use crate::routes::{events_ws, healthz, logs_ws, metrics, resources};
+use crate::routes::{events_ws, healthz, logs_ws, metrics, resources, shutdown};
 
 /// Source of the generated document: the annotated handlers and the wire
 /// schemas they reference.
@@ -26,6 +26,7 @@ use crate::routes::{events_ws, healthz, logs_ws, metrics, resources};
         resources::restart_resource,
         resources::start_resource,
         resources::stop_resource,
+        shutdown::shutdown,
         logs_ws::logs_ws,
         events_ws::events_ws,
     ),

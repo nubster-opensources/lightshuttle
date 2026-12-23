@@ -6,19 +6,22 @@
 
 use tokio::sync::mpsc;
 
-/// A request to shut the stack down, as received from the operating system.
+/// A request to shut the stack down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownSignal {
     /// Ctrl-C on every platform, `SIGINT` on Unix.
     Interrupt,
     /// `SIGTERM`, Unix only.
     Terminate,
+    /// A client of the control plane.
+    Requested,
 }
 
 /// Source of shutdown requests, kept alive for the whole run so that a second
 /// request is observed during teardown.
 #[derive(Debug)]
 pub struct ShutdownListener {
+    sender: mpsc::Sender<ShutdownSignal>,
     receiver: mpsc::Receiver<ShutdownSignal>,
     forwarder: Option<tokio::task::JoinHandle<()>>,
 }
@@ -54,12 +57,19 @@ impl ShutdownListener {
     fn channel_with_capacity() -> (mpsc::Sender<ShutdownSignal>, Self) {
         let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
         (
-            sender,
+            sender.clone(),
             Self {
+                sender,
                 receiver,
                 forwarder: None,
             },
         )
+    }
+
+    /// A way to send requests to this listener next to its own source.
+    #[must_use]
+    pub fn requester(&self) -> mpsc::Sender<ShutdownSignal> {
+        self.sender.clone()
     }
 
     /// Resolves with the next request. Pends forever once the source is closed.
@@ -153,6 +163,20 @@ mod tests {
 
         assert_eq!(first.ok(), Some(ShutdownSignal::Terminate));
         assert_eq!(second.ok(), Some(ShutdownSignal::Interrupt));
+    }
+
+    #[tokio::test]
+    async fn a_requester_reaches_the_listener_of_the_system_signals() {
+        let mut listener = ShutdownListener::install().expect("handlers are registered");
+
+        listener
+            .requester()
+            .send(ShutdownSignal::Requested)
+            .await
+            .expect("send");
+
+        let request = tokio::time::timeout(Duration::from_millis(200), listener.next()).await;
+        assert_eq!(request.ok(), Some(ShutdownSignal::Requested));
     }
 
     #[tokio::test]

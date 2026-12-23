@@ -5,17 +5,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
-use lightshuttle_control::AccessToken;
 use lightshuttle_runtime::InstanceScope;
 use owo_colors::OwoColorize;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::AUTHORIZATION;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tracing::warn;
 
 use super::{ExitOutcome, load_manifest};
-use crate::{control_token, control_url};
+use crate::control_client::ControlPlane;
 
 /// Reasonable upper bound for a restart cycle on a developer machine.
 /// Past this point, we surface a runtime error rather than block the
@@ -55,42 +54,13 @@ pub(crate) async fn run(file: &Path, resource: &str, detach: bool) -> Result<Exi
     let manifest = load_manifest(file)?;
     let instance_directory = InstanceScope::primary(&manifest.project.name)
         .state_directory(&super::manifest_base_dir(file));
-    let base = control_url::read(&instance_directory).with_context(|| {
+    let control_plane = ControlPlane::published_in(&instance_directory).with_context(|| {
         format!(
-            "could not read {}; is `lightshuttle up` running for project `{}`?",
-            control_url::path_in(&instance_directory).display(),
+            "is `lightshuttle up` running for project `{}`?",
             manifest.project.name
         )
     })?;
-    let token = control_token::read(&instance_directory).with_context(|| {
-        format!(
-            "could not read {}",
-            control_token::path_in(&instance_directory).display()
-        )
-    })?;
-    let control_plane = ControlPlane::new(base, &token)?;
     restart_and_follow(&control_plane, resource, detach, FOLLOW_TIMEOUT).await
-}
-
-/// The control plane of one instance, with what it takes to be let in.
-struct ControlPlane {
-    base: String,
-    authorization: HeaderValue,
-    client: reqwest::Client,
-}
-
-impl ControlPlane {
-    fn new(base: String, token: &AccessToken) -> Result<Self> {
-        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
-            .context("the control plane token is not a valid header")?;
-        authorization.set_sensitive(true);
-        let client = build_client(&authorization)?;
-        Ok(Self {
-            base,
-            authorization,
-            client,
-        })
-    }
 }
 
 /// The token was read from the state directory, so a refusal means it changed
@@ -100,19 +70,6 @@ fn token_refused() -> anyhow::Error {
         "the control plane refused the access token; if `lightshuttle up` has just restarted, \
          run the command again"
     )
-}
-
-/// Build the HTTP client used to reach the control plane.
-///
-/// Redirects are disabled on purpose: the control plane is loopback only,
-/// and a redirect would be the only way to leave it.
-fn build_client(authorization: &HeaderValue) -> Result<reqwest::Client> {
-    let headers = HeaderMap::from_iter([(AUTHORIZATION, authorization.clone())]);
-    reqwest::Client::builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .context("failed to build the HTTP client")
 }
 
 /// Drive a restart to its observable outcome.
@@ -150,13 +107,8 @@ async fn post_restart(
     control_plane: &ControlPlane,
     resource: &str,
 ) -> Result<(reqwest::StatusCode, Option<String>)> {
-    let url = join_url(
-        &control_plane.base,
-        &format!("api/resources/{resource}/restart"),
-    );
     let response = control_plane
-        .client
-        .post(&url)
+        .post(&format!("api/resources/{resource}/restart"))
         .send()
         .await
         .context("failed to reach the control plane")?;
@@ -207,12 +159,12 @@ fn admit_or_bail(
 
 /// Open the `/ws/events` websocket, bounded by [`CONNECT_TIMEOUT`].
 async fn connect_events(control_plane: &ControlPlane) -> Result<EventSocket> {
-    let mut handshake = (to_ws_url(&control_plane.base) + "ws/events")
+    let mut handshake = (to_ws_url(control_plane.base()) + "ws/events")
         .into_client_request()
         .context("the control plane address is not valid")?;
     handshake
         .headers_mut()
-        .insert(AUTHORIZATION, control_plane.authorization.clone());
+        .insert(AUTHORIZATION, control_plane.authorization());
     let connected =
         tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(handshake))
             .await
@@ -287,16 +239,6 @@ async fn wait_terminal(
             }
             _ => {}
         }
-    }
-}
-
-/// Join `base` (which always ends with `/`) and a relative `path`
-/// without doubling up the separator.
-fn join_url(base: &str, path: &str) -> String {
-    if base.ends_with('/') {
-        format!("{base}{path}")
-    } else {
-        format!("{base}/{path}")
     }
 }
 
@@ -516,19 +458,7 @@ mod follow_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{join_url, to_ws_url};
-
-    #[test]
-    fn join_url_preserves_trailing_slash() {
-        assert_eq!(
-            join_url("http://127.0.0.1:1234/", "api/x"),
-            "http://127.0.0.1:1234/api/x"
-        );
-        assert_eq!(
-            join_url("http://127.0.0.1:1234", "api/x"),
-            "http://127.0.0.1:1234/api/x"
-        );
-    }
+    use super::to_ws_url;
 
     #[test]
     fn to_ws_url_swaps_scheme() {

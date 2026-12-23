@@ -100,6 +100,15 @@ stopped, so a running resource is never taken down for a restart that could not
 bring it back. The body is
 ``{"error":"dependency `<dependency>` is not running","resource":"<name>"}``.
 
+## Shutdown
+
+`POST /api/shutdown` asks the supervisor to tear the stack down and exit, as
+Ctrl-C on `lightshuttle up` does. It answers `202` at once. The control plane
+stops with the supervisor, so the end shows as a refused connection. A second
+request during the teardown skips the grace that remains. An embedder accepts
+these requests with `ControlState::with_shutdown`; without it the answer is
+`501`.
+
 ## WebSocket endpoints
 
 ### `GET /ws/logs/{name}`

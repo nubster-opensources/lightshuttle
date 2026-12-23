@@ -8,7 +8,7 @@ use lightshuttle_runtime::{ResourceStatus, ResourceView};
 use serde_json::Value;
 
 /// Every path the control plane serves as an API, in `OpenAPI` syntax.
-const EXPECTED_PATHS: [&str; 9] = [
+const EXPECTED_PATHS: [&str; 10] = [
     "/healthz",
     "/metrics",
     "/api/resources",
@@ -16,6 +16,7 @@ const EXPECTED_PATHS: [&str; 9] = [
     "/api/resources/{name}/restart",
     "/api/resources/{name}/start",
     "/api/resources/{name}/stop",
+    "/api/shutdown",
     "/ws/logs/{name}",
     "/ws/events",
 ];
@@ -58,6 +59,7 @@ fn document_declares_the_http_method_of_every_path() {
         ("/api/resources/{name}/restart", "post"),
         ("/api/resources/{name}/start", "post"),
         ("/api/resources/{name}/stop", "post"),
+        ("/api/shutdown", "post"),
         ("/ws/logs/{name}", "get"),
         ("/ws/events", "get"),
     ];

@@ -11,6 +11,7 @@ use lightshuttle_runtime::{
 };
 use tracing::{info, warn};
 
+use super::down_supervisor::{stop_supervisor, teardown_patience};
 use super::{ExitOutcome, load_manifest};
 
 /// Printed when no container daemon answers: the containers of the project, if
@@ -20,7 +21,8 @@ const NO_DAEMON_NOTE: &str = "note: no container daemon reachable, containers of
 /// Stop and remove every container that carries the project's label, then
 /// tear down the project network.
 ///
-/// Does not depend on a running `up`; queries Docker directly by label so it
+/// A live supervisor is asked to stop first (see [`stop_supervisor`]). The rest
+/// does not depend on a running `up`; it queries Docker directly by label so it
 /// works after a hard kill of the manager. The teardown sweeps the project
 /// (see [`sweep_instance_observed`]) rather than listing once: an `up` that is still
 /// starting the stack can create a container right after the first listing,
@@ -40,6 +42,12 @@ pub(crate) async fn run(
 
     let base_dir = super::manifest_base_dir(file);
     let runtime = HostRuntime::connect(&base_dir)?;
+    stop_supervisor(
+        &base_dir,
+        &InstanceScope::primary(project),
+        teardown_patience(manifest.resources.len(), grace),
+    )
+    .await?;
     let outcome = run_with(&runtime, project, grace).await?;
     if should_discard_volumes && matches!(outcome, ExitOutcome::Success) {
         discard_volumes(&runtime, &base_dir, project).await?;

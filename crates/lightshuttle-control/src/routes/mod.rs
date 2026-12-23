@@ -33,6 +33,7 @@ pub(crate) mod healthz;
 pub(crate) mod logs_ws;
 pub(crate) mod metrics;
 pub(crate) mod resources;
+pub(crate) mod shutdown;
 
 /// Build the full router for the control plane.
 ///
@@ -62,7 +63,8 @@ where
         .route(
             "/resources/{name}/stop",
             axum::routing::post(resources::stop_resource),
-        );
+        )
+        .route("/shutdown", axum::routing::post(shutdown::shutdown));
 
     let ws = Router::new()
         .route("/logs/{name}", axum::routing::get(logs_ws::logs_ws))

@@ -66,6 +66,9 @@ pub(crate) enum Command {
 
     /// Stop every container and native process managed by this project.
     ///
+    /// A running `lightshuttle up` of the project is asked to stop first, and
+    /// ends. What a dead one left behind is cleaned up without it.
+    ///
     /// Containers are removed and the project network is deleted; native
     /// `process` resources are stopped too. Named volumes are preserved unless
     /// `--volumes` is given, which deletes the data volumes created for the
