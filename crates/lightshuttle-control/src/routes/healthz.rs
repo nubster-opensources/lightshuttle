@@ -5,6 +5,7 @@ use axum::extract::State;
 use lightshuttle_runtime::LifecycleHandle;
 use serde::Serialize;
 
+use crate::error::ApiErrorBody;
 use crate::state::ControlState;
 
 /// JSON body returned by `/healthz`.
@@ -23,6 +24,7 @@ pub(crate) struct HealthzResponse {
     tag = "health",
     responses(
         (status = 200, description = "The control plane is up", body = HealthzResponse),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn healthz<H>(State(state): State<ControlState<H>>) -> Json<HealthzResponse>
@@ -46,6 +48,7 @@ mod tests {
     use tokio::sync::broadcast;
     use tower::ServiceExt;
 
+    use crate::access::{AccessToken, ControlAccess};
     use crate::routes::router;
     use crate::state::ControlState;
 
@@ -80,11 +83,14 @@ mod tests {
 
     #[tokio::test]
     async fn returns_200_with_status_and_project() {
-        let app = router(ControlState::new("demo", NopHandle));
+        let token = AccessToken::generate();
+        let access = ControlAccess::new(token.clone(), "demo");
+        let app = router(ControlState::new("demo", NopHandle, access));
 
         let response = app
             .oneshot(
                 Request::get("/healthz")
+                    .header("authorization", format!("Bearer {}", token.expose()))
                     .body(Body::empty())
                     .expect("request builds"),
             )

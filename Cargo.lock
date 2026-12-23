@@ -1619,6 +1619,7 @@ version = "0.6.1"
 dependencies = [
  "askama",
  "axum",
+ "base64 0.23.1",
  "bollard",
  "futures",
  "http-body-util",
@@ -1626,8 +1627,10 @@ dependencies = [
  "lightshuttle-runtime",
  "metrics",
  "metrics-exporter-prometheus",
+ "rand 0.10.5",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",

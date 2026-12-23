@@ -93,6 +93,37 @@ fn named_resource_operations_declare_not_found() {
 }
 
 #[test]
+fn every_operation_requires_the_access_token() {
+    let document = document();
+
+    assert_eq!(
+        document.pointer("/components/securitySchemes/access_token/scheme"),
+        Some(&Value::from("bearer"))
+    );
+    assert!(
+        document.pointer("/security/0/access_token").is_some(),
+        "the scheme must apply to the whole document"
+    );
+    let operations = document["paths"]
+        .as_object()
+        .expect("paths")
+        .iter()
+        .flat_map(|(path, methods)| {
+            methods
+                .as_object()
+                .expect("methods")
+                .values()
+                .map(move |operation| (path, operation))
+        });
+    for (path, operation) in operations {
+        assert!(
+            operation.pointer("/responses/401").is_some(),
+            "{path} must declare a 401 response"
+        );
+    }
+}
+
+#[test]
 fn lifecycle_operations_declare_conflict() {
     let document = document();
     let operations = [

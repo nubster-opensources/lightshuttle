@@ -10,6 +10,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use lightshuttle_runtime::LifecycleHandle;
 
+use crate::access::require_token;
 use crate::state::ControlState;
 
 /// Content Security Policy for the dashboard.
@@ -37,11 +38,13 @@ pub(crate) mod resources;
 ///
 /// REST endpoints sit under `/api`, WebSocket endpoints under `/ws`,
 /// static assets under `/_assets`, HTMX partials under `/_partials`,
-/// and the SSR dashboard pages live at the root.
+/// and the SSR dashboard pages live at the root. The access token is
+/// required in front of all of them, unknown paths included.
 pub(crate) fn router<H>(state: ControlState<H>) -> Router
 where
     H: LifecycleHandle + Clone + Send + Sync + 'static,
 {
+    let access = state.access.clone();
     let api = Router::new()
         .route("/resources", axum::routing::get(resources::list_resources))
         .route(
@@ -87,6 +90,7 @@ where
         .nest("/_assets", assets)
         .nest("/_partials", partials)
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(access, require_token))
         .layer(axum::middleware::from_fn(enforce_local_browser_boundary))
         .layer(axum::middleware::from_fn(security_headers))
 }

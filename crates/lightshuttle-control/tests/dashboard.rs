@@ -1,12 +1,14 @@
 //! Integration tests for the SSR dashboard and the embedded assets.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use lightshuttle_control::{ControlServer, ControlState};
+use lightshuttle_control::ControlState;
 use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, PublishedAddress,
@@ -71,8 +73,8 @@ fn sample(name: &str, kind: &str, status: ResourceStatus, healthy: bool) -> Reso
 
 fn build_app(views: Vec<ResourceView>) -> axum::Router {
     let handle = StubHandle::with_resources(views);
-    let state = ControlState::new("demo", handle);
-    ControlServer::new(state).into_router()
+    let state = ControlState::new("demo", handle, common::access());
+    common::authorized_router(state)
 }
 
 async fn body_text(response: axum::response::Response) -> String {

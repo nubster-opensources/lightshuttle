@@ -10,6 +10,8 @@
 //! Run locally with:
 //! `cargo test -p lightshuttle --test up_lock -- --ignored --nocapture`
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -83,6 +85,10 @@ fn state_dir(directory: &Path) -> PathBuf {
 
 fn control_url_path(directory: &Path) -> PathBuf {
     state_dir(directory).join(PROJECT).join("control.url")
+}
+
+fn token_path(directory: &Path) -> PathBuf {
+    state_dir(directory).join(PROJECT).join("token")
 }
 
 fn lock_path(directory: &Path) -> PathBuf {
@@ -261,6 +267,7 @@ fn clean_exit_removes_lock_and_control_url() {
         !control_url_path(directory.path()).exists(),
         "control.url must go"
     );
+    assert!(!token_path(directory.path()).exists(), "token must go");
 }
 
 #[cfg(unix)]
@@ -325,4 +332,62 @@ fn restart_from_another_directory_reaches_the_instance_of_its_manifest() {
         !up_from.path().join(".lightshuttle").exists(),
         "`up` leaves no state in the directory it is run from"
     );
+}
+
+/// The address `up` prints opens the dashboard; the bare one does not.
+#[test]
+#[ignore = "spawns and kills real processes"]
+fn the_control_plane_opens_with_the_printed_token_only() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    write_manifest(directory.path());
+    let mut up = Supervisor(
+        up_command(directory.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("lightshuttle up spawns"),
+    );
+    let stdout = up.0.stdout.take().expect("stdout is piped");
+    let printed = BufReader::new(stdout)
+        .lines()
+        .map(|line| line.expect("stdout is readable"))
+        .find(|line| line.contains("?token="))
+        .expect("up prints the address with its token");
+    let token = std::fs::read_to_string(token_path(directory.path())).expect("token file");
+    let token = token.trim();
+    assert!(
+        printed.contains(token),
+        "the printed token is the recorded one"
+    );
+    let url = std::fs::read_to_string(control_url_path(directory.path())).expect("control.url");
+    assert!(!url.contains(token), "control.url must not hold the token");
+    let address = url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+
+    assert_eq!(http_status(address, "/api/resources", None), 401);
+    assert_eq!(http_status(address, "/api/resources", Some(token)), 200);
+    assert_eq!(http_status(address, &format!("/?token={token}"), None), 303);
+}
+
+fn http_status(address: &str, path: &str, token: Option<&str>) -> u16 {
+    let authorization = token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
+    let mut stream = TcpStream::connect(address).expect("control plane accepts");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{authorization}\r\n"
+    )
+    .expect("request is sent");
+    let mut status_line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut status_line)
+        .expect("response is readable");
+    status_line
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("an HTTP status")
 }

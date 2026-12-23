@@ -27,6 +27,7 @@ behind is closed and must reconnect. OpenAPI cannot describe the messages: \
     responses(
         (status = 101, description = "Switching Protocols: the connection is now a WebSocket"),
         (status = 503, description = "Too many open WebSocket connections", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn events_ws<H>(

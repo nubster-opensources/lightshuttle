@@ -5,6 +5,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lightshuttle_runtime::{LifecycleHandle, ResourceStatus};
 
+use crate::error::ApiErrorBody;
 use crate::state::ControlState;
 
 /// Prometheus exposition content type per the text format spec.
@@ -23,6 +24,7 @@ const PROM_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
             content_type = "text/plain; version=0.0.4; charset=utf-8",
             body = String
         ),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn metrics<H>(State(state): State<ControlState<H>>) -> Response

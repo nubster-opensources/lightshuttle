@@ -39,8 +39,9 @@ per resource.
 
 The control plane mounts `/metrics` on the same axum server as the
 dashboard, in the Prometheus text exposition format
-(`text/plain; version=0.0.4`). Scrape it from the dashboard URL printed
-on boot.
+(`text/plain; version=0.0.4`). Scrape it from the dashboard address
+printed on boot, with the access token as a bearer token (see
+[control-api.md](control-api.md#access-token)).
 
 | Metric                                          | Type      | Labels   | Use |
 | ----------------------------------------------- | --------- | -------- | --- |
