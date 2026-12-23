@@ -25,6 +25,7 @@ pub(crate) mod restart;
 pub(crate) mod secrets;
 pub(crate) mod up;
 mod up_addresses;
+pub(crate) mod up_detach;
 mod up_secret_store;
 mod up_survivors;
 pub(crate) mod validate;

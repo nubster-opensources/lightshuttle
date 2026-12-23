@@ -1,8 +1,9 @@
 //! `lightshuttle up`.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use super::up_addresses::announce_when_ready;
 use super::up_secret_store::generated_secret_store;
 use super::up_survivors::reclaim_survivors;
 use super::{ExitOutcome, load_env, load_manifest};
+use crate::cli::UpArgs;
 use crate::{control_token, control_url};
 
 /// Telemetry handle held for the lifetime of `up`. The `Otel` variant
@@ -33,14 +35,32 @@ enum Telemetry {
     Plain,
 }
 
+/// Where a supervisor writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terminal {
+    /// To the terminal of `lightshuttle up`.
+    Attached,
+    /// To a log, for the launcher of `up --detach` to relay.
+    Detached,
+}
+
+/// Prints the address that opens the dashboard, access token included.
+pub(super) fn print_dashboard_address(url: &str, token: &AccessToken) {
+    println!(
+        "{} {}",
+        "LightShuttle dashboard ready at".green().bold(),
+        format!("{url}?token={}", token.expose()).cyan().bold()
+    );
+}
+
 /// Boot the stack, supervise it, and stop it cleanly on signal.
-pub(crate) async fn run(
-    file: &Path,
-    grace: Duration,
-    control_port_override: Option<u16>,
-    no_otel: bool,
-    env_file: Option<PathBuf>,
-) -> Result<ExitOutcome> {
+pub(crate) async fn run(file: &Path, args: UpArgs, terminal: Terminal) -> Result<ExitOutcome> {
+    let UpArgs {
+        grace,
+        control_port: control_port_override,
+        no_otel,
+        env_file,
+    } = args;
     // Before anything is created: a signal received from here on is observed
     // and tears down what exists, instead of ending the process as it is.
     let mut shutdown_listener =
@@ -92,10 +112,7 @@ pub(crate) async fn run(
     let (manager, _events) = LifecycleManager::new(plan, runtime);
     let manager = manager
         .with_env(env_map)
-        .with_generated_secret_store(generated_secret_store(
-            &super::manifest_base_dir(file),
-            &manifest.project.name,
-        ));
+        .with_generated_secret_store(generated_secret_store(&base_dir, &manifest.project.name));
     manager.check_required_env()?;
     let manager = Arc::new(manager);
 
@@ -120,15 +137,14 @@ pub(crate) async fn run(
         warn!(error = %publish_err, "failed to record the dashboard address in the supervisor lock");
     }
 
-    println!(
-        "{} {}",
-        "LightShuttle dashboard ready at".green().bold(),
-        format!("{url}?token={}", token.expose()).cyan().bold()
-    );
+    // A log outlives the run: the launcher prints the token instead.
+    if terminal == Terminal::Attached {
+        print_dashboard_address(&url, &token);
+    }
 
     let project = manifest.project.name.clone();
     let handle = ManagerHandle::new(Arc::clone(&manager));
-    spawn_address_announcement(&manager);
+    let announcement = announce_start(&manager, &mut supervisor_lock);
     let metrics = Arc::new(Metrics::install().context("failed to install the metrics recorder")?);
     let access = ControlAccess::new(token.clone(), &scope.effective_name());
     let server = ControlServer::new(
@@ -145,8 +161,10 @@ pub(crate) async fn run(
     });
 
     info!(project = %project, "stack starting");
-    let stack_result =
-        run_stack_then_reclaim(&manager, &mut shutdown_listener, &project, grace).await;
+    let stack_result = tokio::select! {
+        result = run_stack_then_reclaim(&manager, &mut shutdown_listener, &project, grace) => result,
+        never = announcement => match never {},
+    };
 
     release_control_plane(
         shutdown_tx,
@@ -270,21 +288,32 @@ async fn reclaim_leftovers(runtime: &HostRuntime, project: &str, grace: Duration
     Ok(())
 }
 
-/// Spawn a task that prints where the resources can be reached, once, when
-/// the stack reports it is started.
+/// Waits for the stack to report it is started, prints where the resources can
+/// be reached, then records the start in the lock. Never ends, so that it can
+/// run next to the stack.
 ///
-/// The subscription is taken here, before the stack starts, so that
-/// `StackStarted` cannot be emitted before anyone listens.
-fn spawn_address_announcement<R>(manager: &Arc<LifecycleManager<R>>)
+/// The addresses go first: the launcher of a detached supervisor returns when
+/// it reads the lock, and shows what was printed before.
+///
+/// The subscription is taken by the call itself, before the stack starts, so
+/// that `StackStarted` cannot be emitted before anyone listens.
+fn announce_start<'a, R>(
+    manager: &Arc<LifecycleManager<R>>,
+    supervisor_lock: &'a mut SupervisorLock,
+) -> impl Future<Output = Infallible> + use<'a, R>
 where
     R: lightshuttle_runtime::ResourceRuntime + 'static,
 {
     let events = manager.subscribe_events();
     let handle = ManagerHandle::new(Arc::clone(manager));
-    tokio::spawn(async move {
-        let mut out = std::io::stdout();
-        announce_when_ready(events, &handle, &mut out).await;
-    });
+    async move {
+        if announce_when_ready(events, &handle, &mut std::io::stdout()).await
+            && let Err(publish_err) = supervisor_lock.publish_started()
+        {
+            warn!(error = %publish_err, "failed to record the start in the supervisor lock");
+        }
+        std::future::pending().await
+    }
 }
 
 /// Spawn a task that consumes the lifecycle event broadcast and

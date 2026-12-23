@@ -267,13 +267,16 @@ generated reference say which version introduced the field.
 
 `fork` and the new `up --detach` (#461; `--detach` exists today on `restart` only) relaunch the
 current binary with a hidden `__supervise` subcommand, with
-stdin closed and stdout and stderr sent to `supervisor.log`.
+stdin closed and stdout and stderr sent to `supervisor.log`. The launcher relays that log, returns
+once the lock records that the stack has started, and prints the dashboard address itself so that
+the log never holds the token.
 
 - **Unix (Linux, macOS):** the child calls `setsid` and leads a new session, so closing the
   terminal does not send it `SIGHUP`. `down` asks the control plane first, then falls back to
   signals and to label-based cleanup when the supervisor is dead.
-- **Windows:** the child is created with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
-  CREATE_BREAKAWAY_FROM_JOB`. Breaking away lets the instance outlive a terminal that wraps its
+- **Windows:** the child is created with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
+  CREATE_BREAKAWAY_FROM_JOB`. The hidden console replaces the `DETACHED_PROCESS` first planned:
+  native processes inherit it, where without a console each would open a window. Breaking away lets the instance outlive a terminal that wraps its
   processes in a job object. When the job forbids breakaway (`ERROR_ACCESS_DENIED`), the launch is
   retried without the flag and a warning says the instance stops with the job. Windows has no
   signal to send a detached process, so stopping goes through the control plane only; a dead

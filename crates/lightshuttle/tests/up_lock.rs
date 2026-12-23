@@ -10,6 +10,9 @@
 //! Run locally with:
 //! `cargo test -p lightshuttle --test up_lock -- --ignored --nocapture`
 
+#[path = "up_lock/detach.rs"]
+mod detach;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};

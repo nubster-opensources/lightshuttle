@@ -36,7 +36,7 @@ pub(super) fn render_ready_addresses(views: &[ResourceView]) -> Option<String> {
 }
 
 /// Waits for the first [`LifecycleEvent::StackStarted`], writes the
-/// addresses table once, then returns.
+/// addresses table once, then returns. Whether the stack started.
 ///
 /// The caller subscribes to the events before the stack starts, so the event
 /// cannot be missed. The task ends without writing anything when the event
@@ -45,14 +45,15 @@ pub(super) async fn announce_when_ready<H, W>(
     mut events: broadcast::Receiver<LifecycleEvent>,
     handle: &H,
     out: &mut W,
-) where
+) -> bool
+where
     H: LifecycleHandle,
     W: Write + Send,
 {
     loop {
         match events.recv().await {
             Ok(LifecycleEvent::StackStarted) => break,
-            Err(RecvError::Closed) => return,
+            Err(RecvError::Closed) => return false,
             Ok(_) | Err(RecvError::Lagged(_)) => {}
         }
     }
@@ -61,7 +62,7 @@ pub(super) async fn announce_when_ready<H, W>(
         Ok(views) => views,
         Err(error) => {
             warn!(%error, "could not list the resources to announce their addresses");
-            return;
+            return true;
         }
     };
     if let Some(table) = render_ready_addresses(&views)
@@ -69,6 +70,7 @@ pub(super) async fn announce_when_ready<H, W>(
     {
         warn!(%error, "could not write the addresses of the resources");
     }
+    true
 }
 
 #[cfg(test)]

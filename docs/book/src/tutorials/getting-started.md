@@ -271,6 +271,10 @@ By default `up` also starts an OpenTelemetry collector container, reachable as
 [Observability](../how-to/observability.md)). It shows up in `ps` and
 `down` below. Pass `--no-otel` to leave it out.
 
+To get your prompt back instead, run `lightshuttle up --detach`: it
+returns once the stack is ready and leaves it running in the background,
+until `lightshuttle down`.
+
 ## Step 4: Observe
 
 In a second terminal, list what is running:

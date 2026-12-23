@@ -38,7 +38,7 @@ pub fn ensure_state_directory(path: &Path) -> std::io::Result<()> {
 /// # Errors
 ///
 /// Returns the I/O error when a directory or the file cannot be written.
-pub(crate) fn ensure_project_state_directory(project_directory: &Path) -> std::io::Result<()> {
+pub fn ensure_project_state_directory(project_directory: &Path) -> std::io::Result<()> {
     if let Some(state) = project_directory.parent()
         && state
             .file_name()

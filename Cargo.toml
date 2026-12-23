@@ -63,6 +63,9 @@ process-wrap = { version = "11.0.0", features = [
 # supervisor did not spawn. `killpg` is a safe wrapper here, which is what
 # keeps the workspace free of the FFI that reclaiming would otherwise need.
 nix = { version = "0.32", default-features = false, features = ["signal"] }
+# Replacing the standard handles of a Windows process by copies its children do
+# not inherit, without the `unsafe` this workspace denies.
+filedescriptor = "0.8"
 axum = "0.8"
 tower = "0.5"
 owo-colors = "4"
