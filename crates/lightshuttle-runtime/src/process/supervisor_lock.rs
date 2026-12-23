@@ -29,6 +29,10 @@ pub struct SupervisorIdentity {
     pub started_at_epoch_seconds: u64,
     /// Address of the control plane, once the supervisor published it.
     pub control_url: Option<String>,
+    /// Whether the stack has started, every resource being ready. Absent from
+    /// a lock written by an earlier version, which reads as `false`.
+    #[serde(default)]
+    pub is_started: bool,
 }
 
 impl SupervisorIdentity {
@@ -239,6 +243,22 @@ impl SupervisorLock {
     /// [`SupervisorLockError::Io`] when the lock file cannot be rewritten.
     pub fn publish_control_url(&mut self, url: &str) -> Result<(), SupervisorLockError> {
         self.identity.control_url = Some(url.to_owned());
+        self.rewrite()
+    }
+
+    /// Records that the stack has started, for the launcher of a detached
+    /// supervisor to return.
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorLockError::Io`] when the lock file cannot be rewritten.
+    pub fn publish_started(&mut self) -> Result<(), SupervisorLockError> {
+        self.identity.is_started = true;
+        self.rewrite()
+    }
+
+    /// Writes the identity again, unless the lock names someone else.
+    fn rewrite(&self) -> Result<(), SupervisorLockError> {
         if !self.is_still_ours() {
             return Ok(());
         }
@@ -341,6 +361,7 @@ fn own_identity(path: &Path) -> Result<SupervisorIdentity, SupervisorLockError> 
         pid,
         started_at_epoch_seconds,
         control_url: None,
+        is_started: false,
     })
 }
 
@@ -493,6 +514,7 @@ mod tests {
             pid,
             started_at_epoch_seconds: started,
             control_url: None,
+            is_started: false,
         }
     }
 
@@ -578,6 +600,25 @@ mod tests {
     }
 
     #[test]
+    fn publishing_the_start_keeps_the_address() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut lock = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
+            .expect("lock is free");
+        lock.publish_control_url("http://127.0.0.1:4242/")
+            .expect("url is published");
+        assert!(!read_lock(root.path(), PROJECT).is_started);
+
+        lock.publish_started().expect("start is published");
+
+        let recorded = read_lock(root.path(), PROJECT);
+        assert!(recorded.is_started);
+        assert_eq!(
+            recorded.control_url.as_deref(),
+            Some("http://127.0.0.1:4242/")
+        );
+    }
+
+    #[test]
     fn failed_acquire_changes_nothing_on_disk() {
         let root = tempfile::tempdir().expect("tempdir");
         let _first = SupervisorLock::acquire(root.path(), &InstanceScope::primary(PROJECT))
@@ -609,6 +650,7 @@ mod tests {
             pid: std::process::id(),
             started_at_epoch_seconds: own_started_at().saturating_sub(10_000),
             control_url: None,
+            is_started: false,
         };
         write_lock(root.path(), PROJECT, &recycled);
 
@@ -651,6 +693,7 @@ mod tests {
             pid: std::process::id().wrapping_add(1),
             started_at_epoch_seconds: 1,
             control_url: None,
+            is_started: false,
         };
         write_lock(other.path(), PROJECT, &stranger);
         lock.release()
@@ -731,6 +774,7 @@ mod tests {
             pid: child.id(),
             started_at_epoch_seconds: wait_for_start_time(child.id()),
             control_url: Some("http://127.0.0.1:1/".to_owned()),
+            is_started: false,
         };
         write_lock(root.path(), PROJECT, &identity);
         let before = snapshot(root.path());
@@ -760,6 +804,7 @@ mod tests {
             pid: child.id(),
             started_at_epoch_seconds: wait_for_start_time(child.id()),
             control_url: None,
+            is_started: false,
         };
         let recycled = SupervisorIdentity {
             started_at_epoch_seconds: 1,

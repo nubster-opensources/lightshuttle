@@ -84,6 +84,24 @@ request makes it skip the grace that remains, as a second Ctrl+C does. `down`
 then sweeps whatever is left, which is all it does when the supervisor is
 already dead.
 
+## Running in the background
+
+`lightshuttle up --detach` starts the same supervisor as a separate process and
+returns once every resource is ready. If the stack does not start, it exits
+non-zero and shows why. Ctrl+C before that point stops what was started.
+
+The supervisor no longer depends on the terminal: closing it does not stop the
+stack. `lightshuttle down` does. One supervisor runs per project, in the
+background or not, so a second `up` is refused either way.
+
+What the supervisor would have printed goes to
+`.lightshuttle/<project>/supervisor.log`, which each `up --detach` starts afresh.
+The output of a native process is not in it; it stays on the dashboard.
+
+On Windows, some terminals and CI runners keep every program they start in a job
+that ends with them. When such a job does not let the supervisor out, `up`
+prints a warning, and the stack stops with the job.
+
 ## Native processes
 
 A `process` resource is a program run directly on your machine, in its own

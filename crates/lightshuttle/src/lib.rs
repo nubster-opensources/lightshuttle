@@ -83,6 +83,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cli::{Cli, Command};
 use crate::commands::ExitOutcome;
+use crate::commands::up::Terminal;
 use crate::discovery::resolve_manifest;
 
 #[doc(hidden)]
@@ -117,7 +118,10 @@ pub async fn run() -> ExitCode {
     // back to plain logging itself. Every other command uses plain
     // logging set up here. The global subscriber can only be installed
     // once, hence the split.
-    if !matches!(cli.command, Command::Up { .. }) {
+    if !matches!(
+        cli.command,
+        Command::Up { detach: false, .. } | Command::Supervise { .. }
+    ) {
         init_plain_logging();
     }
 
@@ -134,14 +138,18 @@ pub async fn run() -> ExitCode {
 /// matching per-command module.
 async fn dispatch(cli: Cli) -> anyhow::Result<ExitOutcome> {
     match cli.command {
-        Command::Up {
-            grace,
-            control_port,
-            no_otel,
-            env_file,
-        } => {
+        Command::Up { detach, args } => {
             let manifest = resolve_manifest(cli.file.as_deref())?;
-            commands::up::run(&manifest, grace, control_port, no_otel, env_file).await
+            if detach {
+                commands::up_detach::run(&manifest, &args).await
+            } else {
+                commands::up::run(&manifest, args, Terminal::Attached).await
+            }
+        }
+        Command::Supervise { args } => {
+            commands::up_detach::leave_the_terminal()?;
+            let manifest = resolve_manifest(cli.file.as_deref())?;
+            commands::up::run(&manifest, args, Terminal::Detached).await
         }
         Command::Down { grace, volumes } => {
             let manifest = resolve_manifest(cli.file.as_deref())?;

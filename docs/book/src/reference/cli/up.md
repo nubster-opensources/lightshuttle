@@ -2,7 +2,7 @@
 
 # up
 
-Boot the stack and supervise it until interrupted
+Boot the stack and supervise it until interrupted, or in the background with `--detach`
 
 ## Usage
 
@@ -14,6 +14,7 @@ lightshuttle up [OPTIONS]
 
 | Option | Default | Description |
 | --- | --- | --- |
+| `-d, --detach` |  | Return once the stack has started, and keep it running in the background. Its output goes to `.lightshuttle/<project>/supervisor.log`, next to the manifest. Stop it with `lightshuttle down` |
 | `--grace <GRACE>` | `10s` | SIGTERM-to-SIGKILL grace window per resource at shutdown |
 | `--control-port <CONTROL_PORT>` |  | Override the local control plane port. Defaults to `dashboard.port` from the manifest, or a random free port picked by the OS |
 | `--no-otel` |  | Skip the bundled OpenTelemetry collector and the per-resource `OTEL_*` env injection, even if `observability.otel.enabled` is `true` (or absent) in the manifest |
@@ -24,6 +25,9 @@ lightshuttle up [OPTIONS]
 ```
   # Boot the stack defined by the nearest manifest
   lightshuttle up
+
+  # Start it in the background and get the prompt back
+  lightshuttle up --detach
 
   # Use an explicit manifest and a custom control plane port
   lightshuttle -f stack.yaml up --control-port 8080

@@ -1,9 +1,10 @@
 //! CLI argument parser definitions.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use lightshuttle_manifest::canonical::parse_duration;
 
 use crate::commands::alias::shell::Shell;
@@ -28,10 +29,14 @@ pub struct Cli {
 /// All recognised subcommands.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Boot the stack and supervise it until interrupted.
+    /// Boot the stack and supervise it until interrupted, or in the background
+    /// with `--detach`.
     #[command(after_long_help = "Examples:
   # Boot the stack defined by the nearest manifest
   lightshuttle up
+
+  # Start it in the background and get the prompt back
+  lightshuttle up --detach
 
   # Use an explicit manifest and a custom control plane port
   lightshuttle -f stack.yaml up --control-port 8080
@@ -39,29 +44,24 @@ pub(crate) enum Command {
   # Run without the bundled OpenTelemetry collector
   lightshuttle up --no-otel")]
     Up {
-        /// SIGTERM-to-SIGKILL grace window per resource at shutdown.
-        #[arg(long, default_value = "10s", value_parser = parse_duration)]
-        grace: Duration,
+        /// Return once the stack has started, and keep it running in the
+        /// background. Its output goes to
+        /// `.lightshuttle/<project>/supervisor.log`, next to the manifest.
+        /// Stop it with `lightshuttle down`.
+        #[arg(long, short = 'd')]
+        detach: bool,
 
-        /// Override the local control plane port. Defaults to
-        /// `dashboard.port` from the manifest, or a random free port
-        /// picked by the OS.
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-        control_port: Option<u16>,
+        /// What a foreground and a background run have in common.
+        #[command(flatten)]
+        args: UpArgs,
+    },
 
-        /// Skip the bundled OpenTelemetry collector and the
-        /// per-resource `OTEL_*` env injection, even if
-        /// `observability.otel.enabled` is `true` (or absent) in the
-        /// manifest.
-        #[arg(long)]
-        no_otel: bool,
-
-        /// Path to a .env file supplying secret values referenced as
-        /// `${env.VAR}` in the manifest. An explicit path that does not
-        /// exist is an error. The default `.env` is silently skipped
-        /// when absent.
-        #[arg(long)]
-        env_file: Option<PathBuf>,
+    /// Supervisor of a stack started by `up --detach`.
+    #[command(name = "__supervise", hide = true)]
+    Supervise {
+        /// What the launcher was given.
+        #[command(flatten)]
+        args: UpArgs,
     },
 
     /// Stop every container and native process managed by this project.
@@ -206,6 +206,54 @@ pub(crate) enum Command {
     },
 }
 
+/// Options of `up`, passed on as they are to a detached supervisor.
+#[derive(Debug, Args)]
+pub(crate) struct UpArgs {
+    /// SIGTERM-to-SIGKILL grace window per resource at shutdown.
+    #[arg(long, default_value = "10s", value_parser = parse_duration)]
+    pub(crate) grace: Duration,
+
+    /// Override the local control plane port. Defaults to
+    /// `dashboard.port` from the manifest, or a random free port
+    /// picked by the OS.
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub(crate) control_port: Option<u16>,
+
+    /// Skip the bundled OpenTelemetry collector and the
+    /// per-resource `OTEL_*` env injection, even if
+    /// `observability.otel.enabled` is `true` (or absent) in the
+    /// manifest.
+    #[arg(long)]
+    pub(crate) no_otel: bool,
+
+    /// Path to a .env file supplying secret values referenced as
+    /// `${env.VAR}` in the manifest. An explicit path that does not
+    /// exist is an error. The default `.env` is silently skipped
+    /// when absent.
+    #[arg(long)]
+    pub(crate) env_file: Option<PathBuf>,
+}
+
+impl UpArgs {
+    /// The command line that parses back to these options.
+    pub(crate) fn to_command_line(&self) -> Vec<OsString> {
+        let mut line = vec![
+            "--grace".into(),
+            format!("{}ns", self.grace.as_nanos()).into(),
+        ];
+        if let Some(port) = self.control_port {
+            line.extend(["--control-port".into(), port.to_string().into()]);
+        }
+        if self.no_otel {
+            line.push("--no-otel".into());
+        }
+        if let Some(path) = &self.env_file {
+            line.extend(["--env-file".into(), path.into()]);
+        }
+        line
+    }
+}
+
 /// Deployment targets the `export` command can generate.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ExportTarget {
@@ -260,4 +308,43 @@ pub(crate) enum AliasAction {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: impl IntoIterator<Item = OsString>) -> Command {
+        Cli::try_parse_from(line).expect("the line parses").command
+    }
+
+    #[test]
+    fn a_detached_supervisor_gets_the_options_of_up() {
+        for options in [
+            vec![],
+            vec![
+                "--grace",
+                "1.5s",
+                "--control-port",
+                "7878",
+                "--no-otel",
+                "--env-file",
+                "my secrets.env",
+            ],
+        ] {
+            let up = ["lightshuttle", "up"].into_iter().chain(options);
+            let Command::Up { args, .. } = parse(up.map(OsString::from)) else {
+                panic!("up is parsed as another command");
+            };
+
+            let line = ["lightshuttle".into(), "__supervise".into()]
+                .into_iter()
+                .chain(args.to_command_line());
+            let Command::Supervise { args: passed_on } = parse(line) else {
+                panic!("__supervise is parsed as another command");
+            };
+
+            assert_eq!(format!("{args:?}"), format!("{passed_on:?}"));
+        }
+    }
 }

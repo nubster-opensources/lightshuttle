@@ -50,6 +50,8 @@ changed: open the new address.
 
 The token shows in the terminal that runs `up`, and once in the history of the
 browser. Do not paste that address where others can read it while the stack runs.
+With `up --detach` it is printed in the same way, and is not written to
+`supervisor.log`.
 
 ### Who can read the file
 
