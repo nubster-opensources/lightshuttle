@@ -90,9 +90,16 @@ mod windows_access {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    /// Drops the rules `path` inherits and grants the current user alone.
+    /// Drops every rule of `path` and grants the current user alone.
+    ///
+    /// Dropping the inherited rules is not enough: Windows can also give a new
+    /// file explicit ones. The reset turns those into inherited rules, which
+    /// the second call removes.
     pub(super) fn restrict_to_current_user(path: &Path) -> io::Result<()> {
         let user = current_user_sid()?;
+        run(Command::new(system_tool("icacls.exe"))
+            .arg(path)
+            .arg("/reset"))?;
         run(Command::new(system_tool("icacls.exe"))
             .arg(path)
             .args(["/inheritance:r", "/grant:r"])
