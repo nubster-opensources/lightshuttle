@@ -13,7 +13,8 @@
 //!
 //! | Public item | Role |
 //! |---|---|
-//! | [`ControlState`] | Shared axum state (project name + lifecycle handle + metrics) |
+//! | [`ControlState`] | Shared axum state (project name + lifecycle handle + access + metrics) |
+//! | [`AccessToken`] / [`ControlAccess`] | Secret every request must carry, and the check of it |
 //! | [`ControlServer`] | HTTP server wrapping an axum router |
 //! | [`bind`] | Async helper to open a `TcpListener` before building the server |
 //! | [`Metrics`] | Prometheus recorder and scrape renderer |
@@ -22,16 +23,19 @@
 //!
 //! # Security note
 //!
-//! The control plane is designed for **local development only**. It carries no
-//! authentication and the caller is expected to bind it to the loopback address
-//! (`127.0.0.1`). Never expose this server on a non-loopback interface or in a
-//! shared or production environment.
+//! The control plane is designed for **local development only**. Every request
+//! must carry the [`AccessToken`] of the instance, and the caller is expected to
+//! bind the server to the loopback address (`127.0.0.1`): the token travels in
+//! clear text. Never expose this server on a non-loopback interface or in a
+//! production environment.
 //!
 //! # Quick start
 //!
 //! ```rust,no_run
 //! use std::net::SocketAddr;
-//! use lightshuttle_control::{ControlState, ControlServer, Metrics, bind};
+//! use lightshuttle_control::{
+//!     AccessToken, ControlAccess, ControlServer, ControlState, Metrics, bind,
+//! };
 //! # use lightshuttle_runtime::{
 //! #     LifecycleEvent, LifecycleHandle, LifecycleHandleError,
 //! #     LogChunkStream, ResourceView,
@@ -57,24 +61,29 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> std::io::Result<()> {
-//!     // Bind to loopback only. The control plane has no authentication.
+//!     // Bind to loopback only: the token travels in clear text.
 //!     let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
 //!     let listener = bind(addr).await?;
 //!
 //!     let metrics = std::sync::Arc::new(Metrics::install().expect("recorder installs once"));
-//!     let state = ControlState::with_metrics("my-project", MyHandle, metrics);
+//!     let token = AccessToken::generate();
+//!     println!("http://{addr}/?token={}", token.expose());
+//!     let access = ControlAccess::new(token, "my-project");
+//!     let state = ControlState::with_metrics("my-project", MyHandle, access, metrics);
 //!     let server = ControlServer::new(state);
 //!
 //!     server.serve(listener, async { /* await shutdown signal */ }).await
 //! }
 //! ```
 
+pub use crate::access::{AccessToken, ControlAccess, InvalidAccessToken};
 pub use crate::error::{ApiError, ApiErrorBody};
 pub use crate::metrics::{Metrics, MetricsInstallError, observe_event_duration};
 pub use crate::openapi::openapi;
 pub use crate::server::{ControlServer, bind};
 pub use crate::state::ControlState;
 
+mod access;
 mod error;
 mod metrics;
 mod openapi;

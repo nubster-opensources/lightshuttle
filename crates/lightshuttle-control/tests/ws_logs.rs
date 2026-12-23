@@ -1,5 +1,7 @@
 //! Integration tests for `GET /ws/logs/:name`.
 
+mod common;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -72,7 +74,7 @@ async fn spawn_server() -> (String, oneshot::Sender<()>, tokio::task::JoinHandle
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("local_addr");
-    let state = ControlState::new("demo", StubHandle);
+    let state = ControlState::new("demo", StubHandle, common::access());
     let server = ControlServer::new(state);
     let (tx, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -93,7 +95,7 @@ async fn streams_three_text_frames_for_known_resource() {
 
     let (mut socket, _resp) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_tungstenite::connect_async(&url),
+        tokio_tungstenite::connect_async(common::authorized_handshake(&url)),
     )
     .await
     .expect("connect timeout")
@@ -136,7 +138,7 @@ async fn unknown_resource_closes_with_code_1003() {
 
     let (mut socket, _resp) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_tungstenite::connect_async(&url),
+        tokio_tungstenite::connect_async(common::authorized_handshake(&url)),
     )
     .await
     .expect("connect timeout")
@@ -217,7 +219,7 @@ async fn ws_logs_of_on_demand_resource_shows_first_line() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("local_addr");
-    let server = ControlServer::new(ControlState::new("demo", handle.clone()));
+    let server = ControlServer::new(ControlState::new("demo", handle.clone(), common::access()));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ = server
@@ -229,7 +231,7 @@ async fn ws_logs_of_on_demand_resource_shows_first_line() {
     let url = format!("ws://{addr}/ws/logs/job");
 
     // While the resource is stopped the stream has nothing to show.
-    let (mut early, _resp) = tokio_tungstenite::connect_async(&url)
+    let (mut early, _resp) = tokio_tungstenite::connect_async(common::authorized_handshake(&url))
         .await
         .expect("connect while stopped");
     let mut early_texts = 0;
@@ -246,7 +248,7 @@ async fn ws_logs_of_on_demand_resource_shows_first_line() {
     handle.started.store(true, Ordering::SeqCst);
     let (mut socket, _resp) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_tungstenite::connect_async(&url),
+        tokio_tungstenite::connect_async(common::authorized_handshake(&url)),
     )
     .await
     .expect("connect timeout")
@@ -330,6 +332,7 @@ async fn spawn_limited_server(
         OpenEndedHandle {
             events: events.clone(),
         },
+        common::access(),
     )
     .with_websocket_limit(limit);
     let server = ControlServer::new(state);
@@ -347,7 +350,7 @@ async fn spawn_limited_server(
 async fn connect(url: &str) -> Result<ClientSocket, tokio_tungstenite::tungstenite::Error> {
     tokio::time::timeout(
         Duration::from_secs(2),
-        tokio_tungstenite::connect_async(url),
+        tokio_tungstenite::connect_async(common::authorized_handshake(url)),
     )
     .await
     .expect("connect timeout")
@@ -465,7 +468,11 @@ async fn a_runtime_failure_closes_the_log_stream_with_the_public_message() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("local_addr");
-    let server = ControlServer::new(ControlState::new("demo", RegistryFailureHandle));
+    let server = ControlServer::new(ControlState::new(
+        "demo",
+        RegistryFailureHandle,
+        common::access(),
+    ));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ = server

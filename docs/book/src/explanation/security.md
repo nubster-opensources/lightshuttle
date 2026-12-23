@@ -4,25 +4,67 @@
 dashboard, the REST API, `/metrics` and two websockets. This page says what that
 control plane assumes, what it protects against, and what it does not.
 
-## A single-user workstation
+## A local control plane
 
 The control plane listens on the loopback address only, on a port chosen at
 startup: `--control-port` if you pass it, else `dashboard.port` from the
-manifest, else a free port picked by the operating system. It has no authentication and no CSRF token. A request that reaches the
-port is trusted.
-
-That is acceptable for one reason: LightShuttle is a development orchestrator
-that runs on your own machine. The person who can reach `127.0.0.1` is you. An
-account system would add friction for the only user and protect nothing from
-anyone else who can already run `docker` as you.
+manifest, else a free port picked by the operating system. There are no user
+accounts: whoever holds the access token of the instance controls it.
 
 The control plane can restart, stop and start the resources of your stack. It
 cannot run arbitrary commands, and it does not edit the manifest.
 
-## What still protects you
+## The access token
+
+Each `lightshuttle up` draws a new token, 32 random bytes in base64url, and
+writes it to `.lightshuttle/<project>/token`, next to the manifest. The file is
+removed when `up` stops, and a token no longer works once its supervisor is
+gone.
+
+Every request needs the token: the dashboard, the API, `/healthz`, `/metrics`,
+the static files and both websockets. Without it the answer is
+`401 Unauthorized`. A request carries it in one of two ways:
+
+- `Authorization: Bearer <token>`. This is what `lightshuttle restart` does,
+  after reading the file. A script does the same:
+
+  ```sh
+  curl -H "Authorization: Bearer $(cat .lightshuttle/<project>/token)" \
+    "$(cat .lightshuttle/<project>/control.url)api/resources"
+  ```
+
+- A session cookie, for the browser. `up` prints the dashboard address with
+  `?token=<token>`. The first visit exchanges it for a cookie that scripts
+  cannot read and that other sites cannot send (`HttpOnly`, `SameSite=Strict`),
+  then redirects to the same address without the token. The cookie name depends
+  on the instance, so two dashboards can be open at once.
+
+  Browsers share cookies between all the ports of one host. Another server on
+  `127.0.0.1` that you visit in the same browser receives this cookie, and could
+  reuse it until `up` stops. Open only local servers you trust while a dashboard
+  is in use.
+
+A dashboard left open stops refreshing when `up` restarts, since the token has
+changed: open the new address.
+
+The token shows in the terminal that runs `up`, and once in the history of the
+browser. Do not paste that address where others can read it while the stack runs.
+
+### Who can read the file
+
+On Unix the file has mode `0600`. On Windows its access list grants your account
+alone. If the volume has no access lists, as with exFAT, `up` prints a warning
+and starts anyway: other accounts can then read the token.
+
+Anything that runs under your own account can read the file. The token does not
+protect you from your own programs. It stops other accounts, and it stops a tool
+that works in one checkout from driving the stack of another by mistake.
+
+## What protects you from web pages
 
 Loopback does not stop a web page you visit from sending requests to
-`localhost`. Three checks cover that case, in `routes/mod.rs`:
+`localhost`. Three checks cover that case before the token is looked at, in
+`routes/mod.rs`:
 
 - The `Host` header must name a loopback address. This blocks DNS rebinding.
   A request that carries no `Host` header at all (an in-process or HTTP/2
@@ -52,24 +94,26 @@ type in your own terminal, and do not run a manifest you have not read.
 ## A host shared with other users
 
 On a machine with several local accounts, every user can connect to the loopback
-port. The control plane cannot tell them apart from you.
+port, and finding it takes a port scan. Without the token they get a `401`, so
+they cannot read the state of your stack or restart it.
 
-The file `.lightshuttle/<project>/control.url` holds the address of the control plane.
-Setting strict permissions on it does not help: another user can find the port
-with a port scan or a process list. Do not run `lightshuttle up` on a host you
-share with people you do not trust.
+The token covers the control plane only. The ports your resources publish are
+open to every local account, as they are with `docker run -p`, and an
+administrator of the machine can read any file. Do not run `lightshuttle up` on
+a host you share with people you do not trust.
 
 ## Reaching it from another machine
 
 Use one of these:
 
 - An SSH tunnel to the loopback port, for example
-  `ssh -L 9000:127.0.0.1:<port> your-host`.
+  `ssh -L 9000:127.0.0.1:<port> your-host`, then open
+  `http://127.0.0.1:9000/?token=<token>`.
 - A reverse proxy that authenticates the caller and forwards to the loopback
   port.
 
-Exposing the port directly on a network interface is not supported. There is no
-authentication to fall back on, and the `Host` check rejects any name that is not
+Exposing the port directly on a network interface is not supported. The token
+would travel in clear text, and the `Host` check rejects any name that is not
 a loopback one.
 
 ## Limits on open websockets

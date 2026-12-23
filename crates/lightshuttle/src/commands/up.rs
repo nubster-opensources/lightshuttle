@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use lightshuttle_control::{ControlServer, ControlState, Metrics, bind, observe_event_duration};
+use lightshuttle_control::{
+    AccessToken, ControlAccess, ControlServer, ControlState, Metrics, bind, observe_event_duration,
+};
 use lightshuttle_otel::{CollectorConfig, TracerGuard, augment_manifest, is_enabled};
 use lightshuttle_runtime::{
     HostRuntime, InstanceScope, LifecycleError, LifecycleEvent, LifecycleManager, LifecyclePlan,
@@ -22,7 +24,7 @@ use super::up_addresses::announce_when_ready;
 use super::up_secret_store::generated_secret_store;
 use super::up_survivors::reclaim_survivors;
 use super::{ExitOutcome, load_env, load_manifest};
-use crate::control_url;
+use crate::{control_token, control_url};
 
 /// Telemetry handle held for the lifetime of `up`. The `Otel` variant
 /// owns a [`TracerGuard`] whose drop flushes pending spans.
@@ -113,12 +115,7 @@ pub(crate) async fn run(
     let url = format!("http://{local_addr}/");
 
     let instance_directory = scope.state_directory(&base_dir);
-    let url_path = control_url::write(&instance_directory, &url).with_context(|| {
-        format!(
-            "failed to write {}",
-            control_url::path_in(&instance_directory).display()
-        )
-    })?;
+    let token = publish_control_plane(&instance_directory, &url)?;
     if let Err(publish_err) = supervisor_lock.publish_control_url(&url) {
         warn!(error = %publish_err, "failed to record the dashboard address in the supervisor lock");
     }
@@ -126,14 +123,20 @@ pub(crate) async fn run(
     println!(
         "{} {}",
         "LightShuttle dashboard ready at".green().bold(),
-        url.cyan().bold()
+        format!("{url}?token={}", token.expose()).cyan().bold()
     );
 
     let project = manifest.project.name.clone();
     let handle = ManagerHandle::new(Arc::clone(&manager));
     spawn_address_announcement(&manager);
     let metrics = Arc::new(Metrics::install().context("failed to install the metrics recorder")?);
-    let server = ControlServer::new(ControlState::with_metrics(project.clone(), handle, metrics));
+    let access = ControlAccess::new(token.clone(), &scope.effective_name());
+    let server = ControlServer::new(ControlState::with_metrics(
+        project.clone(),
+        handle,
+        access,
+        metrics,
+    ));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {
         let _ = server
@@ -152,7 +155,7 @@ pub(crate) async fn run(
         server_task,
         &instance_directory,
         &url,
-        &url_path,
+        &token,
         supervisor_lock,
     )
     .await;
@@ -187,26 +190,56 @@ async fn run_stack_then_reclaim(
     stack_result
 }
 
+/// Draws the access token of this run and publishes it with the address of the
+/// control plane, for the client commands.
+///
+/// The token goes first: a client that finds the address finds the token.
+fn publish_control_plane(instance_directory: &Path, url: &str) -> Result<AccessToken> {
+    let token = AccessToken::generate();
+    control_token::write(instance_directory, &token).with_context(|| {
+        format!(
+            "failed to write {}",
+            control_token::path_in(instance_directory).display()
+        )
+    })?;
+    control_url::write(instance_directory, url).with_context(|| {
+        format!(
+            "failed to write {}",
+            control_url::path_in(instance_directory).display()
+        )
+    })?;
+    Ok(token)
+}
+
 /// Stops the control plane and gives back what `up` published: the discovery
-/// file and the supervisor lock. Failures are logged, never returned: the
+/// file, the token and the supervisor lock. Failures are logged, never returned: the
 /// stack is already down and its own result is what `up` reports.
 async fn release_control_plane(
     shutdown_tx: oneshot::Sender<()>,
     server_task: tokio::task::JoinHandle<()>,
     instance_directory: &Path,
     url: &str,
-    url_path: &Path,
+    token: &AccessToken,
     supervisor_lock: SupervisorLock,
 ) {
     let _ = shutdown_tx.send(());
     if let Err(join_err) = server_task.await {
         warn!(error = %join_err, "control plane task did not join cleanly");
     }
+    let url_path = control_url::path_in(instance_directory);
     if let Err(remove_err) = control_url::remove_if_written_by(instance_directory, url) {
         warn!(
             error = %remove_err,
             path = %url_path.display(),
             "failed to remove discovery file",
+        );
+    }
+    let token_path = control_token::path_in(instance_directory);
+    if let Err(remove_err) = control_token::remove_if_written_by(instance_directory, token) {
+        warn!(
+            error = %remove_err,
+            path = %token_path.display(),
+            "failed to remove the control plane token",
         );
     }
     if let Err(release_err) = supervisor_lock.release() {

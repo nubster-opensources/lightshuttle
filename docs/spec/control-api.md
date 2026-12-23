@@ -21,6 +21,30 @@ cargo xtask openapi
 OpenAPI cannot describe WebSocket messages, so the prose below stays the
 reference for them.
 
+## Access token
+
+Every request carries the token of the instance, on every route including
+`/healthz`, `/metrics`, the static files and the WebSocket upgrades. `up` writes
+it to `.lightshuttle/<project>/token` at each start. It is accepted as:
+
+- `Authorization: Bearer <token>`;
+- the session cookie `lightshuttle_<hash>`, where `<hash>` is eight hexadecimal
+  digits derived from the name of the instance.
+
+A `GET` whose query holds a valid `token=<token>` is answered with
+`303 See Other`: it sets the cookie and redirects to the same path and query
+without the token. The query is never accepted in place of the header or the
+cookie.
+
+A request without a valid token gets `401 Unauthorized` with
+`WWW-Authenticate: Bearer` and the body
+`{"error":"missing or invalid access token"}`, or a plain text explanation when
+its `Accept` header asks for `text/html`. The guard below runs first, so a
+cross-origin request gets `403` whether it holds the token or not.
+
+See the [security model](../book/src/explanation/security.md) for what the token
+protects.
+
 ## Origin and Host guard
 
 Binding to loopback does not stop a hostile web page from reaching the API, so
@@ -123,7 +147,8 @@ through `GET /api/resources`.
 ## CLI: `lightshuttle restart`
 
 `lightshuttle restart <resource>` reads
-`.lightshuttle/<project>/control.url` next to the manifest, posts to
+`.lightshuttle/<project>/control.url` and
+`.lightshuttle/<project>/token` next to the manifest, posts to
 `/api/resources/{name}/restart`, then follows `/ws/events` until the
 target reports `resource_healthy` (exit `0`) or `resource_failed`
 (exit `1`). `--detach` skips the follow phase and returns immediately

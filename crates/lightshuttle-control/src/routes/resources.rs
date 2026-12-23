@@ -24,6 +24,7 @@ use crate::state::ControlState;
     responses(
         (status = 200, description = "Every resource managed by the stack", body = Vec<ResourceView>),
         (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn list_resources<H>(
@@ -47,6 +48,7 @@ where
         (status = 200, description = "The resource", body = ResourceView),
         (status = 404, description = "No resource has this name", body = ApiErrorBody),
         (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn get_resource<H>(
@@ -77,6 +79,7 @@ where
         (status = 404, description = "No resource has this name", body = ApiErrorBody),
         (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
         (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn restart_resource<H>(
@@ -119,6 +122,7 @@ pub(crate) struct StartQuery {
         (status = 404, description = "No resource has this name", body = ApiErrorBody),
         (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
         (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn start_resource<H>(
@@ -155,6 +159,7 @@ where
         (status = 404, description = "No resource has this name", body = ApiErrorBody),
         (status = 409, description = "An operation holds the resource or one it needs, or the status of the resource refuses the operation", body = ApiErrorBody),
         (status = 500, description = "The runtime failed; the body holds a fixed message, the detail goes to the server log", body = ApiErrorBody),
+        (status = 401, description = "The access token is missing or invalid", body = ApiErrorBody),
     ),
 )]
 pub(crate) async fn stop_resource<H>(

@@ -1,7 +1,8 @@
 //! `OpenAPI` description of the control plane REST surface.
 
 use lightshuttle_runtime::{ResourceStatus, ResourceView};
-use utoipa::OpenApi;
+use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
+use utoipa::{Modify, OpenApi};
 
 use crate::error::ApiErrorBody;
 use crate::routes::{events_ws, healthz, logs_ws, metrics, resources};
@@ -12,8 +13,9 @@ use crate::routes::{events_ws, healthz, logs_ws, metrics, resources};
 #[openapi(
     info(
         title = "lightshuttle control plane",
-        description = "Local REST surface of the LightShuttle control plane. It has no \
-                       authentication and is meant for loopback use only.",
+        description = "Local REST surface of the LightShuttle control plane. Every \
+                       request carries the access token of the instance. Meant for loopback \
+                       use only.",
         version = env!("CARGO_PKG_VERSION"),
     ),
     paths(
@@ -28,8 +30,26 @@ use crate::routes::{events_ws, healthz, logs_ws, metrics, resources};
         events_ws::events_ws,
     ),
     components(schemas(ApiErrorBody, ResourceView, ResourceStatus)),
+    modifiers(&AccessTokenScheme),
+    security(("access_token" = [])),
 )]
 struct ControlPlaneApi;
+
+/// Declares the bearer scheme that the whole document requires. The session
+/// cookie of the dashboard is left out: its name depends on the instance.
+struct AccessTokenScheme;
+
+impl Modify for AccessTokenScheme {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi
+            .components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme(
+                "access_token",
+                SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+            );
+    }
+}
 
 /// `OpenAPI` description of the control plane REST surface.
 ///

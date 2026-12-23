@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use lightshuttle_runtime::LifecycleHandle;
 
+use crate::access::ControlAccess;
 use crate::metrics::Metrics;
 use crate::websocket_slots::{DEFAULT_WEBSOCKET_LIMIT, WebSocketSlots};
 
@@ -39,6 +40,8 @@ where
     /// [`lightshuttle_runtime::LifecycleHandle::subscribe_events`] through
     /// this field.
     pub handle: H,
+    /// Token every request must carry.
+    pub(crate) access: ControlAccess,
     /// Prometheus metrics renderer.
     pub(crate) metrics: Arc<Metrics>,
     /// Pool of slots capping the websockets open at once.
@@ -57,10 +60,11 @@ where
     /// that do not need to serve metrics. In production, install the recorder
     /// once with [`crate::Metrics::install`] and use [`Self::with_metrics`]
     /// to pass the live handle.
-    pub fn new(project: impl Into<String>, handle: H) -> Self {
+    pub fn new(project: impl Into<String>, handle: H, access: ControlAccess) -> Self {
         Self {
             project: project.into(),
             handle,
+            access,
             metrics: Arc::new(Metrics::for_test()),
             websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
         }
@@ -84,10 +88,16 @@ where
     /// `GET /metrics` will then render live counters and gauges.
     ///
     /// The `Arc` is cheap to clone across axum route handlers.
-    pub fn with_metrics(project: impl Into<String>, handle: H, metrics: Arc<Metrics>) -> Self {
+    pub fn with_metrics(
+        project: impl Into<String>,
+        handle: H,
+        access: ControlAccess,
+        metrics: Arc<Metrics>,
+    ) -> Self {
         Self {
             project: project.into(),
             handle,
+            access,
             metrics,
             websocket_slots: WebSocketSlots::new(DEFAULT_WEBSOCKET_LIMIT),
         }

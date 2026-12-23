@@ -32,7 +32,7 @@ If your report includes confidential proof-of-concept material, please encrypt i
 
 ## Threat model
 
-The control plane that `lightshuttle up` starts is loopback only and has no authentication. [Security model of the control plane](docs/book/src/explanation/security.md) states what it assumes and what it protects against.
+The control plane that `lightshuttle up` starts is loopback only and requires the access token drawn at each start. [Security model of the control plane](docs/book/src/explanation/security.md) states what it assumes and what it protects against.
 
 ## Out of scope
 

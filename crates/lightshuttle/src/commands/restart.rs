@@ -5,14 +5,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
+use lightshuttle_control::AccessToken;
 use lightshuttle_runtime::InstanceScope;
 use owo_colors::OwoColorize;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Deserialize;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
 use tracing::warn;
 
 use super::{ExitOutcome, load_manifest};
-use crate::control_url;
+use crate::{control_token, control_url};
 
 /// Reasonable upper bound for a restart cycle on a developer machine.
 /// Past this point, we surface a runtime error rather than block the
@@ -59,16 +62,54 @@ pub(crate) async fn run(file: &Path, resource: &str, detach: bool) -> Result<Exi
             manifest.project.name
         )
     })?;
-    let client = build_client()?;
-    restart_and_follow(&client, &base, resource, detach, FOLLOW_TIMEOUT).await
+    let token = control_token::read(&instance_directory).with_context(|| {
+        format!(
+            "could not read {}",
+            control_token::path_in(&instance_directory).display()
+        )
+    })?;
+    let control_plane = ControlPlane::new(base, &token)?;
+    restart_and_follow(&control_plane, resource, detach, FOLLOW_TIMEOUT).await
+}
+
+/// The control plane of one instance, with what it takes to be let in.
+struct ControlPlane {
+    base: String,
+    authorization: HeaderValue,
+    client: reqwest::Client,
+}
+
+impl ControlPlane {
+    fn new(base: String, token: &AccessToken) -> Result<Self> {
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+            .context("the control plane token is not a valid header")?;
+        authorization.set_sensitive(true);
+        let client = build_client(&authorization)?;
+        Ok(Self {
+            base,
+            authorization,
+            client,
+        })
+    }
+}
+
+/// The token was read from the state directory, so a refusal means it changed
+/// since, or that something else answers on the port.
+fn token_refused() -> anyhow::Error {
+    anyhow::anyhow!(
+        "the control plane refused the access token; if `lightshuttle up` has just restarted, \
+         run the command again"
+    )
 }
 
 /// Build the HTTP client used to reach the control plane.
 ///
 /// Redirects are disabled on purpose: the control plane is loopback only,
 /// and a redirect would be the only way to leave it.
-fn build_client() -> Result<reqwest::Client> {
+fn build_client(authorization: &HeaderValue) -> Result<reqwest::Client> {
+    let headers = HeaderMap::from_iter([(AUTHORIZATION, authorization.clone())]);
     reqwest::Client::builder()
+        .default_headers(headers)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("failed to build the HTTP client")
@@ -85,21 +126,20 @@ fn build_client() -> Result<reqwest::Client> {
 /// In `--detach` mode no socket is opened and the call returns as soon as the
 /// restart is admitted.
 async fn restart_and_follow(
-    client: &reqwest::Client,
-    base: &str,
+    control_plane: &ControlPlane,
     resource: &str,
     detach: bool,
     timeout: Duration,
 ) -> Result<ExitOutcome> {
     if detach {
-        let (status, conflict) = post_restart(client, base, resource).await?;
+        let (status, conflict) = post_restart(control_plane, resource).await?;
         admit_or_bail(status, conflict.as_deref(), resource)?;
         return Ok(ExitOutcome::Success);
     }
 
     // Subscribe before triggering.
-    let mut socket = connect_events(base).await?;
-    let (status, conflict) = post_restart(client, base, resource).await?;
+    let mut socket = connect_events(control_plane).await?;
+    let (status, conflict) = post_restart(control_plane, resource).await?;
     admit_or_bail(status, conflict.as_deref(), resource)?;
     wait_terminal(&mut socket, resource, timeout).await
 }
@@ -107,12 +147,15 @@ async fn restart_and_follow(
 /// Send the restart POST and return the raw HTTP status, with the reason the
 /// control plane gave when it answered `409 Conflict`.
 async fn post_restart(
-    client: &reqwest::Client,
-    base: &str,
+    control_plane: &ControlPlane,
     resource: &str,
 ) -> Result<(reqwest::StatusCode, Option<String>)> {
-    let url = join_url(base, &format!("api/resources/{resource}/restart"));
-    let response = client
+    let url = join_url(
+        &control_plane.base,
+        &format!("api/resources/{resource}/restart"),
+    );
+    let response = control_plane
+        .client
         .post(&url)
         .send()
         .await
@@ -150,6 +193,7 @@ fn admit_or_bail(
             );
             Ok(())
         }
+        reqwest::StatusCode::UNAUTHORIZED => Err(token_refused()),
         reqwest::StatusCode::NOT_FOUND => bail!("unknown resource `{resource}`"),
         reqwest::StatusCode::CONFLICT => match conflict {
             Some(reason) if reason != "operation already in progress" => {
@@ -162,14 +206,26 @@ fn admit_or_bail(
 }
 
 /// Open the `/ws/events` websocket, bounded by [`CONNECT_TIMEOUT`].
-async fn connect_events(base: &str) -> Result<EventSocket> {
-    let ws_url = to_ws_url(base) + "ws/events";
-    let (socket, _resp) =
-        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&ws_url))
+async fn connect_events(control_plane: &ControlPlane) -> Result<EventSocket> {
+    let mut handshake = (to_ws_url(&control_plane.base) + "ws/events")
+        .into_client_request()
+        .context("the control plane address is not valid")?;
+    handshake
+        .headers_mut()
+        .insert(AUTHORIZATION, control_plane.authorization.clone());
+    let connected =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(handshake))
             .await
-            .context("timed out connecting to the events websocket")?
-            .context("failed to connect to the events websocket")?;
-    Ok(socket)
+            .context("timed out connecting to the events websocket")?;
+    match connected {
+        Ok((socket, _response)) => Ok(socket),
+        Err(tungstenite::Error::Http(response))
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED =>
+        {
+            Err(token_refused())
+        }
+        Err(error) => Err(error).context("failed to connect to the events websocket"),
+    }
 }
 
 /// Block until a terminal event for `resource` arrives or `timeout` fires.
@@ -260,14 +316,14 @@ mod follow_tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use lightshuttle_control::{ControlServer, ControlState, bind};
+    use lightshuttle_control::{AccessToken, ControlAccess, ControlServer, ControlState, bind};
     use lightshuttle_runtime::{
         LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, Operation,
         OperationPermit, ResourceStatus, ResourceView,
     };
     use tokio::sync::broadcast;
 
-    use super::{ExitOutcome, build_client, restart_and_follow};
+    use super::{ControlPlane, ExitOutcome, restart_and_follow};
 
     /// A control-plane handle whose restart broadcasts the terminal event
     /// the instant the operation runs. A CLI that subscribed only after the
@@ -365,13 +421,24 @@ mod follow_tests {
         view
     }
 
-    async fn spawn_server(handle: EagerRestartHandle) -> String {
+    async fn spawn_server(handle: EagerRestartHandle) -> ControlPlane {
+        let token = AccessToken::generate();
+        let base = serve(handle, &token).await;
+        ControlPlane::new(base, &token).expect("control plane client builds")
+    }
+
+    /// Serve `handle` behind `token` and return the address.
+    async fn serve(handle: EagerRestartHandle, token: &AccessToken) -> String {
         let addr = "127.0.0.1:0"
             .parse::<std::net::SocketAddr>()
             .expect("loopback address parses");
         let listener = bind(addr).await.expect("bind loopback listener");
         let bound = listener.local_addr().expect("read bound address");
-        let server = ControlServer::new(ControlState::new("demo", handle));
+        let server = ControlServer::new(ControlState::new(
+            "demo",
+            handle,
+            ControlAccess::new(token.clone(), "demo"),
+        ));
         tokio::spawn(async move {
             server
                 .serve(listener, std::future::pending::<()>())
@@ -383,10 +450,9 @@ mod follow_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn foreground_restart_observes_a_very_fast_terminal_event() {
-        let base = spawn_server(EagerRestartHandle::new()).await;
-        let client = build_client().expect("http client builds");
+        let control_plane = spawn_server(EagerRestartHandle::new()).await;
 
-        let outcome = restart_and_follow(&client, &base, "cache", false, Duration::from_secs(5))
+        let outcome = restart_and_follow(&control_plane, "cache", false, Duration::from_secs(5))
             .await
             .expect("a foreground restart must observe its terminal event");
 
@@ -398,10 +464,9 @@ mod follow_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn foreground_restart_surfaces_409_as_operation_in_progress() {
-        let base = spawn_server(EagerRestartHandle::conflicting()).await;
-        let client = build_client().expect("http client builds");
+        let control_plane = spawn_server(EagerRestartHandle::conflicting()).await;
 
-        let error = restart_and_follow(&client, &base, "cache", false, Duration::from_secs(5))
+        let error = restart_and_follow(&control_plane, "cache", false, Duration::from_secs(5))
             .await
             .expect_err("a conflicting restart must be surfaced as an error");
 
@@ -414,14 +479,31 @@ mod follow_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_token_is_named_with_and_without_detach() {
+        let base = serve(EagerRestartHandle::new(), &AccessToken::generate()).await;
+        let control_plane =
+            ControlPlane::new(base, &AccessToken::generate()).expect("control plane client builds");
+
+        for detach in [false, true] {
+            let error = restart_and_follow(&control_plane, "cache", detach, Duration::from_secs(5))
+                .await
+                .expect_err("a stale token must be refused");
+
+            assert!(
+                error.to_string().contains("refused the access token"),
+                "detach {detach}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn detach_returns_immediately_without_a_terminal_event() {
         // The handle never broadcasts. A detached restart must still return
         // at once: if it waited on the event stream it would hang until the
         // (deliberately short) timeout and fail.
-        let base = spawn_server(EagerRestartHandle::silent()).await;
-        let client = build_client().expect("http client builds");
+        let control_plane = spawn_server(EagerRestartHandle::silent()).await;
 
-        let outcome = restart_and_follow(&client, &base, "cache", true, Duration::from_secs(2))
+        let outcome = restart_and_follow(&control_plane, "cache", true, Duration::from_secs(2))
             .await
             .expect("a detached restart returns without following events");
 

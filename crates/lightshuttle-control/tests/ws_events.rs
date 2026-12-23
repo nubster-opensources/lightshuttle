@@ -1,5 +1,7 @@
 //! Integration tests for `GET /ws/events`.
 
+mod common;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -73,6 +75,7 @@ async fn spawn_server(
         EventHandle {
             sender: sender.clone(),
         },
+        common::access(),
     );
     let server = ControlServer::new(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -90,11 +93,13 @@ async fn spawn_server(
 async fn a_lagging_subscriber_is_closed_with_try_again_later() {
     let (url, sender, shutdown_tx, task) = spawn_server(1).await;
 
-    let (mut socket, _response) =
-        tokio::time::timeout(WAIT, tokio_tungstenite::connect_async(&url))
-            .await
-            .expect("connect timeout")
-            .expect("connect");
+    let (mut socket, _response) = tokio::time::timeout(
+        WAIT,
+        tokio_tungstenite::connect_async(common::authorized_handshake(&url)),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("connect");
 
     // No await between the sends: the server task cannot run, so its receiver
     // is behind by two events when it first reads.
@@ -125,11 +130,13 @@ async fn a_lagging_subscriber_is_closed_with_try_again_later() {
 async fn a_subscriber_that_keeps_up_receives_every_event() {
     let (url, sender, shutdown_tx, task) = spawn_server(16).await;
 
-    let (mut socket, _response) =
-        tokio::time::timeout(WAIT, tokio_tungstenite::connect_async(&url))
-            .await
-            .expect("connect timeout")
-            .expect("connect");
+    let (mut socket, _response) = tokio::time::timeout(
+        WAIT,
+        tokio_tungstenite::connect_async(common::authorized_handshake(&url)),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("connect");
 
     for name in ["a", "b", "c"] {
         let _ = sender.send(started(name));

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "lightshuttle control plane",
-    "description": "Local REST surface of the LightShuttle control plane. It has no authentication and is meant for loopback use only.",
+    "description": "Local REST surface of the LightShuttle control plane. Every request carries the access token of the instance. Meant for loopback use only.",
     "contact": {
       "name": "Nubster"
     },
@@ -30,6 +30,16 @@
                   "items": {
                     "$ref": "#/components/schemas/ResourceView"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }
@@ -72,6 +82,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResourceView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }
@@ -121,6 +141,16 @@
         "responses": {
           "202": {
             "description": "The restart is scheduled; its outcome is observable on `/ws/events`"
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "No resource has this name",
@@ -187,6 +217,16 @@
           "202": {
             "description": "The start is scheduled; its outcome is observable on `/ws/events`"
           },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No resource has this name",
             "content": {
@@ -243,6 +283,16 @@
           "202": {
             "description": "The stop is scheduled for the resource and its dependents; its outcome is observable on `/ws/events`"
           },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No resource has this name",
             "content": {
@@ -293,6 +343,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -314,6 +374,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -329,6 +399,16 @@
         "responses": {
           "101": {
             "description": "Switching Protocols: the connection is now a WebSocket"
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           },
           "503": {
             "description": "Too many open WebSocket connections",
@@ -365,6 +445,16 @@
         "responses": {
           "101": {
             "description": "Switching Protocols: the connection is now a WebSocket"
+          },
+          "401": {
+            "description": "The access token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           },
           "503": {
             "description": "Too many open WebSocket connections",
@@ -560,6 +650,17 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "access_token": {
+        "type": "http",
+        "scheme": "bearer"
+      }
     }
-  }
+  },
+  "security": [
+    {
+      "access_token": []
+    }
+  ]
 }

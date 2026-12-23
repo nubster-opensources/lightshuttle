@@ -26,8 +26,8 @@ use crate::state::ControlState;
 /// generic [`ControlServer`] so callers can open the socket before
 /// constructing state, without needing a turbofish to pin `H`.
 ///
-/// Always bind to a loopback address (`127.0.0.1`) in practice: the
-/// control plane carries no authentication and is intended only for
+/// Always bind to a loopback address (`127.0.0.1`) in practice: the access
+/// token travels in clear text and the control plane is intended only for
 /// local developer use.
 ///
 /// # Errors
@@ -42,7 +42,7 @@ use crate::state::ControlState;
 /// use lightshuttle_control::bind;
 ///
 /// # async fn run() -> std::io::Result<()> {
-/// // Loopback only: the control plane has no authentication.
+/// // Loopback only: the access token travels in clear text.
 /// let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
 /// let listener = bind(addr).await?;
 /// let port = listener.local_addr()?.port();
@@ -63,8 +63,9 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 ///
 /// # Usage
 ///
-/// 1. Call [`bind`] to open a listener (loopback only, no authentication).
-/// 2. Build a [`crate::ControlState`] with the project name and handle.
+/// 1. Call [`bind`] to open a listener (loopback only).
+/// 2. Build a [`crate::ControlState`] with the project name, the handle
+///    and the [`crate::ControlAccess`] that callers must satisfy.
 /// 3. Construct a [`ControlServer`] via [`ControlServer::new`].
 /// 4. Await [`ControlServer::serve`] with a shutdown future.
 ///
@@ -115,7 +116,7 @@ where
     ///
     /// ```rust,no_run
     /// use std::net::SocketAddr;
-    /// use lightshuttle_control::{ControlState, ControlServer, bind};
+    /// use lightshuttle_control::{AccessToken, ControlAccess, ControlServer, ControlState, bind};
     /// # use lightshuttle_runtime::{
     /// #     LifecycleEvent, LifecycleHandle, LifecycleHandleError,
     /// #     LogChunkStream, ResourceView,
@@ -142,7 +143,8 @@ where
     /// # async fn run() -> std::io::Result<()> {
     /// let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
     /// let listener = bind(addr).await?;
-    /// let state = ControlState::new("my-project", MyHandle);
+    /// let access = ControlAccess::new(AccessToken::generate(), "my-project");
+    /// let state = ControlState::new("my-project", MyHandle, access);
     /// let server = ControlServer::new(state);
     ///
     /// // Shutdown when Ctrl-C is received.

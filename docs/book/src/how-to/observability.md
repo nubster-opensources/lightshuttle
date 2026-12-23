@@ -112,5 +112,22 @@ dashboard:
 ```
 
 With the stack up, `http://localhost:7878/metrics` returns the current
-metrics; point a local Prometheus or `curl` at it. Without a `port`,
-`lightshuttle up` picks a free one and prints it at startup.
+metrics to a request that carries the access token:
+
+```sh
+curl -H "Authorization: Bearer $(cat .lightshuttle/<project>/token)" \
+  http://localhost:7878/metrics
+```
+
+A local Prometheus reads the same file, whose content changes at each `up`:
+
+```yaml
+scrape_configs:
+  - job_name: lightshuttle
+    authorization:
+      credentials_file: /path/to/project/.lightshuttle/<project>/token
+    static_configs:
+      - targets: ["localhost:7878"]
+```
+
+Without a `port`, `lightshuttle up` picks a free one and prints it at startup.

@@ -99,7 +99,7 @@ feeds both "run it now" and "ship it elsewhere".
 runs alongside a stack: a REST API (list, inspect, start, stop and restart a
 resource), a WebSocket log stream at `/ws/logs/{name}`, a WebSocket of
 lifecycle events at `/ws/events`, a `/metrics` endpoint and a server-rendered
-dashboard, all bound to `127.0.0.1`. Its OpenAPI 3.1 description is generated
+dashboard, all bound to `127.0.0.1` and behind an access token. Its OpenAPI 3.1 description is generated
 from the code with `cargo xtask openapi` and committed as
 [`docs/spec/control-api.openapi.json`](https://github.com/nubster-opensources/lightshuttle/blob/main/docs/spec/control-api.openapi.json).
 The `restart` subcommand is a thin HTTP client of these same endpoints; start

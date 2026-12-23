@@ -190,7 +190,7 @@ changes.
 ready, the addresses your resources publish on your machine:
 
 ```text
-LightShuttle dashboard ready at http://127.0.0.1:54321/
+LightShuttle dashboard ready at http://127.0.0.1:54321/?token=<token>
 Resources ready:
   api  http://localhost:8080/
 ```

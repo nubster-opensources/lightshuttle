@@ -256,7 +256,7 @@ $ lightshuttle up
 `up` first prints the address of the dashboard, then keeps running:
 
 ```
-LightShuttle dashboard ready at http://127.0.0.1:41873/
+LightShuttle dashboard ready at http://127.0.0.1:41873/?token=<token>
 ```
 
 The port is picked by the operating system unless you set
@@ -361,7 +361,7 @@ Boot it:
 
 ```sh
 $ lightshuttle up
-LightShuttle dashboard ready at http://127.0.0.1:41873/
+LightShuttle dashboard ready at http://127.0.0.1:41873/?token=<token>
 ```
 
 `api_db` and `cache` start in parallel because they have no dependency

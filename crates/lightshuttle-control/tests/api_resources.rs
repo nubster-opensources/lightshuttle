@@ -2,13 +2,15 @@
 //! `GET /api/resources/:name` using an in-memory `LifecycleHandle`
 //! stub.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use lightshuttle_control::{ControlServer, ControlState};
+use lightshuttle_control::ControlState;
 use lightshuttle_manifest::StartMode;
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, Operation,
@@ -166,8 +168,8 @@ fn sample_view(name: &str, kind: &str) -> ResourceView {
 
 fn build_app(views: Vec<ResourceView>) -> axum::Router {
     let handle = StubHandle::with_resources(views);
-    let state = ControlState::new("demo", handle);
-    ControlServer::new(state).into_router()
+    let state = ControlState::new("demo", handle, common::access());
+    common::authorized_router(state)
 }
 
 #[tokio::test]
@@ -320,8 +322,8 @@ async fn restart_returns_404_for_unknown_resource() {
 #[tokio::test]
 async fn restart_returns_409_when_a_restart_is_already_in_flight() {
     let handle = StubHandle::with_resources(vec![sample_view("cache", "redis")]).conflicting();
-    let state = ControlState::new("demo", handle);
-    let app = ControlServer::new(state).into_router();
+    let state = ControlState::new("demo", handle, common::access());
+    let app = common::authorized_router(state);
 
     let response = app
         .oneshot(
@@ -563,7 +565,7 @@ async fn operations_after_scheduling(
 }
 
 fn app_over(handle: &StubHandle) -> axum::Router {
-    ControlServer::new(ControlState::new("demo", handle.clone())).into_router()
+    common::authorized_router(ControlState::new("demo", handle.clone(), common::access()))
 }
 
 #[tokio::test]
@@ -682,7 +684,7 @@ async fn start_and_stop_refuse_cross_origin_post() {
 async fn failing_get_body(failure: RuntimeFailure) -> (StatusCode, String, serde_json::Value) {
     let handle =
         StubHandle::with_resources(vec![sample_view("cache", "redis")]).failing_with(failure);
-    let app = ControlServer::new(ControlState::new("demo", handle)).into_router();
+    let app = common::authorized_router(ControlState::new("demo", handle, common::access()));
 
     let response = app
         .oneshot(

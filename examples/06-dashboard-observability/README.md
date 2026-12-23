@@ -19,10 +19,11 @@ cd examples/06-dashboard-observability
 lightshuttle up
 ```
 
-Then open the dashboard:
+Then open the dashboard at the address `up` prints. The port is the one
+of the manifest; the access token changes at each start:
 
 ```
-http://127.0.0.1:7878
+http://127.0.0.1:7878/?token=<token>
 ```
 
 Watch the `app` resource move from `starting` to `running`: the custom

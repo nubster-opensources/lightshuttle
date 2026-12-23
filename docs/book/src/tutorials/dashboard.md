@@ -4,7 +4,9 @@ The LightShuttle dashboard is served on the same `127.0.0.1:<port>`
 the orchestrator boots when you run `lightshuttle up`. The URL is
 printed to the terminal and saved to
 `.lightshuttle/<project>/control.url`, next to the manifest, for
-discovery by other client commands. This walkthrough boots a small
+discovery by other client commands. The printed address ends with an
+access token that changes at each start: the dashboard refuses a browser
+that has not opened it once. This walkthrough boots a small
 three-resource stack and visits each dashboard page.
 
 ## 1. Boot a three-resource stack
@@ -49,7 +51,7 @@ lightshuttle up
 The boot log advertises the dashboard URL in colour, for example:
 
 ```text
-LightShuttle dashboard ready at http://127.0.0.1:54321/
+LightShuttle dashboard ready at http://127.0.0.1:54321/?token=<token>
 ```
 
 Once every resource is ready, `lightshuttle up` prints where each published
@@ -61,7 +63,9 @@ Resources ready:
   api  http://localhost:8080/
 ```
 
-Open the dashboard URL in a browser.
+Open the dashboard URL in a browser, token included. The browser is sent to
+the same address without the token and keeps a session cookie. See the
+[security model](../explanation/security.md#the-access-token).
 
 ## 2. Index page (`/`)
 

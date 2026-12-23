@@ -1,12 +1,14 @@
 //! Integration test for `GET /metrics`.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use lightshuttle_control::{ControlServer, ControlState, Metrics};
+use lightshuttle_control::{ControlState, Metrics};
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, ResourceStatus,
     ResourceView,
@@ -73,7 +75,12 @@ async fn metrics_endpoint_serves_prometheus_text() {
     // `Metrics::render` target the global recorder, so the installed
     // handle is the only one that observes the scrape-time gauges.
     let metrics = Arc::new(Metrics::install().expect("recorder installs once"));
-    let app = ControlServer::new(ControlState::with_metrics("demo", handle, metrics)).into_router();
+    let app = common::authorized_router(ControlState::with_metrics(
+        "demo",
+        handle,
+        common::access(),
+        metrics,
+    ));
 
     let response = app
         .oneshot(
