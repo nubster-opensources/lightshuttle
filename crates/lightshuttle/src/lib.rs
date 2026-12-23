@@ -88,6 +88,7 @@ use crate::discovery::resolve_manifest;
 #[doc(hidden)]
 pub mod cli;
 mod commands;
+mod control_client;
 mod control_token;
 mod control_url;
 mod discovery;

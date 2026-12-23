@@ -270,6 +270,56 @@ fn clean_exit_removes_lock_and_control_url() {
     assert!(!token_path(directory.path()).exists(), "token must go");
 }
 
+fn run_down(directory: &Path) -> std::process::Output {
+    Command::new(cargo_bin("lightshuttle"))
+        .args(["down", "--grace", "2s"])
+        .current_dir(directory)
+        .output()
+        .expect("lightshuttle down runs")
+}
+
+/// `down` ends the supervisor and not only its resources, so the next `up` is
+/// not refused. Windows included: this path uses no signal.
+#[test]
+#[ignore = "spawns and kills real processes"]
+fn down_stops_the_live_supervisor_through_its_control_plane() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    let worker = recorded_worker_pid(directory.path()).expect("worker is recorded");
+
+    let down = run_down(directory.path());
+
+    let stdout = String::from_utf8_lossy(&down.stdout);
+    assert!(down.status.success(), "down failed: {down:?}");
+    assert!(stdout.contains("supervisor stopped"), "{stdout}");
+    let status = first.0.wait().expect("the supervisor is reaped");
+    assert!(
+        status.success(),
+        "a requested stop is a clean exit: {status}"
+    );
+    assert!(!is_alive(worker), "the worker must be gone");
+    for path in [lock_path, control_url_path, token_path] {
+        let path = path(directory.path());
+        assert!(!path.exists(), "{} must go", path.display());
+    }
+}
+
+/// Without a usable control plane, the signal still ends the supervisor.
+#[test]
+#[ignore = "spawns and kills real processes"]
+#[cfg(unix)]
+fn down_falls_back_to_a_signal() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut first = start_first_supervisor(directory.path());
+    std::fs::remove_file(token_path(directory.path())).expect("token is removed");
+
+    let down = run_down(directory.path());
+
+    assert!(down.status.success(), "down failed: {down:?}");
+    let status = first.0.wait().expect("the supervisor is reaped");
+    assert!(status.success(), "SIGTERM is a clean exit: {status}");
+}
+
 #[cfg(unix)]
 fn send_interrupt(supervisor: &Supervisor) {
     let status = Command::new("kill")

@@ -174,8 +174,8 @@ fn remove_project_containers(project: &str) {
 // Test
 // ---------------------------------------------------------------------------
 
-/// `up` boots the stack (observed via `docker ps` polling); `down` tears it
-/// down independently by reading the same manifest and matching by label.
+/// `up` boots the stack (observed via `docker ps` polling); `down` has its
+/// supervisor tear it down, and the supervisor ends.
 #[test]
 #[ignore = "requires a running Docker daemon"]
 fn up_boots_then_down_tears_down() {
@@ -213,7 +213,70 @@ resources:
     // Wait for the declared resource itself, not for the collector sidecar.
     wait_for_running(&project, "app", Duration::from_secs(60));
 
-    // `down` reads the manifest and stops the stack independently.
+    assert_cmd::Command::new(cargo_bin("lightshuttle"))
+        .args(["--file", path, "down"])
+        .assert()
+        .success()
+        .stdout(contains("supervisor stopped"));
+    let status = up.wait().expect("the supervisor is reaped");
+    assert!(
+        status.success(),
+        "a requested stop is a clean exit: {status}"
+    );
+
+    // Shutdown must leave no managed container and no project network behind.
+    assert!(
+        !any_container_exists(&project),
+        "down must remove every managed container, one still exists for `{project}`"
+    );
+    assert!(
+        !network_exists(&project),
+        "down must remove the project network `lightshuttle-{project}`"
+    );
+}
+
+/// After a supervisor killed hard, `down` tears the stack down on its own, by
+/// reading the same manifest and matching by label.
+#[test]
+#[ignore = "requires a running Docker daemon"]
+fn down_sweeps_the_containers_of_a_dead_supervisor() {
+    if !docker_available() {
+        eprintln!("skipping: docker not available");
+        return;
+    }
+
+    let project = unique_project("dead");
+    let _guard = ProjectCleanup::new(project.clone());
+
+    // Minimal manifest: one alpine container, no healthcheck.
+    let manifest = format!(
+        r#"
+project:
+  name: {project}
+resources:
+  app:
+    container:
+      image: alpine:3.20
+      command: ["sh", "-c", "sleep 120"]
+"#
+    );
+    let manifest_file = write_temp_manifest(&manifest);
+    let path = manifest_file.path().to_str().expect("path is UTF-8");
+
+    // `up` is a blocking supervisor: spawn it as a child process.
+    let mut up = Command::new(cargo_bin("lightshuttle"))
+        .args(["--file", path, "up"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("lightshuttle up spawns");
+
+    // Wait for the declared resource itself, not for the collector sidecar.
+    wait_for_running(&project, "app", Duration::from_secs(60));
+
+    let _ = up.kill();
+    let _ = up.wait();
+
     assert_cmd::Command::new(cargo_bin("lightshuttle"))
         .args(["--file", path, "down"])
         .assert()
@@ -230,10 +293,6 @@ resources:
         !network_exists(&project),
         "down must remove the project network `lightshuttle-{project}`"
     );
-
-    // Stop the supervisor child after teardown.
-    let _ = up.kill();
-    let _ = up.wait();
 }
 
 /// `down` reclaims a project network left orphaned by a manager that was

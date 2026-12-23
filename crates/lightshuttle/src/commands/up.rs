@@ -131,12 +131,10 @@ pub(crate) async fn run(
     spawn_address_announcement(&manager);
     let metrics = Arc::new(Metrics::install().context("failed to install the metrics recorder")?);
     let access = ControlAccess::new(token.clone(), &scope.effective_name());
-    let server = ControlServer::new(ControlState::with_metrics(
-        project.clone(),
-        handle,
-        access,
-        metrics,
-    ));
+    let server = ControlServer::new(
+        ControlState::with_metrics(project.clone(), handle, access, metrics)
+            .with_shutdown(shutdown_listener.requester()),
+    );
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {
         let _ = server

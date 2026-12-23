@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use lightshuttle_control::{AccessToken, ControlAccess, ControlServer, ControlState, bind};
 use lightshuttle_runtime::{
     LifecycleEvent, LifecycleHandle, LifecycleHandleError, LogChunkStream, ResourceView,
+    ShutdownListener, ShutdownSignal,
 };
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite;
@@ -103,10 +104,15 @@ async fn every_route_refuses_a_request_without_token() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "GET {path}");
         assert_eq!(header_of(&response, header::WWW_AUTHENTICATE), "Bearer");
     }
-    for action in ["start", "stop", "restart"] {
-        let response = send(Request::post(format!("/api/resources/db/{action}"))).await;
+    for path in [
+        "/api/resources/db/start",
+        "/api/resources/db/stop",
+        "/api/resources/db/restart",
+        "/api/shutdown",
+    ] {
+        let response = send(Request::post(path)).await;
 
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{action}");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "POST {path}");
     }
 }
 
@@ -222,6 +228,29 @@ async fn a_browser_is_told_where_to_find_the_address_and_a_client_gets_json() {
     let api = body_of(send(Request::get("/api/resources")).await).await;
     let json: serde_json::Value = serde_json::from_str(&api).expect("valid JSON");
     assert_eq!(json["error"], "missing or invalid access token");
+}
+
+#[tokio::test]
+async fn shutdown_reaches_the_embedder_and_is_refused_without_one() {
+    let (requester, mut listener) = ShutdownListener::channel();
+    let accepting = ControlState::new("demo", EmptyHandle, common::access());
+    let refusing = accepting.clone();
+    let post = |state| {
+        common::authorized_router(state).oneshot(
+            Request::post("/api/shutdown")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+    };
+
+    let accepted = post(accepting.with_shutdown(requester))
+        .await
+        .expect("router responds");
+    let refused = post(refusing).await.expect("router responds");
+
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(listener.next().await, ShutdownSignal::Requested);
+    assert_eq!(refused.status(), StatusCode::NOT_IMPLEMENTED);
 }
 
 #[tokio::test]

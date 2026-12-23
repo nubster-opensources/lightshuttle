@@ -16,6 +16,7 @@ use lightshuttle_secrets::{EnvFileSource, SecretSource as _};
 
 pub(crate) mod alias;
 pub(crate) mod down;
+mod down_supervisor;
 pub(crate) mod export;
 pub(crate) mod logs;
 pub(crate) mod manifest;

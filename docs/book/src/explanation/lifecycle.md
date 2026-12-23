@@ -76,6 +76,14 @@ the containers are gone, the per-project network is removed too, so a stopped
 stack leaves no orphaned Docker resources behind. The teardown is written to
 stay idempotent: a partial shutdown can be re-run safely.
 
+`lightshuttle down`, run from another terminal, asks the supervisor for this
+same teardown through its control plane, and waits for it to end. If the control
+plane does not answer, it sends SIGTERM (not on Windows). When the supervisor
+takes longer than the grace of `down` allows for the whole stack, a second
+request makes it skip the grace that remains, as a second Ctrl+C does. `down`
+then sweeps whatever is left, which is all it does when the supervisor is
+already dead.
+
 ## Native processes
 
 A `process` resource is a program run directly on your machine, in its own

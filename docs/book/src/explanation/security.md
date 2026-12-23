@@ -11,7 +11,8 @@ startup: `--control-port` if you pass it, else `dashboard.port` from the
 manifest, else a free port picked by the operating system. There are no user
 accounts: whoever holds the access token of the instance controls it.
 
-The control plane can restart, stop and start the resources of your stack. It
+The control plane can restart, stop and start the resources of your stack, and
+stop the stack itself. It
 cannot run arbitrary commands, and it does not edit the manifest.
 
 ## The access token

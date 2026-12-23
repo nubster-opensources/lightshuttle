@@ -31,6 +31,41 @@ pub struct SupervisorIdentity {
     pub control_url: Option<String>,
 }
 
+impl SupervisorIdentity {
+    /// Whether two identities name the same process, ignoring the address.
+    #[must_use]
+    pub fn is_same_supervisor(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.started_at_epoch_seconds == other.started_at_epoch_seconds
+    }
+
+    /// Sends SIGTERM to the supervisor, after checking that the number still
+    /// names it. Returns whether the signal was sent.
+    ///
+    /// Always `false` on Windows, which has no signal for a process without a
+    /// console: ask its control plane instead.
+    #[must_use]
+    pub fn terminate(&self) -> bool {
+        is_live(self) && send_terminate(self.pid)
+    }
+}
+
+#[cfg(unix)]
+fn send_terminate(pid: u32) -> bool {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    // Zero and negative numbers address groups, never one process.
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .is_some_and(|pid| kill(Pid::from_raw(pid), Signal::SIGTERM).is_ok())
+}
+
+#[cfg(not(unix))]
+fn send_terminate(_pid: u32) -> bool {
+    false
+}
+
 /// Renders the dashboard address for an error message, or nothing.
 fn control_hint(control_url: Option<&str>) -> String {
     control_url
@@ -251,7 +286,7 @@ impl SupervisorLock {
     fn is_still_ours(&self) -> bool {
         matches!(
             read_identity(&self.path),
-            Ok(Some(recorded)) if is_same_supervisor(&recorded, &self.identity)
+            Ok(Some(recorded)) if recorded.is_same_supervisor(&self.identity)
         )
     }
 
@@ -307,11 +342,6 @@ fn own_identity(path: &Path) -> Result<SupervisorIdentity, SupervisorLockError> 
         started_at_epoch_seconds,
         control_url: None,
     })
-}
-
-/// Whether two identities name the same process, ignoring the address.
-fn is_same_supervisor(left: &SupervisorIdentity, right: &SupervisorIdentity) -> bool {
-    left.pid == right.pid && left.started_at_epoch_seconds == right.started_at_epoch_seconds
 }
 
 /// Whether the process named by `identity` is still the one that wrote it.
@@ -718,6 +748,30 @@ mod tests {
             .expect("a lock exists");
         assert!(!dead.is_live);
         assert_eq!(snapshot(root.path()), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_spares_a_recycled_number_and_ends_the_supervisor() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut child = spawn_long_lived();
+        let supervisor = SupervisorIdentity {
+            pid: child.id(),
+            started_at_epoch_seconds: wait_for_start_time(child.id()),
+            control_url: None,
+        };
+        let recycled = SupervisorIdentity {
+            started_at_epoch_seconds: 1,
+            ..supervisor.clone()
+        };
+
+        assert!(!recycled.terminate(), "a stranger must not be signalled");
+        assert!(child.try_wait().expect("child is polled").is_none());
+
+        assert!(supervisor.terminate());
+        let status = child.wait().expect("child is reaped");
+        assert_eq!(status.signal(), Some(15));
     }
 
     #[test]
