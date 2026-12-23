@@ -508,8 +508,7 @@ mod tests {
         let mut child = spawn_long_lived();
         let pid = child.id();
         let started = wait_for_start_time(pid);
-        child.kill().expect("child is killed");
-        child.wait().expect("child is reaped");
+        end_and_wait_until_unlisted(&mut child, started);
         SupervisorIdentity {
             pid,
             started_at_epoch_seconds: started,
@@ -526,6 +525,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("the kernel never reported process {pid}");
+    }
+
+    /// Ends `child` and waits until the operating system stops listing it.
+    ///
+    /// Reaping is not enough on Windows: the wait returns as soon as the
+    /// process is signalled, while a process snapshot, which is what liveness
+    /// is read from, can still list it for an instant.
+    fn end_and_wait_until_unlisted(child: &mut Child, started_at_epoch_seconds: u64) {
+        let pid = child.id();
+        child.kill().expect("child is killed");
+        child.wait().expect("child is reaped");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while launcher::is_same_process(pid, started_at_epoch_seconds) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} is still listed after it was reaped"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn write_lock(root: &Path, project: &str, identity: &SupervisorIdentity) {
@@ -785,8 +803,7 @@ mod tests {
         assert_eq!(alive.identity, identity);
         assert!(alive.is_live);
 
-        child.kill().expect("child is killed");
-        child.wait().expect("child is reaped");
+        end_and_wait_until_unlisted(&mut child, identity.started_at_epoch_seconds);
         let dead = SupervisorLock::inspect(root.path(), &InstanceScope::primary(PROJECT))
             .expect("inspect succeeds")
             .expect("a lock exists");
