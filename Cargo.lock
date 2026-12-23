@@ -1740,6 +1740,7 @@ dependencies = [
  "lightshuttle-manifest",
  "rand 0.10.5",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "url",
  "utoipa",

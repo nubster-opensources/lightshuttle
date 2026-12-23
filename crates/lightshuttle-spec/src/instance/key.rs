@@ -1,10 +1,11 @@
 //! The key that identifies a fork of a stack.
 
 use std::fmt;
-use std::path::Path;
 
 use lightshuttle_manifest::canonical::stable_hash_32;
 use thiserror::Error;
+
+use super::worktree::CanonicalWorktree;
 
 /// Longest instance key accepted, in characters.
 pub const MAX_INSTANCE_KEY_LENGTH: usize = 32;
@@ -20,9 +21,6 @@ const FALLBACK_SLUG: &str = "worktree";
 
 /// Slug used when HEAD is detached.
 const DETACHED_SLUG: &str = "detached";
-
-/// Prefix Windows puts on verbatim paths.
-const VERBATIM_PREFIX: &str = "//?/";
 
 /// Where the slug of a derived key comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,12 +93,12 @@ impl InstanceKey {
 
     /// Derives the key of a worktree: `<slug>-<hash6>`.
     ///
-    /// The slug comes from `branch`; the hash covers the normalized
-    /// `worktree` path, so two worktrees of one branch get two keys and one
+    /// The slug comes from `branch`; the hash covers the path of
+    /// `worktree`, so two worktrees of one branch get two keys and one
     /// worktree always gets the same key. The result always satisfies
     /// [`InstanceKey::parse`].
     #[must_use]
-    pub fn derive(branch: BranchRef<'_>, worktree: &Path) -> Self {
+    pub fn derive(branch: BranchRef<'_>, worktree: &CanonicalWorktree) -> Self {
         let raw_slug = match branch {
             BranchRef::Named(name) => slugify(name),
             BranchRef::Detached => DETACHED_SLUG.to_string(),
@@ -112,8 +110,7 @@ impl InstanceKey {
             raw_slug.as_str()
         };
         let slug = truncate_slug(slug);
-        let normalized = normalize_worktree_path(worktree);
-        let hash = stable_hash_32(normalized.as_bytes()) & 0x00FF_FFFF;
+        let hash = stable_hash_32(worktree.normalized().as_bytes()) & 0x00FF_FFFF;
         Self(format!("{slug}-{hash:06x}"))
     }
 
@@ -127,22 +124,6 @@ impl InstanceKey {
 impl fmt::Display for InstanceKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
-    }
-}
-
-/// Rewrites a worktree path into the form that is hashed: separators as
-/// `/`, the `\\?\` verbatim prefix removed, lowercased on Windows.
-///
-/// Pure: the filesystem is never consulted, so the caller passes the path
-/// that `git rev-parse --show-toplevel` reports.
-#[must_use]
-pub fn normalize_worktree_path(path: &Path) -> String {
-    let unified = path.to_string_lossy().replace('\\', "/");
-    let trimmed = unified.strip_prefix(VERBATIM_PREFIX).unwrap_or(&unified);
-    if cfg!(windows) {
-        trimmed.to_lowercase()
-    } else {
-        trimmed.to_string()
     }
 }
 
@@ -178,3 +159,6 @@ fn truncate_slug(slug: &str) -> &str {
     let cut = slug.get(..limit).unwrap_or(slug);
     cut.trim_end_matches('-')
 }
+
+#[cfg(test)]
+mod tests;

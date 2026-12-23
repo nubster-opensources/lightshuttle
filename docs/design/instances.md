@@ -42,8 +42,9 @@ path. A detached HEAD uses the slug `detached`. Outside a Git repository, the sl
 the manifest's directory. The slug is truncated so the whole key stays within 32 characters. The
 hash is the FNV-1a already used by `DnsName`, never `DefaultHasher`, whose output is not stable
 across Rust releases; it is taken over the canonicalised path (symlinks resolved, `\\?\` prefix
-removed, lowercased on Windows) so one worktree always yields one key. A key given with
-`--instance` must match the same pattern.
+removed, lowercased on Windows) so one worktree always yields one key. `InstanceKey::derive` takes a
+`CanonicalWorktree`, which can only be built by resolving the path on the filesystem, so no command
+can hash another spelling of it. A key given with `--instance` must match the same pattern.
 
 | Object | Primary instance (unchanged) | Fork `feat-x-a1b2c3` of project `shop` |
 | --- | --- | --- |
