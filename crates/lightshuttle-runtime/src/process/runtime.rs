@@ -1038,6 +1038,32 @@ mod tests {
         );
     }
 
+    /// Number of the `ping` that the process `leader_pid` started, found by its
+    /// parent, which Windows keeps reporting once the leader has ended.
+    ///
+    /// Asking the system avoids a leader able to report the number itself,
+    /// which on Windows means PowerShell, whose start alone can take longer
+    /// than [`DEADLINE`] on a busy machine.
+    #[cfg(windows)]
+    fn ping_started_by(leader_pid: u32) -> Option<u32> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        system
+            .processes()
+            .values()
+            .find(|process| {
+                process.parent() == Some(Pid::from_u32(leader_pid))
+                    && process.name().eq_ignore_ascii_case("ping.exe")
+            })
+            .map(|process| process.pid().as_u32())
+    }
+
     /// A member of the job that outlives its leader, while another holder of
     /// the process handle exists at `stop`.
     ///
@@ -1053,21 +1079,15 @@ mod tests {
     #[tokio::test]
     async fn stopping_through_a_shared_handle_ends_a_member_that_outlived_its_leader() {
         let root = tempfile::tempdir().expect("temp state root is created");
-        let member_file = root.path().join("member.pid");
         let runtime = ProcessRuntime::new(root.path());
-        let script = format!(
-            "$member = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path '{file}' -Value $member.Id",
-            file = member_file.display()
-        );
         let spec = ProcessSpec::new(
             "shared-handle_probe".to_owned(),
             InstanceScope::primary("shared-handle"),
             "probe".to_owned(),
             vec![
-                "powershell".to_owned(),
-                "-NoProfile".to_owned(),
-                "-Command".to_owned(),
-                script,
+                "cmd".to_owned(),
+                "/C".to_owned(),
+                "start /b ping -n 60 127.0.0.1 >nul 2>&1".to_owned(),
             ],
         );
         let id = runtime
@@ -1075,17 +1095,16 @@ mod tests {
             .await
             .expect("the process starts");
 
+        let leader_pid = runtime.process_of(&id).expect("supervised").pid();
+
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let member_pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&member_file)
-                .ok()
-                .and_then(|text| text.trim().parse::<u32>().ok())
-            {
+            if let Some(pid) = ping_started_by(leader_pid) {
                 break pid;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the member must write its number within {DEADLINE:?}"
+                "the member must be listed within {DEADLINE:?}"
             );
             tokio::time::sleep(POLL_INTERVAL).await;
         };
