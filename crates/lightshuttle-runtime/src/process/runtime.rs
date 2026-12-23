@@ -1042,7 +1042,7 @@ mod tests {
     /// parent, which Windows keeps reporting once the leader has ended.
     ///
     /// Asking the system avoids a leader able to report the number itself,
-    /// which on Windows means PowerShell, whose start alone can take longer
+    /// which on Windows means `PowerShell`, whose start alone can take longer
     /// than [`DEADLINE`] on a busy machine.
     #[cfg(windows)]
     fn ping_started_by(leader_pid: u32) -> Option<u32> {
