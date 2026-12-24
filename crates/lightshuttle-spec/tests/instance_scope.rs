@@ -149,3 +149,51 @@ fn a_named_volume_of_a_fork_never_starts_like_a_managed_volume() {
         );
     }
 }
+
+#[test]
+fn a_scope_is_read_back_from_its_labels() {
+    for scope in [primary(), fork()] {
+        assert_eq!(
+            InstanceScope::from_labels(&scope.resource_labels("api")),
+            Some(scope)
+        );
+    }
+}
+
+#[test]
+fn labels_that_describe_no_instance_give_no_scope() {
+    assert_eq!(InstanceScope::from_labels(&HashMap::new()), None);
+    for missing in [LABEL_PROJECT, LABEL_STACK, LABEL_INSTANCE, LABEL_WORKTREE] {
+        let mut incomplete = fork().labels();
+        incomplete.remove(missing);
+        assert_eq!(
+            InstanceScope::from_labels(&incomplete),
+            None,
+            "without {missing}"
+        );
+    }
+    for (label, value) in [(LABEL_INSTANCE, "Not A Key"), (LABEL_PROJECT, "shop.other")] {
+        let mut wrong = fork().labels();
+        wrong.insert(label.to_string(), value.to_string());
+        assert_eq!(
+            InstanceScope::from_labels(&wrong),
+            None,
+            "{label} set to {value}"
+        );
+    }
+}
+
+#[test]
+fn a_key_used_from_another_worktree_is_told_apart() {
+    let key = InstanceKey::parse("k").expect("valid key");
+    let elsewhere = InstanceScope::keyed("shop", key, PathBuf::from("/other"));
+
+    assert_eq!(
+        elsewhere.other_worktree(&fork().labels()),
+        Some(Path::new("/w"))
+    );
+    assert_eq!(fork().other_worktree(&fork().labels()), None);
+    // Not the same instance at all: nothing to tell apart.
+    assert_eq!(elsewhere.other_worktree(&primary().labels()), None);
+    assert_eq!(primary().other_worktree(&primary().labels()), None);
+}

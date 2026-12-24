@@ -17,15 +17,15 @@ mod common;
 use std::collections::HashSet;
 use std::io::Read;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lightshuttle_manifest::Manifest;
 use lightshuttle_runtime::{
-    HostRuntime, InstanceKey, InstanceScope, LifecycleError, LifecycleHandle, LifecycleManager,
-    LifecyclePlan, ManagerHandle, RuntimeError, SweepPolicy, sweep_instance,
+    DockerRuntime, HostRuntime, InstanceKey, InstanceScope, LifecycleError, LifecycleHandle,
+    LifecycleManager, LifecyclePlan, ManagerHandle, RuntimeError, SweepPolicy, sweep_instance,
 };
 
 /// Generous deadline covering a cold image pull plus the first healthchecks.
@@ -703,6 +703,67 @@ async fn a_container_of_another_instance_is_never_removed() {
         identifier_before.starts_with(&identifiers[0]),
         "it must be the very same container: {identifier_before} vs {identifiers:?}"
     );
+}
+
+/// The instances of a stack are found by label from anywhere, and a key already
+/// used from another directory is refused without touching the fork that has it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a running Docker daemon"]
+async fn a_key_used_from_another_directory_is_refused_and_its_fork_left_alone() {
+    if !common::docker_available() {
+        eprintln!("skipping: docker not available");
+        return;
+    }
+
+    let project = common::unique_project("samekey");
+    let primary = InstanceScope::primary(&project);
+    let fork = fork_of(&project, "k");
+    let _cleanup = InstancesCleanup::new(&[&primary, &fork]);
+    let yaml = lone_container_stack(&project);
+    let running = [&primary, &fork].map(|scope| build_instance(&yaml, scope));
+    for instance in &running {
+        instance.manager.start_all().await.expect("instance starts");
+    }
+
+    let listed = DockerRuntime::connect()
+        .expect("docker connects")
+        .list_instances(&project)
+        .await
+        .expect("instances are listed");
+    let scopes: Vec<_> = listed.iter().map(|instance| &instance.scope).collect();
+    assert_eq!(scopes, [&primary, &fork]);
+    for instance in &listed {
+        assert_eq!(instance.containers.len(), 1, "{instance:?}");
+        assert_eq!(instance.containers[0].resource, "db");
+    }
+
+    let before = docker_lines(&["ps", "-q", "--filter", &format!("name=^{project}.k_db$")]);
+    assert_eq!(before.len(), 1);
+    let elsewhere = InstanceScope::keyed(
+        &project,
+        InstanceKey::parse("k").expect("the key is valid"),
+        PathBuf::from("/work/other"),
+    );
+    let intruder = build_instance(&yaml, &elsewhere);
+    let error = intruder
+        .manager
+        .start_all()
+        .await
+        .expect_err("the key is taken");
+    assert!(
+        matches!(
+            &error,
+            LifecycleError::Start {
+                source: RuntimeError::InstanceKeyTaken { directory, .. },
+                ..
+            } if directory == Path::new("/work/tree")
+        ),
+        "the refusal must name the directory of the first fork: {error:?}"
+    );
+    drop(intruder);
+    let after = docker_lines(&["ps", "-q", "--filter", &format!("name=^{project}.k_db$")]);
+    assert_eq!(after, before, "the first fork must be left alone");
+    assert!(network_exists_for(&fork.effective_name()));
 }
 
 /// Removes the foreign container created by a test, whatever its labels.

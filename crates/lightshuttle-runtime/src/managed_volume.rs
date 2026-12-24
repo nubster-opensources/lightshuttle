@@ -6,6 +6,7 @@ use lightshuttle_spec::InstanceScope;
 
 use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
 use crate::error::{Result, RuntimeError};
+use crate::instance_listing::refuse_other_worktree;
 
 /// A data volume LightShuttle created for a managed resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +37,8 @@ pub(crate) fn is_managed_binding(scope: &InstanceScope, resource: &str, name: &s
 /// Returns [`crate::RuntimeError::ManagedVolumeNotLabelled`] when the labels
 /// naming the project or the resource are missing, and
 /// [`crate::RuntimeError::ManagedVolumeOwnedByAnother`] when they name another
-/// instance or another resource.
+/// instance or another resource, and [`crate::RuntimeError::InstanceKeyTaken`]
+/// when they name a fork with the same key started from another directory.
 pub(crate) fn check_volume_owner(
     name: &str,
     labels: &HashMap<String, String>,
@@ -50,6 +52,7 @@ pub(crate) fn check_volume_owner(
             name: name.to_owned(),
         });
     };
+    refuse_other_worktree(scope, labels)?;
     if scope.owns(labels) && owner_resource == resource {
         return Ok(());
     }
@@ -63,8 +66,9 @@ pub(crate) fn check_volume_owner(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
 
-    use lightshuttle_spec::{InstanceScope, managed_volume_name};
+    use lightshuttle_spec::{InstanceKey, InstanceScope, managed_volume_name};
 
     use super::{check_volume_owner, is_managed_binding};
     use crate::docker::{LABEL_PROJECT, LABEL_RESOURCE};
@@ -114,6 +118,28 @@ mod tests {
         assert!(result.is_err(), "another resource must be refused");
 
         assert!(check_volume_owner(&name, &labels("shop", "db"), &shop(), "db").is_ok());
+    }
+
+    #[test]
+    fn the_data_of_a_fork_is_refused_to_another_directory() {
+        let fork_in = |directory: &str| {
+            let key = InstanceKey::parse("k").expect("valid key");
+            InstanceScope::keyed("shop", key, PathBuf::from(directory))
+        };
+        let first = fork_in("/w/a");
+        let name = first.managed_volume_name("db");
+        let labels = first.resource_labels("db");
+
+        assert!(check_volume_owner(&name, &labels, &first, "db").is_ok());
+        let result = check_volume_owner(&name, &labels, &fork_in("/w/b"), "db");
+        assert!(
+            matches!(
+                &result,
+                Err(RuntimeError::InstanceKeyTaken { instance, directory })
+                    if instance == "shop.k" && directory == Path::new("/w/a")
+            ),
+            "got {result:?}"
+        );
     }
 
     #[test]

@@ -92,6 +92,13 @@ reads the labels of the existing container or volume and refuses, with a diagnos
 name another project or instance. It also covers the older ambiguity of the underscore
 (project `a_b` with resource `c` against project `a` with resource `b_c`).
 
+The effective name does not tell apart two forks given the same `--instance` key from two
+directories. They would own the same objects while each keeps its own supervisor lock, so the
+runtime also compares `lightshuttle.worktree` before it uses an existing network, container or
+managed volume of a fork, and refuses one started from another directory. The network name is
+unique on the daemon, which settles two simultaneous starts. A fork made only of native processes
+has nothing on the daemon to compare.
+
 **Rejected:**
 
 - *`<project>--<key>` plus the ownership guard.* `a--b` is a legal project name, so project

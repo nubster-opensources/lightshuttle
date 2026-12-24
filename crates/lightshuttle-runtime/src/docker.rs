@@ -50,9 +50,9 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, BuilderVersion, CreateContainerOptionsBuilder,
-    CreateImageOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
-    StopContainerOptionsBuilder,
+    CreateImageOptionsBuilder, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    StartContainerOptions, StopContainerOptionsBuilder,
 };
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
@@ -63,6 +63,7 @@ use crate::build_context::build_tar_archive;
 use crate::build_session::next_build_session_id;
 use crate::error::{Result, RuntimeError};
 use crate::host_reachability::{HostReachability, MissingGateway};
+use crate::instance_listing::{ListedInstance, group_by_instance, refuse_other_worktree};
 use crate::instance_sweep::InstanceInventory;
 use crate::managed_volume::{ManagedVolume, check_volume_owner, is_managed_binding};
 use crate::removal_outcome::is_already_removed;
@@ -71,8 +72,8 @@ use crate::runtime::{
     ResourceRuntime,
 };
 use lightshuttle_spec::{
-    Argument, HealthcheckSpec, ImageSource, InstanceScope, LABEL_INSTANCE, PortBinding,
-    ResourceSpec, VolumeBinding, VolumeSource,
+    Argument, HealthcheckSpec, ImageSource, InstanceScope, LABEL_INSTANCE, LABEL_STACK,
+    PortBinding, ResourceSpec, VolumeBinding, VolumeSource,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -234,47 +235,100 @@ impl DockerRuntime {
     /// # }
     /// ```
     pub async fn list_managed(&self, scope: &InstanceScope) -> Result<Vec<ManagedContainer>> {
-        let project = scope.effective_name();
-        let label_filter = format!("{LABEL_PROJECT}={project}");
-        let mut filters: HashMap<String, Vec<String>> = HashMap::new();
-        filters.insert("label".to_owned(), vec![label_filter]);
+        let mut containers: Vec<_> = self
+            .containers_labelled(LABEL_PROJECT, &scope.effective_name())
+            .await?
+            .into_iter()
+            .map(|(_, container)| container)
+            .collect();
+        containers.sort_by(|a, b| a.resource.cmp(&b.resource));
+        Ok(containers)
+    }
+
+    /// Lists the instances of the stack `project` that have containers or a
+    /// network on the daemon: the primary first, then the forks by key.
+    ///
+    /// A fork that was stopped has neither, and one made only of native
+    /// processes never had any: neither is listed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::Inspect`] when the daemon cannot list
+    /// containers or networks.
+    pub async fn list_instances(&self, project: &str) -> Result<Vec<ListedInstance>> {
+        let mut objects = Vec::new();
+        for key in [LABEL_PROJECT, LABEL_STACK] {
+            let containers = self.containers_labelled(key, project).await?;
+            objects.extend(
+                containers
+                    .into_iter()
+                    .map(|(labels, container)| (labels, Some(container))),
+            );
+            let networks = self.networks_labelled(key, project).await?;
+            objects.extend(networks.into_iter().map(|labels| (labels, None)));
+        }
+        Ok(group_by_instance(objects))
+    }
+
+    /// Labels of every network that carries `key=value`.
+    async fn networks_labelled(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<Vec<HashMap<String, String>>> {
+        let options = ListNetworksOptionsBuilder::default()
+            .filters(&label_filter(key, value))
+            .build();
+        let networks = self
+            .client
+            .list_networks(Some(options))
+            .await
+            .map_err(|source| RuntimeError::Inspect {
+                id: format!("networks with {key}={value}"),
+                source,
+            })?;
+        Ok(networks
+            .into_iter()
+            .map(|network| network.labels.unwrap_or_default())
+            .collect())
+    }
+
+    /// Every container that carries `key=value`, running or not, with its
+    /// labels.
+    async fn containers_labelled(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<Vec<(HashMap<String, String>, ManagedContainer)>> {
         let options = ListContainersOptionsBuilder::default()
             .all(true)
-            .filters(&filters)
+            .filters(&label_filter(key, value))
             .build();
         let summaries = self
             .client
             .list_containers(Some(options))
             .await
             .map_err(|source| RuntimeError::Inspect {
-                id: format!("project={project}"),
+                id: format!("containers with {key}={value}"),
                 source,
             })?;
-
-        let mut out = Vec::with_capacity(summaries.len());
-        for summary in summaries {
-            let Some(id) = summary.id else { continue };
-            let resource = summary
-                .labels
-                .as_ref()
-                .and_then(|labels| labels.get(LABEL_RESOURCE))
-                .cloned()
-                .unwrap_or_else(|| "<unknown>".to_owned());
-            let instance = summary
-                .labels
-                .as_ref()
-                .and_then(|labels| labels.get(LABEL_INSTANCE))
-                .cloned();
-            let status = parse_summary_state(summary.state.as_ref());
-            out.push(ManagedContainer {
-                id: ResourceId::new(id),
-                resource,
-                status,
-                instance,
-            });
-        }
-        out.sort_by(|a, b| a.resource.cmp(&b.resource));
-        Ok(out)
+        Ok(summaries
+            .into_iter()
+            .filter_map(|summary| {
+                let id = ResourceId::new(summary.id?);
+                let labels = summary.labels.unwrap_or_default();
+                let container = ManagedContainer {
+                    id,
+                    resource: labels
+                        .get(LABEL_RESOURCE)
+                        .cloned()
+                        .unwrap_or_else(|| "<unknown>".to_owned()),
+                    status: parse_summary_state(summary.state.as_ref()),
+                    instance: labels.get(LABEL_INSTANCE).cloned(),
+                };
+                Some((labels, container))
+            })
+            .collect())
     }
 
     async fn build_image(
@@ -342,6 +396,11 @@ fn owned_volume_resource(
     (name == scope.managed_volume_name(resource)).then(|| resource.clone())
 }
 
+/// Daemon filter on one label.
+fn label_filter(key: &str, value: &str) -> HashMap<String, Vec<String>> {
+    HashMap::from([("label".to_owned(), vec![format!("{key}={value}")])])
+}
+
 /// Build the Docker network name for an instance.
 ///
 /// Derived from the effective name through the canonical DNS normalisation,
@@ -364,13 +423,17 @@ fn network_name(scope: &InstanceScope) -> Result<String> {
 /// collisions with the rest of the host: a network created by hand, or by an
 /// older version, can carry the same name. Attaching to it would silently
 /// place the instance on a network nobody owns.
+///
+/// A fork with the same key started from another directory is refused too.
+/// The name of the network is unique on the daemon, so of two forks started at
+/// the same time only one gets it.
 fn ensure_network_ownership(
     name: &str,
     scope: &InstanceScope,
     labels: Option<&HashMap<String, String>>,
 ) -> Result<()> {
-    if labels.is_some_and(|labels| scope.owns(labels)) {
-        return Ok(());
+    if let Some(labels) = labels.filter(|labels| scope.owns(labels)) {
+        return refuse_other_worktree(scope, labels);
     }
     let owner = labels.and_then(|labels| labels.get(LABEL_PROJECT));
     Err(RuntimeError::InvalidSpec(match owner {
@@ -620,6 +683,7 @@ impl ResourceRuntime for DockerRuntime {
                     .unwrap_or_else(|| UNLABELLED_OWNER.to_owned()),
             });
         }
+        refuse_other_worktree(scope, &labels)?;
         // Delete by the id that was inspected: a container recreated under the
         // same name in the meantime has another id and is left alone. Without
         // an id there is nothing safe to delete by, and falling back to the

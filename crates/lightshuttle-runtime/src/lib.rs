@@ -98,6 +98,7 @@ pub use crate::docker::{
 };
 pub use crate::error::{Result, RuntimeError};
 pub use crate::host_runtime::HostRuntime;
+pub use crate::instance_listing::ListedInstance;
 pub use crate::instance_sweep::{
     InstanceInventory, SweepFailure, SweepPassOutcome, SweepPolicy, SweepReport, sweep_instance,
     sweep_instance_observed,
@@ -137,6 +138,7 @@ mod error;
 mod health_status;
 mod host_reachability;
 mod host_runtime;
+mod instance_listing;
 mod instance_sweep;
 mod lifecycle;
 mod managed_volume;

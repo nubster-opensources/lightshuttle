@@ -53,6 +53,27 @@ impl InstanceScope {
         }
     }
 
+    /// Scope an object belongs to, read back from the `labels` that
+    /// [`InstanceScope::labels`] wrote on it.
+    ///
+    /// `None` when the labels do not describe an instance: the project label
+    /// is missing, or those of a fork are incomplete, invalid, or contradict
+    /// the project label.
+    #[must_use]
+    pub fn from_labels(labels: &HashMap<String, String>) -> Option<Self> {
+        let project = labels.get(LABEL_PROJECT)?;
+        let scope = match (labels.get(LABEL_STACK), labels.get(LABEL_INSTANCE)) {
+            (None, None) => Self::primary(project),
+            (Some(stack), Some(key)) => Self::keyed(
+                stack,
+                InstanceKey::parse(key).ok()?,
+                PathBuf::from(labels.get(LABEL_WORKTREE)?),
+            ),
+            _ => return None,
+        };
+        scope.owns(labels).then_some(scope)
+    }
+
     /// Name of the project declared by the manifest.
     #[must_use]
     pub fn project(&self) -> &str {
@@ -63,6 +84,13 @@ impl InstanceScope {
     #[must_use]
     pub fn instance(&self) -> &Instance {
         &self.instance
+    }
+
+    /// Directory a fork was started from. `None` for the primary instance,
+    /// whose objects do not record it.
+    #[must_use]
+    pub fn worktree(&self) -> Option<&Path> {
+        self.worktree.as_deref()
     }
 
     /// Whether this scope is the primary instance.
@@ -152,6 +180,23 @@ impl InstanceScope {
         labels
             .get(LABEL_PROJECT)
             .is_some_and(|project| *project == self.effective_name())
+    }
+
+    /// Directory of the fork that already uses this effective name, when
+    /// `labels` belong to one started from somewhere else.
+    ///
+    /// A key given by hand can be given twice, from two worktrees. The two
+    /// forks would own the same objects, each with a state directory of its
+    /// own, so neither supervisor would see the other. Paths are compared as
+    /// written: pass a resolved one to [`InstanceScope::keyed`].
+    #[must_use]
+    pub fn other_worktree<'a>(&self, labels: &'a HashMap<String, String>) -> Option<&'a Path> {
+        let own = self.worktree()?;
+        labels
+            .get(LABEL_WORKTREE)
+            .filter(|_| self.owns(labels))
+            .map(Path::new)
+            .filter(|recorded| recorded.to_string_lossy() != own.to_string_lossy())
     }
 
     /// Directory holding the state of this instance under `root`.
