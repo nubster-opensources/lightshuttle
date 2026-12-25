@@ -68,6 +68,19 @@ pub enum RuntimeError {
         owner: String,
     },
 
+    /// The key of a fork is already used by a fork started from another
+    /// directory, so none of its objects were touched.
+    #[error(
+        "instance `{instance}` was already started from `{}`; pick another key with `--instance`",
+        directory.display()
+    )]
+    InstanceKeyTaken {
+        /// Effective name both forks would have.
+        instance: String,
+        /// Directory the existing fork was started from, read from its label.
+        directory: std::path::PathBuf,
+    },
+
     /// The runtime refused to remove a container.
     #[error("failed to remove container `{name}`")]
     Remove {

@@ -58,6 +58,13 @@ container before it removes one by name. A container that carries the requested
 name but belongs to another instance is left untouched and the start fails with
 `RuntimeError::NotOwned`, naming the owner.
 
+Two forks that are given the same key from two directories would have the same
+effective name, and each directory would keep its own state for it. The second
+one is refused with `RuntimeError::InstanceKeyTaken`, which names the directory
+of the first, as long as the first has a network, a container or a managed data
+volume on the daemon. A fork made only of native processes has none of those,
+so its key is not protected this way.
+
 ## What is isolated in a fork
 
 - **Names and labels.** Containers, images, networks and volumes use the
